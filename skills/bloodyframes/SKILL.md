@@ -73,6 +73,9 @@ shaders or 3D. Never guess a name: a field that does not exist stops the scene w
 
 ## Making it look good
 
+- **Prefer one continuous shot to a row of slides.** Let something survive every change: a cursor falls and becomes a
+  drop, a word melts into the next, the camera flies into a letter and the next scene is inside it. Keep the camera
+  drifting, let words rise through a line, and check neighbouring frames wherever one drawing takes over from another.
 - One idea at a time. Give the eye a single thing to follow, and let it rest before the next.
 - Start with `EaseOut` or a spring; linear is for things that never stop, such as a rotating disc.
 - Stagger lists by 0.05 to 0.15 s. Most entrances take 0.3 to 0.8 s and exits half of that.

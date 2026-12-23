@@ -113,9 +113,9 @@ As fast as fframes at an ordinary film, and faster at one stress test.
 
 | Seconds to export | bloodyframes | fframes |
 |---|---|---|
-| Ordinary film, encoded on the graphics card | 8.7 | 9.0 |
-| Ordinary film, encoded with x264 | 16.5 | 15.3 |
-| Stress test, drawn and encoded on the graphics card | **13.2** | 30.9 |
+| Ordinary film, encoded on the graphics card | 9.8 | 8.7 |
+| Ordinary film, encoded with x264 | 17.3 | 16.7 |
+| Stress test, drawn and encoded on the graphics card | **8.2** | 25.8 |
 | From an edit to a new still of the ordinary film | about 0.2, no build | not measured |
 
 - **The ordinary film** is 28 s long, 1080x1920, 836 frames, with captions, footage and sound. Each won some rounds: call it
