@@ -28,8 +28,11 @@ priv fn checked(move o: std.sys.Output, what: str) fails { std.sys.IoError } {
     }
 }
 
-/// Draws and encodes segment `n` into `path`. `draw` gets the painter and the frame's number.
-pub fn export_segment(e: Export, n: u64, path: str, draw: |mut Painter, u64| -> () from {}) needs { std.sys.Process, GpuSys } fails { std.sys.IoError, svg.Error, GpuError } {
+/// What an export draws: the speed test, or an open scene file.
+pub enum Film { Grid, Scene { script: u64, info: SceneInfo } }
+
+/// Draws and encodes segment `n` of `film` into `path`.
+pub fn export_segment(e: Export, n: u64, path: str, film: Film, fonts: Fonts) needs { std.sys.Process, GpuSys, ScriptSys } fails { std.sys.IoError, svg.Error, GpuError, SceneError } {
     let painter = Painter.new(e.width, e.height)?
     let yuv = Vec.filled<u8>(yuv420_len(e.width, e.height), 0u8)
     let c = std.sys.command(e.ffmpeg)
@@ -40,11 +43,17 @@ pub fn export_segment(e: Export, n: u64, path: str, draw: |mut Painter, u64| -> 
     c.args.push(path.clone())
     let card: u64 = if e.gpu { gpu_open(e.width, e.height)? } else { 0 }
     let card_ok = true
+    let problem = ""
     let child = std.sys.spawn_stdin(c)?
     let from = n * e.segment
     let to = if from + e.segment < e.frames { from + e.segment } else { e.frames }
     for f in from..to {
-        draw(mut painter, e.first + f)
+        match film {
+            .Grid => draw_grid(mut painter, fonts.list[0], e.first + f),
+            .Scene { script, info } => {
+                draw_scene(script, info, fonts, mut painter, e.first + f) catch { SceneError { message } => { problem = message.clone(); break } }
+            }
+        }
         if e.gpu {
             gpu_frame(card, mut painter, mut yuv.slice_mut(0, yuv.len())) catch { _ => { card_ok = false; break } }
         } else {
@@ -54,7 +63,9 @@ pub fn export_segment(e: Export, n: u64, path: str, draw: |mut Painter, u64| -> 
         child.write_all(yuv.view_of()) catch { _ => { break } }
     }
     if e.gpu { gpu_close(card) }
-    checked(child.close()?, "encoding $path")?
+    let done = child.close()?
+    if problem != "" { fail SceneError { message: problem } }
+    checked(done, "encoding $path")?
     if !card_ok { fail GpuError.Failed }
 }
 
@@ -70,4 +81,40 @@ pub fn join_segments(e: Export, parts: Vec<str>, list_path: str, out: str) needs
     c.args.push(out.clone())
     let joined: Option<std.sys.Output> = try std.sys.Process.run(c)
     if !joined.is_some() { fail std.sys.io(.Invalid, "joining segments failed") }
+}
+
+/// Draws, encodes and joins the whole film into `out`. Each worker opens the scene for itself; `scene`
+/// is empty for the speed test. Working files go to `dir`.
+pub fn export_film(e: Export, scene: str, fonts: Fonts, dir: str, out: str) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let parts: Vec<str> = []
+    for n in 0..e.segments() { parts.push("part$n.mp4") }
+    let lanes: Vec<u64> = []
+    for n in 0..e.jobs { if n < e.segments() { lanes.push(n) } }
+    let problems = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane => export_lane(e, scene, fonts, dir, lane) }
+    for p in problems { if p != "" { fail SceneError { message: p.clone() } } }
+    join_segments(e, parts, "$dir/parts.txt", out)?
+}
+
+/// Exports every `jobs`-th segment from `lane` on. Returns what went wrong, or nothing.
+priv fn export_lane(e: Export, scene: str, fonts: Fonts, dir: str, lane: u64) -> str needs { std.sys.Process, GpuSys, ScriptSys } {
+    let film = Film.Grid
+    let script: u64 = 0
+    if scene != "" {
+        script = script_open() catch { SceneError { message } => { return message } }
+        let info = script_load(script, scene) catch { SceneError { message } => { script_close(script); return message } }
+        film = .Scene { script, info }
+    }
+    let problem = ""
+    let n = lane
+    while n < e.segments() && problem == "" {
+        try { export_segment(e, n, "$dir/part$n.mp4", film, fonts)? } catch {
+            SceneError { message } => { problem = message }
+            std.sys.IoError { path, .. } => { problem = "Could not write or encode part $n: $path" }
+            _ => { problem = "The graphics card could not draw part $n" }
+        }
+        n += e.jobs
+    }
+    if script != 0 { script_close(script) }
+    problem
 }

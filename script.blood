@@ -1,0 +1,59 @@
+/// Live scene files: JavaScript with JSX, run by QuickJS (script.c). One `Script` belongs to one worker.
+namespace bloodyframes
+
+pub shareable extern service ScriptSys {
+    priv fn open() -> u64 = "bf_js_open";
+    priv fn close(id: u64) = "bf_js_close";
+    priv fn load(id: u64, path: [u8]) -> i32 = "bf_js_load";
+    priv fn frame(id: u64, index: u32) -> i32 = "bf_js_frame";
+    priv fn text(id: u64, files: i32, mut out: [u8]) -> u64 = "bf_js_text";
+}
+
+/// A mistake in a scene file, in words, with the file and line it happened at.
+@derive(Eq, Show)
+pub struct SceneError { pub message: str }
+
+pub struct SceneInfo { pub width: u64, pub height: u64, pub fps: u64, pub frames: u64, pub background: str }
+
+/// Opens a scene file. Give the id back to `script_close`.
+pub fn script_open() -> u64 needs { ScriptSys } fails { SceneError } {
+    let id = ScriptSys.open()
+    if id == 0 { fail SceneError { message: "The script engine did not start" } }
+    id
+}
+
+pub fn script_close(id: u64) needs { ScriptSys } { ScriptSys.close(id) }
+
+priv fn script_text(id: u64, files: i32) -> str needs { ScriptSys } {
+    let probe = Vec.filled<u8>(1, 0u8)
+    let n = ScriptSys.text(id, files, mut probe.slice_mut(0, 0))
+    let out = Vec.filled<u8>(n + 1, 0u8)
+    ScriptSys.text(id, files, mut out.slice_mut(0, n))
+    std.text.from_utf8_slice(out.view_of()[0..n]) ?? ""
+}
+
+priv fn whole_number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+pub fn script_load(id: u64, path: str) -> SceneInfo needs { ScriptSys } fails { SceneError } {
+    let name = std.bytes.of_str(path.replace("\\", "/"))
+    if ScriptSys.load(id, name.view_of()) != 0i32 { fail SceneError { message: script_text(id, 0i32) } }
+    let parts = script_text(id, 0i32).split(" ")
+    let info = SceneInfo { width: whole_number(parts[0]), height: whole_number(parts[1]), fps: whole_number(parts[2]), frames: whole_number(parts[3]), background: parts[4].clone() }
+    if info.width < 2 || info.height < 2 || info.fps == 0 || info.width % 2 != 0 || info.height % 2 != 0 {
+        fail SceneError { message: "width and height must be even whole numbers, and fps a whole number above 0" }
+    }
+    info
+}
+
+/// The frame as an SVG document.
+pub fn script_frame(id: u64, index: u64) -> str needs { ScriptSys } fails { SceneError } {
+    if ScriptSys.frame(id, index.to_u32()) != 0i32 { fail SceneError { message: script_text(id, 0i32) } }
+    script_text(id, 0i32)
+}
+
+/// The scene file and everything it imported.
+pub fn script_files(id: u64) -> Vec<str> needs { ScriptSys } {
+    let out: Vec<str> = []
+    for f in script_text(id, 1i32).split("\n") { if f.len() > 0 { out.push(f.clone()) } }
+    out
+}

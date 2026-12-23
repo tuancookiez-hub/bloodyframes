@@ -87,6 +87,22 @@ pub fn Font.advance(f: Font, glyph: u64) -> f64 {
     u16_at(f.data.view_of(), f.hmtx + i * 4).to_f64() / f.units
 }
 
+pub fn Font.width(f: Font, s: str, size: f64) -> f64 {
+    let pen = 0.0
+    for cp in s.chars() { pen += f.advance(f.glyph(cp.to_u64())) * size }
+    pen
+}
+
+/// Adds the outlines of `s` to `out`, starting at (`x`, `y`) on the baseline.
+pub fn Font.write(f: Font, s: str, size: f64, x: f64, y: f64, mut out: svg.PathBuf) {
+    let pen = x
+    for cp in s.chars() {
+        let g = f.glyph(cp.to_u64())
+        f.outline(g, size, pen, y, mut out)
+        pen += f.advance(g) * size
+    }
+}
+
 @derive(Copy)
 priv struct Place { xx: f64, xy: f64, yx: f64, yy: f64, dx: f64, dy: f64 }
 

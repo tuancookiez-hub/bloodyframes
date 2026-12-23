@@ -39,49 +39,58 @@ pub fn draw_grid(mut p: Painter, font: Font, frame: u64) {
     }
 }
 
+/// A scene's fonts, pictures and sounds live in `media` beside the scene file.
+priv fn media_of(scene: str) -> str {
+    let path = scene.replace("\\", "/")
+    let parts = path.split("/")
+    let dir = ""
+    for i in 0..parts.len() - 1 { dir.push(parts[i]); dir.push("/") }
+    "${dir}media"
+}
+
 priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, GpuSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, GpuSys, ScriptSys, MediaSys, PreviewSys } {
         try { run()?; 0u8 } catch {
+            SceneError { message } => { std.sys.Stdio.eprintln(message); 1u8 }
             _ => { std.sys.Stdio.eprintln("bloodyframes: failed"); 1u8 }
         }
     }
 }
 
 /// Writes DIR/export.mp4 and prints the time from the first frame to the finished file.
-priv fn export_grid(font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys } fails { std.sys.IoError } {
+priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
     let e = Export { width: W, height: H, fps: 30, first: WARMUP, frames, segment: SEGMENT, ffmpeg: ffmpeg.clone(), nvenc, gpu, jobs }
-    std.sys.Fs.make_dir_all(dir)?
     let began = now_ms()
-    let parts: Vec<str> = []
-    let names: Vec<str> = []
-    for n in 0..e.segments() { parts.push("$dir/part$n.mp4"); names.push("part$n.mp4") }
-    let lanes: Vec<u64> = []
-    for n in 0..e.jobs { lanes.push(n) }
-    let done = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane =>
-        let good = true
-        let n = lane
-        while n < e.segments() {
-            let ok: Option<()> = try export_segment(e, n, parts[n]) { mut p, f => draw_grid(mut p, font, f) }
-            if !ok.is_some() { good = false }
-            n += e.jobs
-        }
-        good
-    }
-    for ok in done { if !ok { fail std.sys.io(.Invalid, "a segment failed") } }
-    std.sys.Stdio.write_out("segments ${now_ms() - began} ms\n")?
-    join_segments(e, names, "$dir/parts.txt", "$dir/export.mp4")?
+    export_film(e, "", Fonts { list: [font] }, dir, "$dir/export.mp4")?
     std.sys.Stdio.write_out("export ${now_ms() - began} ms, $frames frames, ${std.tasks.Tasks.width()} threads\n")?
 }
 
 /// `frame FONT N OUT.png` draws one frame. `time FONT COUNT` times drawing alone, on one thread.
-priv fn run() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError } {
+priv fn run() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError, SceneError } {
     let args = std.os.args()
     if args.len() < 3 { std.sys.Stdio.eprintln("frame FONT N OUT.png | time FONT COUNT | export FONT FRAMES DIR FFMPEG"); return }
+    if args[0] == "still" {
+        let plain = Fonts.load(media_of(args[1]))?
+        return render_still(args[1], std.num.parse_u64(args[2]) ?? 0, plain, args[3])?
+    }
+    if args[0] == "render" {
+        // render SCENE OUT.mp4 FFMPEG nvenc|x264 gpu|cpu JOBS
+        let plain = Fonts.load(media_of(args[1]))?
+        let id = script_open()?
+        let info = script_load(id, args[1])?
+        script_close(id)
+        let e = Export { width: info.width, height: info.height, fps: info.fps, first: 0, frames: info.frames, segment: SEGMENT, ffmpeg: args[3].clone(), nvenc: args[4] == "nvenc", gpu: args[5] == "gpu", jobs: std.num.parse_u64(args[6]) ?? 4 }
+        let began = now_ms()
+        export_film(e, args[1], plain, "${args[2]}.parts", args[2])?
+        std.sys.Fs.remove_tree("${args[2]}.parts")?
+        std.sys.Stdio.write_out("${info.frames} frames in ${now_ms() - began} ms\n")?
+        return
+    }
     let font = Font.parse(std.sys.Fs.read(args[1])?)?
     let n = std.num.parse_u64(args[2]) ?? 0
-    if args[0] == "export" { return export_grid(font, n, args[3], args[4], args[5] == "nvenc", args[6] == "gpu", std.num.parse_u64(args[7]) ?? 4)? }
+    if args[0] == "export" { return export_grid(move font, n, args[3], args[4], args[5] == "nvenc", args[6] == "gpu", std.num.parse_u64(args[7]) ?? 4)? }
     let p = Painter.new(W, H)?
     if args[0] == "check" {
         for f in 0..n {

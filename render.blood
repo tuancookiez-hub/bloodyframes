@@ -1,0 +1,23 @@
+/// Scene files to pictures and films.
+namespace bloodyframes
+
+/// Everything one worker needs to draw frames of a scene.
+priv fn draw_scene(id: u64, info: SceneInfo, fonts: Fonts, mut p: Painter, index: u64) needs { ScriptSys } fails { SceneError } {
+    let doc = script_frame(id, index)?
+    let tree = Tree.parse(doc) catch { _ => { fail SceneError { message: "Frame $index is not valid SVG" } } }
+    p.view = svg.tf_identity()
+    p.clear(svg.pack_premul(color_of(info.background) ?? svg.rgba_black(), 1.0))
+    draw_tree(mut p, tree, fonts)
+}
+
+/// Draws frame `index` of the scene at `path` as a PNG file.
+pub fn render_still(path: str, index: u64, fonts: Fonts, out: str) needs { ScriptSys, std.sys.Fs } fails { SceneError, svg.Error, image.Error, std.sys.IoError } {
+    let id = script_open()?
+    let info = script_load(id, path)?
+    let p = Painter.new(info.width, info.height)?
+    draw_scene(id, info, fonts, mut p, index)?
+    p.flush()
+    script_close(id)
+    let s = svg.canvas_into_surface(move p.canvas)
+    std.sys.Fs.write(out, image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels })?)?
+}

@@ -14,7 +14,7 @@ Compared with fframes 1.5.0 (`71b9259`). A box is ticked only when it works and 
 - [ ] Lottie
 
 **Composing**
-- [ ] A scene format to write videos in (fframes: the `svgr!` macro)
+- [x] A scene format to write videos in: live JSX files (fframes: the `svgr!` macro)
 - [ ] Animation, easing, timelines, scenes, transitions
 - [ ] Captions and subtitle files
 

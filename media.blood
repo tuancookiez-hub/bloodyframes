@@ -1,0 +1,6 @@
+/// Sound, video clips and pictures from files.
+namespace bloodyframes
+
+pub shareable extern service MediaSys {
+    priv fn ready() -> i32 = "bf_media_ready";
+}

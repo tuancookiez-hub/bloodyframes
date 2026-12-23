@@ -28,7 +28,7 @@ priv struct Disc { cx: f64, cy: f64, r: f64, color: u32, view: svg.Transform }
 
 /// Neighbouring commands of one kind: discs `from..to`, or text outline `from` with its colour and place.
 @derive(Copy)
-priv struct Run { text: bool, from: u64, to: u64, color: u32, view: svg.Transform }
+priv struct Run { text: bool, from: u64, to: u64, color: u32, view: svg.Transform, rule: svg.FillRule }
 
 priv const NONE: u32 = 0xFFFF_FFFFu32
 
@@ -63,7 +63,7 @@ pub fn Painter.circle(mut p: Painter, cx: f64, cy: f64, r: f64, color: u32) {
     let at = p.waiting.len()
     p.waiting.push(Disc { cx, cy, r, color, view: p.view })
     let n = p.runs.len()
-    if n > 0 && !p.runs[n - 1].text { p.runs[n - 1].to = at + 1 } else { p.runs.push(Run { text: false, from: at, to: at + 1, color, view: p.view }) }
+    if n > 0 && !p.runs[n - 1].text { p.runs[n - 1].to = at + 1 } else { p.runs.push(Run { text: false, from: at, to: at + 1, color, view: p.view, rule: .NonZero }) }
 }
 
 priv fn same_view(a: svg.Transform, b: svg.Transform) -> bool { a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d && a.e == b.e && a.f == b.f }
@@ -73,16 +73,18 @@ pub fn Painter.text(mut p: Painter, font: Font, s: str, x: f64, y: f64, size: f6
     // Text in one colour and place shares an outline, so it is filled in one go.
     let joins = n > 0 && p.runs[n - 1].text && p.runs[n - 1].color == color && same_view(p.runs[n - 1].view, p.view)
     if !joins {
-        p.runs.push(Run { text: true, from: p.texts.len(), to: p.texts.len() + 1, color, view: p.view })
+        p.runs.push(Run { text: true, from: p.texts.len(), to: p.texts.len() + 1, color, view: p.view, rule: .NonZero })
         p.texts.push(svg.path_buf_new(256))
     }
     let last = p.texts.len() - 1
-    let pen = x
-    for cp in s.chars() {
-        let g = font.glyph(cp.to_u64())
-        font.outline(g, size, pen, y, mut p.texts[last])
-        pen += font.advance(g) * size
-    }
+    font.write(s, size, x, y, mut p.texts[last])
+}
+
+/// Fills `path`, placed by `view`, with a premultiplied colour.
+pub fn Painter.fill(mut p: Painter, path: svg.PathBuf, rule: svg.FillRule, color: u32) {
+    if path.is_empty() || color >> 24u32 == 0u32 { return }
+    p.runs.push(Run { text: true, from: p.texts.len(), to: p.texts.len() + 1, color, view: p.view, rule })
+    p.texts.push(path.clone())
 }
 
 priv fn mag(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
@@ -167,7 +169,7 @@ priv fn sort_discs(mut p: Painter, run: Run) {
 /// Draws one text run alone on a clear canvas and returns the rows it may have touched.
 priv fn text_layer(mut p: Painter, run: Run) -> (u64, u64) {
     svg.canvas_clear(mut p.canvas, 0u32)
-    svg.raster_fill_solid(mut p.canvas, p.texts[run.from], run.view, .NonZero, run.color, mut p.scratch)
+    svg.raster_fill_solid(mut p.canvas, p.texts[run.from], run.view, run.rule, run.color, mut p.scratch)
     (0, p.canvas.height)
 }
 
@@ -177,7 +179,7 @@ pub fn Painter.flush(mut p: Painter) {
     for r in 0..p.runs.len() {
         let run = p.runs[r]
         if run.text {
-            svg.raster_fill_solid(mut p.canvas, p.texts[run.from], run.view, .NonZero, run.color, mut p.scratch)
+            svg.raster_fill_solid(mut p.canvas, p.texts[run.from], run.view, run.rule, run.color, mut p.scratch)
             continue
         }
         p.find_visible(run, false)

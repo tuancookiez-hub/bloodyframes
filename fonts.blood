@@ -1,0 +1,24 @@
+/// The fonts a scene can use, found by family, weight and slant.
+namespace bloodyframes
+
+pub struct Fonts { pub list: Vec<Font> }
+
+/// How a piece of text should look. `size` is in the units of the drawing.
+pub struct TextStyle { pub family: str, pub size: f64, pub weight: u64 = 400, pub italic: bool = false, pub spacing: f64 = 0.0 }
+
+/// Every font in `dir` (which may be missing), then the Windows interface font as the last resort.
+pub fn Fonts.load(dir: str) -> Fonts needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    let list: Vec<Font> = []
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if e.name.ends_with(".ttf") { list.push(Font.parse(std.sys.Fs.read("$dir/${e.name}")?)?) }
+    }
+    list.push(Font.parse(std.sys.Fs.read("C:/Windows/Fonts/segoeui.ttf")?)?)
+    Fonts { list }
+}
+
+/// How far the pen moves over `s`.
+pub fn Fonts.width(f: Fonts, st: TextStyle, s: str) -> f64 { f.list[0].width(s, st.size) }
+
+/// Adds the outlines of `s` to `out`, starting at (`x`, `y`) on the baseline.
+pub fn Fonts.write(f: Fonts, st: TextStyle, s: str, x: f64, y: f64, mut out: svg.PathBuf) { f.list[0].write(s, st.size, x, y, mut out) }

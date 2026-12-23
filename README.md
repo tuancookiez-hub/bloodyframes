@@ -22,6 +22,27 @@ Read this with care:
 - The scene suits bloodyframes, which skips circles hidden behind others. Ordinary videos hide far less and are not measured yet.
 - It compares two designs, not two languages. The code that runs on the GPU is C.
 
+## Live scenes
+
+A video is a JSX file that returns SVG for each frame. There is no build step: change the file and render again.
+
+```jsx
+import { Easing } from 'bloodyframes'
+
+export default {
+  fps: 30, width: 1920, height: 1080, duration: 2,
+  render: (frame) => (
+    <circle cx="960" cy="540" fill="tomato"
+      r={frame.animate([{ at: 0, duration: 1, from: 1, to: 200, ease: Easing.EaseOut }])} />
+  ),
+}
+```
+
+```sh
+bf.exe still examples/hello/scene.jsx 45 frame.png
+bf.exe render examples/hello/scene.jsx hello.mp4 path/to/ffmpeg.exe nvenc gpu 4   # or: x264 cpu 12
+```
+
 ## Build
 
 Needs Blood 0.0.19, Clang and the MSVC build tools. FFmpeg does the encoding.

@@ -1,0 +1,6 @@
+/// The live preview window: redraws when a scene file is saved.
+namespace bloodyframes
+
+pub shareable extern service PreviewSys {
+    priv fn ready() -> i32 = "bf_preview_ready";
+}

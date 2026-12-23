@@ -1,0 +1,73 @@
+/// An SVG document as a tree. Node 0 is the root element.
+namespace bloodyframes
+
+pub struct Attr { pub name: str, pub value: str }
+
+/// An element, or a piece of text when `tag` is empty.
+pub struct Node {
+    pub tag: str,
+    pub text: str,
+    pub attrs: Vec<Attr>,
+    pub children: Vec<u64>,
+}
+
+pub struct Tree { pub nodes: Vec<Node> }
+
+pub fn Node.attr(n: Node, name: str) -> Option<str> {
+    for a in n.attrs { if a.name == name { return .Some(a.value.clone()) } }
+    .None
+}
+
+pub fn Node.number(n: Node, name: str, fallback: f64) -> f64 {
+    match n.attr(name) {
+        .Some(v) => number_of(v, fallback),
+        .None => fallback,
+    }
+}
+
+/// `12`, `12px` or `fallback`.
+pub fn number_of(v: str, fallback: f64) -> f64 {
+    let t = v.trim()
+    let digits = if t.ends_with("px") { t.replace("px", "") } else { t.clone() }
+    std.num.parse_f64(digits) ?? fallback
+}
+
+pub fn Tree.parse(source: str) -> Tree fails { xml.Error } {
+    let scan = xml.Scanner.new()
+    let bytes = std.bytes.of_str(source)
+    scan.push(bytes.view_of())
+    scan.finish()
+    let nodes: Vec<Node> = []
+    let open: Vec<u64> = []
+    while true {
+        let token = match scan.next()? {
+            .Token { token } => token,
+            .NeedMore | .Eof => break,
+        }
+        let buf = scan.buffer()
+        if token.kind is .EndTag { if open.len() > 0 { open.truncate(open.len() - 1) }; continue }
+        let at = nodes.len()
+        if token.kind is .StartTag || token.kind is .EmptyTag {
+            let attrs: Vec<Attr> = []
+            let list = token.attrs(buf)
+            while list.next(buf) is .Some(a) { attrs.push(Attr { name: std.text.from_utf8_slice(a.qualified(buf)) ?? "", value: a.value(buf) }) }
+            nodes.push(Node { tag: std.text.from_utf8_slice(token.local(buf)) ?? "", text: "", attrs, children: [] })
+        } else if (token.kind is .Text || token.kind is .Cdata) && open.len() > 0 {
+            let raw = token.content(buf)
+            nodes.push(Node { tag: "", text: if token.kind is .Text { xml.decode(raw) } else { std.text.from_utf8_slice(raw) ?? "" }, attrs: [], children: [] })
+        } else { continue }
+        if open.len() > 0 { nodes[open[open.len() - 1]].children.push(at) }
+        if token.kind is .StartTag { open.push(at) }
+    }
+    Tree { nodes }
+}
+
+test "elements, attributes, text and nesting survive" {
+    let t = Tree.parse("<svg><g id=\"a\"><rect width=\"4px\"/></g><text>1 &lt; 2</text></svg>")?
+    assert t.nodes[0].tag == "svg" && t.nodes[0].children.len() == 2
+    let g = t.nodes[0].children[0]
+    assert t.nodes[g].attr("id") == .Some("a")
+    assert t.nodes[t.nodes[g].children[0]].number("width", 0.0) == 4.0
+    let text = t.nodes[0].children[1]
+    assert t.nodes[t.nodes[text].children[0]].text == "1 < 2"
+}

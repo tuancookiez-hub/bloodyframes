@@ -1,0 +1,126 @@
+/// Walks an SVG tree and records it on a `Painter`.
+namespace bloodyframes
+
+/// What an element inherits from its parents.
+priv struct Style {
+    view: svg.Transform,
+    fill: Option<svg.Rgba8>,
+    stroke: Option<svg.Rgba8>,
+    stroke_width: f64,
+    opacity: f64,
+    fill_opacity: f64,
+    stroke_opacity: f64,
+    font_size: f64,
+    anchor: str,
+}
+
+priv fn whole(b: Vec<u8>) -> svg.Span { svg.Span { start: 0, end: b.len() } }
+
+/// A CSS colour, or `None` for `none` and anything unreadable.
+pub fn color_of(v: str) -> Option<svg.Rgba8> {
+    let b = std.bytes.of_str(v)
+    svg.parse_color(b.view_of(), whole(b))
+}
+
+priv fn styled(n: Node, from: Style) -> Style {
+    let s = from.clone()
+    for a in n.attrs {
+        match a.name {
+            "fill" => { s.fill = color_of(a.value) }
+            "stroke" => { s.stroke = color_of(a.value) }
+            "stroke-width" => { s.stroke_width = number_of(a.value, 1.0) }
+            "opacity" => { s.opacity = s.opacity * number_of(a.value, 1.0) }
+            "fill-opacity" => { s.fill_opacity = number_of(a.value, 1.0) }
+            "stroke-opacity" => { s.stroke_opacity = number_of(a.value, 1.0) }
+            "font-size" => { s.font_size = number_of(a.value, 16.0) }
+            "text-anchor" => { s.anchor = a.value.clone() }
+            "transform" => {
+                let b = std.bytes.of_str(a.value)
+                s.view = svg.tf_mul(s.view, svg.parse_transform(b.view_of(), whole(b)))
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
+/// Records the whole document, scaled to the painter's canvas.
+pub fn draw_tree(mut p: Painter, t: Tree, fonts: Fonts) {
+    if t.nodes.len() == 0 { return }
+    let root = Style { view: svg.tf_identity(), fill: .Some(svg.rgba_black()), stroke: .None, stroke_width: 1.0, opacity: 1.0, fill_opacity: 1.0, stroke_opacity: 1.0, font_size: 16.0, anchor: "start" }
+    draw_node(mut p, t, 0, root, fonts)
+}
+
+priv fn draw_node(mut p: Painter, t: Tree, at: u64, from: Style, fonts: Fonts) {
+    let n = t.nodes[at]
+    match n.tag {
+        "" | "defs" | "title" | "desc" | "style" => { return }
+        _ => {}
+    }
+    let s = styled(n, from)
+    p.view = s.view
+    let path = svg.path_buf_new(16)
+    match n.tag {
+        "circle" => {
+            let (cx, cy, r) = (n.number("cx", 0.0), n.number("cy", 0.0), n.number("r", 0.0))
+            // Plain circles take the painter's fast path.
+            if s.stroke is .None {
+                if s.fill is .Some(c) { if r > 0.0 { p.circle(cx, cy, r, svg.pack_premul(c, s.opacity * s.fill_opacity)) } }
+                return
+            }
+            if r > 0.0 { svg.build_ellipse_path(mut path, cx, cy, r, r) }
+        }
+        "ellipse" => { svg.build_ellipse_path(mut path, n.number("cx", 0.0), n.number("cy", 0.0), n.number("rx", 0.0), n.number("ry", 0.0)) }
+        "rect" => {
+            let (w, h) = (n.number("width", 0.0), n.number("height", 0.0))
+            let rx = n.number("rx", n.number("ry", 0.0))
+            if w > 0.0 && h > 0.0 { svg.build_rect_path(mut path, n.number("x", 0.0), n.number("y", 0.0), w, h, rx, n.number("ry", rx)) }
+        }
+        "line" => {
+            path.move_to(n.number("x1", 0.0), n.number("y1", 0.0))
+            path.line_to(n.number("x2", 0.0), n.number("y2", 0.0))
+        }
+        "polyline" | "polygon" => {
+            let b = std.bytes.of_str(n.attr("points") ?? "")
+            svg.build_points_path(b.view_of(), whole(b), n.tag == "polygon", mut path)
+        }
+        "path" => {
+            let b = std.bytes.of_str(n.attr("d") ?? "")
+            svg.parse_path_d(b.view_of(), whole(b), mut path)
+        }
+        "text" => {
+            let words = ""
+            text_in(t, at, mut words)
+            let x = n.number("x", 0.0)
+            let look = TextStyle { family: "", size: s.font_size }
+            let wide = fonts.width(look, words)
+            let left = match s.anchor { "middle" => x - wide * 0.5, "end" => x - wide, _ => x }
+            fonts.write(look, words, left, n.number("y", 0.0), mut path)
+            paint(mut p, s, path)
+            return
+        }
+        _ => {
+            for c in n.children { draw_node(mut p, t, c, s, fonts) }
+            return
+        }
+    }
+    paint(mut p, s, path)
+}
+
+priv fn paint(mut p: Painter, s: Style, path: svg.PathBuf) {
+    if s.fill is .Some(c) { p.fill(path, .NonZero, svg.pack_premul(c, s.opacity * s.fill_opacity)) }
+    if s.stroke is .Some(c) {
+        if s.stroke_width <= 0.0 { return }
+        let outline = svg.path_buf_new(64)
+        let sc = svg.stroke_scratch_new()
+        let k = s.view.max_scale()
+        let style = svg.StrokeStyle { width: s.stroke_width, cap: .Butt, join: .Miter, miter_limit: 4.0 }
+        svg.expand_stroke(path, style, 0.1 / (if k > 0.0 { k } else { 1.0 }), mut sc, mut outline)
+        p.fill(outline, .NonZero, svg.pack_premul(c, s.opacity * s.stroke_opacity))
+    }
+}
+
+priv fn text_in(t: Tree, at: u64, mut out: str) {
+    out.push(t.nodes[at].text)
+    for c in t.nodes[at].children { text_in(t, c, mut out) }
+}
