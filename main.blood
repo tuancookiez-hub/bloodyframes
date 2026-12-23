@@ -55,7 +55,8 @@ priv fn export_grid(font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool,
     std.sys.Fs.make_dir_all(dir)?
     let began = now_ms()
     let parts: Vec<str> = []
-    for n in 0..e.segments() { parts.push("$dir/part$n.mp4") }
+    let names: Vec<str> = []
+    for n in 0..e.segments() { parts.push("$dir/part$n.mp4"); names.push("part$n.mp4") }
     let lanes: Vec<u64> = []
     for n in 0..e.jobs { lanes.push(n) }
     let done = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane =>
@@ -70,7 +71,7 @@ priv fn export_grid(font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool,
     }
     for ok in done { if !ok { fail std.sys.io(.Invalid, "a segment failed") } }
     std.sys.Stdio.write_out("segments ${now_ms() - began} ms\n")?
-    join_segments(e, parts, "$dir/parts.txt", "$dir/export.mp4")?
+    join_segments(e, names, "$dir/parts.txt", "$dir/export.mp4")?
     std.sys.Stdio.write_out("export ${now_ms() - began} ms, $frames frames, ${std.tasks.Tasks.width()} threads\n")?
 }
 

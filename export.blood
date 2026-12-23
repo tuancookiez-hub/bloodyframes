@@ -58,7 +58,7 @@ pub fn export_segment(e: Export, n: u64, path: str, draw: |mut Painter, u64| -> 
     if !card_ok { fail GpuError.Failed }
 }
 
-/// Joins `parts` into `out`, copying the encoded frames.
+/// Joins `parts` into `out`, copying the encoded frames. FFmpeg looks for `parts` beside `list_path`.
 pub fn join_segments(e: Export, parts: Vec<str>, list_path: str, out: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let list = ""
     for p in parts { list.push("file '$p'\n") }
