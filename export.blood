@@ -1,0 +1,73 @@
+/// Frames to an MP4. The timeline is cut into segments of one keyframe interval; each is drawn and
+/// encoded on its own by a single-threaded x264, and the finished segments are joined without
+/// re-encoding. fframes' CPU backend works the same way.
+namespace bloodyframes
+
+pub struct Export {
+    pub width: u64,
+    pub height: u64,
+    pub fps: u64,
+    pub first: u64,
+    pub frames: u64,
+    pub segment: u64 = 30,
+    pub bitrate: str = "8M",
+    pub ffmpeg: str = "ffmpeg",
+    /// Encode on an NVIDIA card instead of with x264.
+    pub nvenc: bool = false,
+    /// Draw on an NVIDIA card.
+    pub gpu: bool = false,
+    /// Segments in progress at once; each encoder on the card holds a few hundred MB of its memory.
+    pub jobs: u64 = 4,
+}
+
+pub fn Export.segments(e: Export) -> u64 { (e.frames + e.segment - 1) / e.segment }
+
+priv fn checked(move o: std.sys.Output, what: str) fails { std.sys.IoError } {
+    if !(o.status is .Code { code: 0u8 }) {
+        fail std.sys.io(.Invalid, "$what: ${o.stderr}")
+    }
+}
+
+/// Draws and encodes segment `n` into `path`. `draw` gets the painter and the frame's number.
+pub fn export_segment(e: Export, n: u64, path: str, draw: |mut Painter, u64| -> () from {}) needs { std.sys.Process, GpuSys } fails { std.sys.IoError, svg.Error, GpuError } {
+    let painter = Painter.new(e.width, e.height)?
+    let yuv = Vec.filled<u8>(yuv420_len(e.width, e.height), 0u8)
+    let c = std.sys.command(e.ffmpeg)
+    for a in ["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "${e.width}x${e.height}", "-r", "${e.fps}", "-i", "-",
+        "-b:v", "${e.bitrate}", "-g", "${e.segment}", "-colorspace", "smpte170m", "-color_range", "tv"] { c.args.push(a.clone()) }
+    let codec: Vec<str> = if e.nvenc { ["-c:v", "h264_nvenc"] } else { ["-c:v", "libx264", "-preset", "medium", "-threads", "1", "-qmin", "0", "-qmax", "69"] }
+    for a in codec { c.args.push(a.clone()) }
+    c.args.push(path.clone())
+    let card: u64 = if e.gpu { gpu_open(e.width, e.height)? } else { 0 }
+    let card_ok = true
+    let child = std.sys.spawn_stdin(c)?
+    let from = n * e.segment
+    let to = if from + e.segment < e.frames { from + e.segment } else { e.frames }
+    for f in from..to {
+        draw(mut painter, e.first + f)
+        if e.gpu {
+            gpu_frame(card, mut painter, mut yuv.slice_mut(0, yuv.len())) catch { _ => { card_ok = false; break } }
+        } else {
+            painter.flush()
+            rgba_to_yuv420(painter.canvas.pixels.view_of(), e.width, e.height, mut yuv.slice_mut(0, yuv.len()))
+        }
+        child.write_all(yuv.view_of()) catch { _ => { break } }
+    }
+    if e.gpu { gpu_close(card) }
+    checked(child.close()?, "encoding $path")?
+    if !card_ok { fail GpuError.Failed }
+}
+
+/// Joins `parts` into `out`, copying the encoded frames.
+pub fn join_segments(e: Export, parts: Vec<str>, list_path: str, out: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let list = ""
+    for p in parts { list.push("file '$p'\n") }
+    std.sys.write_text(list_path, list)?
+    let c = std.sys.command(e.ffmpeg)
+    for a in ["-nostdin", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i"] { c.args.push(a.clone()) }
+    c.args.push(list_path.clone())
+    for a in ["-c", "copy", "-movflags", "+faststart"] { c.args.push(a.clone()) }
+    c.args.push(out.clone())
+    let joined: Option<std.sys.Output> = try std.sys.Process.run(c)
+    if !joined.is_some() { fail std.sys.io(.Invalid, "joining segments failed") }
+}

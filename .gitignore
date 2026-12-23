@@ -1,0 +1,13 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.ptx
+*.yuv
+*.mp4
+*.png
+*.ttf

@@ -1,0 +1,210 @@
+/// One reusable frame: the pixels and the scratch space a worker keeps between frames.
+namespace bloodyframes
+
+pub struct Painter {
+    pub canvas: svg.Canvas,
+    pub view: svg.Transform,
+    /// Skip circles hidden behind later opaque ones. The pixels are the same either way.
+    pub cull: bool,
+    priv path: svg.PathBuf,
+    priv scratch: svg.RasterScratch,
+    priv back: u32,
+    priv runs: Vec<Run>,
+    priv waiting: Vec<Disc>,
+    priv texts: Vec<svg.PathBuf>,
+    priv covered: Vec<bool>,
+    priv keep: Vec<bool>,
+    // For the card: first list entry of each tile, (disc, next entry) pairs front to back, and the visible discs.
+    priv heads: Vec<u32>,
+    priv tails: Vec<u32>,
+    priv nodes: Vec<u32>,
+    priv placed: Vec<f32>,
+    priv cols: u64,
+    priv rows: u64,
+}
+
+@derive(Copy)
+priv struct Disc { cx: f64, cy: f64, r: f64, color: u32, view: svg.Transform }
+
+/// Neighbouring commands of one kind: discs `from..to`, or text outline `from` with its colour and place.
+@derive(Copy)
+priv struct Run { text: bool, from: u64, to: u64, color: u32, view: svg.Transform }
+
+priv const NONE: u32 = 0xFFFF_FFFFu32
+
+priv const TILE: u64 = 16
+
+pub fn Painter.new(w: u64, h: u64) -> Painter fails { svg.Error } {
+    Painter {
+        canvas: svg.canvas_try_new(w, h)?, view: svg.tf_identity(), cull: true,
+        path: svg.path_buf_new(256), scratch: svg.raster_scratch_new(w, h),
+        back: 0u32, runs: [], waiting: [], texts: [], covered: [], keep: [],
+        heads: [], tails: [], nodes: [], placed: [],
+        cols: (w + TILE - 1) / TILE, rows: (h + TILE - 1) / TILE,
+    }
+}
+
+@overflow(wrap)
+pub fn rgb(r: u64, g: u64, b: u64) -> u32 { 0xFF00_0000u32 | (b.to_u32() << 16u32) | (g.to_u32() << 8u32) | r.to_u32() }
+
+/// Starts a frame. Drawing is only recorded until `flush` or `gpu_frame`.
+pub fn Painter.clear(mut p: Painter, color: u32) {
+    forget(mut p)
+    p.back = color
+}
+
+priv fn forget(mut p: Painter) {
+    p.runs.clear()
+    p.waiting.clear()
+    p.texts.clear()
+}
+
+pub fn Painter.circle(mut p: Painter, cx: f64, cy: f64, r: f64, color: u32) {
+    let at = p.waiting.len()
+    p.waiting.push(Disc { cx, cy, r, color, view: p.view })
+    let n = p.runs.len()
+    if n > 0 && !p.runs[n - 1].text { p.runs[n - 1].to = at + 1 } else { p.runs.push(Run { text: false, from: at, to: at + 1, color, view: p.view }) }
+}
+
+priv fn same_view(a: svg.Transform, b: svg.Transform) -> bool { a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d && a.e == b.e && a.f == b.f }
+
+pub fn Painter.text(mut p: Painter, font: Font, s: str, x: f64, y: f64, size: f64, color: u32) {
+    let n = p.runs.len()
+    // Text in one colour and place shares an outline, so it is filled in one go.
+    let joins = n > 0 && p.runs[n - 1].text && p.runs[n - 1].color == color && same_view(p.runs[n - 1].view, p.view)
+    if !joins {
+        p.runs.push(Run { text: true, from: p.texts.len(), to: p.texts.len() + 1, color, view: p.view })
+        p.texts.push(svg.path_buf_new(256))
+    }
+    let last = p.texts.len() - 1
+    let pen = x
+    for cp in s.chars() {
+        let g = font.glyph(cp.to_u64())
+        font.outline(g, size, pen, y, mut p.texts[last])
+        pen += font.advance(g) * size
+    }
+}
+
+priv fn mag(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
+
+/// The tile holding device coordinate `v`, kept inside `0..n`.
+priv fn tile_of(v: f64, n: u64) -> u64 {
+    if !(v > 0.0) { return 0 }
+    let limit = (n * TILE - 1).to_f64()
+    (if v < limit { v } else { limit }).to_u64() / TILE
+}
+
+/// Walks discs front to back, marking tiles that end up fully covered. `keep` ends up true for
+/// discs that touch a tile nothing in front of them covers. With `lists`, also records which discs
+/// each tile needs, front to back.
+priv fn Painter.find_visible(mut p: Painter, run: Run, lists: bool) {
+    let (cols, rows) = (p.cols, p.rows)
+    p.covered.clear()
+    for _i in 0..cols * rows { p.covered.push(false) }
+    p.keep.clear()
+    for _i in 0..run.to - run.from { p.keep.push(true) }
+    if !p.cull && !lists { return }
+    for back in 0..run.to - run.from {
+        let i = run.to - 1 - back
+        let d = p.waiting[i]
+        let v = d.view
+        let (x, y) = (v.a * d.cx + v.c * d.cy + v.e, v.b * d.cx + v.d * d.cy + v.f)
+        let (rx, ry) = (d.r * (mag(v.a) + mag(v.c)), d.r * (mag(v.b) + mag(v.d)))
+        let (x0, x1) = (tile_of(x - rx - 1.0, cols), tile_of(x + rx + 1.0, cols))
+        let (y0, y1) = (tile_of(y - ry - 1.0, rows), tile_of(y + ry + 1.0, rows))
+        let solid = d.color >> 24u32 == 255u32 && v.b == 0.0 && v.c == 0.0 && rx > 3.0 && ry > 3.0
+        // Pulled in by 1.5 pixels so edge pixels and curve flattening never count as covered.
+        let (kx, ky): (f64, f64) = if solid { (1.0 / (rx - 1.5), 1.0 / (ry - 1.5)) } else { (0.0, 0.0) }
+        let seen = false
+        let id = (p.placed.len() / 12).to_u32()
+        for ty in y0..y1 + 1 {
+            let (top, bottom) = (((ty * TILE).to_f64() - y) * ky, (((ty + 1) * TILE).to_f64() - y) * ky)
+            let far_y = if mag(top) > mag(bottom) { mag(top) } else { mag(bottom) }
+            for tx in x0..x1 + 1 {
+                let at = ty * cols + tx
+                if p.covered[at] { continue }
+                seen = true
+                if lists {
+                    let entry = (p.nodes.len() / 2).to_u32()
+                    p.nodes.push(id)
+                    p.nodes.push(NONE)
+                    if p.heads[at] == NONE { p.heads[at] = entry } else { p.nodes[p.tails[at].to_u64() * 2 + 1] = entry }
+                    p.tails[at] = entry
+                }
+                if !solid { continue }
+                let (left, right) = (((tx * TILE).to_f64() - x) * kx, (((tx + 1) * TILE).to_f64() - x) * kx)
+                let far_x = if mag(left) > mag(right) { mag(left) } else { mag(right) }
+                if far_x * far_x + far_y * far_y <= 1.0 { p.covered[at] = true }
+            }
+        }
+        p.keep[i - run.from] = seen
+        if lists && seen { p.place(d, x, y) }
+    }
+}
+
+/// Appends `d` in the layout of `Disc` in gpu_kernel.c.
+priv fn Painter.place(mut p: Painter, d: Disc, x: f64, y: f64) {
+    let v = d.view
+    let det = (v.a * v.d - v.b * v.c) * d.r
+    let k = if det == 0.0 { 0.0 } else { 1.0 / det }
+    for f in [v.d * k, -v.b * k, -v.c * k, v.a * k, x, y] { p.placed.push(f.to_f32()) }
+    for shift in [0u32, 8u32, 16u32] { p.placed.push(((d.color >> shift) & 255u32).to_f64().to_f32()) }
+    p.placed.push(((d.color >> 24u32).to_f64() / 255.0).to_f32())
+    p.placed.push(0.0f32)
+    p.placed.push(0.0f32)
+}
+
+/// Fills `heads`, `nodes` and `placed` for the card.
+priv fn sort_discs(mut p: Painter, run: Run) {
+    p.heads.clear()
+    p.tails.clear()
+    p.nodes.clear()
+    p.placed.clear()
+    for _i in 0..p.cols * p.rows { p.heads.push(NONE); p.tails.push(NONE) }
+    p.find_visible(run, true)
+}
+
+/// Draws one text run alone on a clear canvas and returns the rows it may have touched.
+priv fn text_layer(mut p: Painter, run: Run) -> (u64, u64) {
+    svg.canvas_clear(mut p.canvas, 0u32)
+    svg.raster_fill_solid(mut p.canvas, p.texts[run.from], run.view, .NonZero, run.color, mut p.scratch)
+    (0, p.canvas.height)
+}
+
+/// Draws everything recorded onto `canvas`, on the processor.
+pub fn Painter.flush(mut p: Painter) {
+    svg.canvas_clear(mut p.canvas, p.back)
+    for r in 0..p.runs.len() {
+        let run = p.runs[r]
+        if run.text {
+            svg.raster_fill_solid(mut p.canvas, p.texts[run.from], run.view, .NonZero, run.color, mut p.scratch)
+            continue
+        }
+        p.find_visible(run, false)
+        for i in run.from..run.to {
+            if !p.keep[i - run.from] { continue }
+            let d = p.waiting[i]
+            p.path.clear()
+            svg.build_ellipse_path(mut p.path, d.cx, d.cy, d.r, d.r)
+            svg.raster_fill_solid(mut p.canvas, p.path, d.view, .NonZero, d.color, mut p.scratch)
+        }
+    }
+    forget(mut p)
+}
+
+priv fn overlap_scene(cull: bool) -> u64 fails { svg.Error } {
+    let p = Painter.new(320, 200)?
+    p.cull = cull
+    p.clear(rgb(24, 32, 44))
+    for i in 0..4000 {
+        p.view = if i % 7 == 0 { svg.tf_mul(svg.tf_translate(160.0, 100.0), svg.tf_rotate_deg((i % 90).to_f64())) } else { svg.tf_scale(1.6, 0.9) }
+        let color = if i % 5 == 0 { 0x8000_80FFu32 } else { rgb(i * 13 % 256, i * 7 % 256, i * 3 % 256) }
+        p.circle((i * 37 % 230).to_f64() - 10.0, (i * 53 % 260).to_f64() - 15.0, (2 + i % 40).to_f64(), color)
+    }
+    p.flush()
+    std.hash.wyhash(p.canvas.pixels.view_of(), 0u64)
+}
+
+test "skipping hidden circles leaves every byte the same" {
+    assert overlap_scene(true)? == overlap_scene(false)?
+}

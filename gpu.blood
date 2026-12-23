@@ -1,0 +1,44 @@
+/// Draws a recorded frame on an NVIDIA card. Blood decides what is visible and sorts it into tiles;
+/// the card colours the pixels and converts them to the encoder's format.
+namespace bloodyframes
+
+pub shareable extern service GpuSys {
+    priv fn open(w: u32, h: u32) -> u64 = "bf_gpu_open";
+    priv fn close(id: u64) = "bf_gpu_close";
+    priv fn clear(id: u64, color: u32) -> i32 = "bf_gpu_clear";
+    priv fn discs(id: u64, heads: [u32], nodes: [u32], discs: [f32]) -> i32 = "bf_gpu_discs";
+    priv fn over(id: u64, rows: [u8], y0: u32) -> i32 = "bf_gpu_over";
+    priv fn yuv(id: u64, mut out: [u8]) -> i32 = "bf_gpu_yuv";
+}
+
+@derive(Copy, Eq, Show)
+pub enum GpuError { NoCard, Failed }
+
+/// Opens the card for one worker. Give the result back to `gpu_close`.
+pub fn gpu_open(w: u64, h: u64) -> u64 needs { GpuSys } fails { GpuError } {
+    let id = GpuSys.open(w.to_u32(), h.to_u32())
+    if id == 0 { fail .NoCard }
+    id
+}
+
+pub fn gpu_close(id: u64) needs { GpuSys } { GpuSys.close(id) }
+
+priv fn went(code: i32) fails { GpuError } { if code != 0i32 { fail .Failed } }
+
+/// Draws everything `p` has recorded and writes the frame to `out` as 4:2:0.
+pub fn gpu_frame(id: u64, mut p: Painter, mut out: [u8]) needs { GpuSys } fails { GpuError } {
+    went(GpuSys.clear(id, p.back))?
+    for i in 0..p.runs.len() {
+        let run = p.runs[i]
+        if run.text {
+            let (y0, y1) = text_layer(mut p, run)
+            let row = p.canvas.width * 4
+            went(GpuSys.over(id, p.canvas.pixels.view_of()[y0 * row..y1 * row], y0.to_u32()))?
+        } else {
+            sort_discs(mut p, run)
+            went(GpuSys.discs(id, p.heads.view_of(), p.nodes.view_of(), p.placed.view_of()))?
+        }
+    }
+    went(GpuSys.yuv(id, mut out))?
+    forget(mut p)
+}
