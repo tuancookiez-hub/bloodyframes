@@ -1,0 +1,125 @@
+/// Effects of single tracks: filters from the RBJ cookbook, a compressor, stereo width and loudness.
+/// The same formulas and constants as fframes' audio_effects.rs.
+namespace bloodyframes
+
+priv fn gain_of(db: f64) -> f64 { std.f64.pow(10.0, db / 20.0) }
+
+priv fn filter_of(e: SoundEffect, rate: f64) -> Option<Biquad> {
+    let (hz, q, db): (f64, f64, f64) = match e {
+        .Highpass { hz, q } | .Lowpass { hz, q } => (hz, q, 0.0),
+        .LowShelf { hz, db } | .HighShelf { hz, db } => (hz, 1.0, db),
+        .Peak { hz, db, q } => (hz, q, db),
+        _ => { return .None }
+    }
+    let (sin, cos) = std.f64.sin_cos(std.f64.TAU * std.f64.clamp(hz, 1.0, rate * 0.49) / rate)
+    let alpha = sin / (2.0 * std.f64.max(q, 0.05))
+    let a = std.f64.pow(10.0, db / 40.0)
+    match e {
+        .Highpass { .. } => { let b = (1.0 + cos) / 2.0; .Some(biquad(b, -2.0 * b, b, 1.0 + alpha, -2.0 * cos, 1.0 - alpha)) }
+        .Lowpass { .. } => { let b = (1.0 - cos) / 2.0; .Some(biquad(b, 2.0 * b, b, 1.0 + alpha, -2.0 * cos, 1.0 - alpha)) }
+        .Peak { .. } => .Some(biquad(1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a)),
+        _ => {
+            let k = std.f64.sqrt(a) * sin * std.f64.sqrt(2.0)
+            // A high shelf is the low shelf with the sign of the cosine swapped.
+            let (sign, c): (f64, f64) = if e is .LowShelf { .. } { (1.0, cos) } else { (-1.0, -cos) }
+            .Some(biquad(
+                a * ((a + 1.0) - (a - 1.0) * c + k), sign * 2.0 * a * ((a - 1.0) - (a + 1.0) * c), a * ((a + 1.0) - (a - 1.0) * c - k),
+                (a + 1.0) + (a - 1.0) * c + k, sign * -2.0 * ((a - 1.0) + (a + 1.0) * c), (a + 1.0) + (a - 1.0) * c - k,
+            ))
+        }
+    }
+}
+
+priv fn filter_side(mut side: Vec<f32>, start: Biquad) {
+    let f = start
+    for i in 0..side.len() { side[i] = filtered(mut f, side[i].to_f64()).to_f32() }
+}
+
+/// Output level for a steady input level, both in dB.
+pub fn Compressor.curve(c: Compressor, input_db: f64) -> f64 {
+    let over = input_db - c.threshold_db
+    let slope = 1.0 / std.f64.max(c.ratio, 1.0) - 1.0
+    let knee = std.f64.max(c.knee_db, 0.0)
+    if 2.0 * over <= -knee { return input_db }
+    if 2.0 * std.f64.abs(over) < knee {
+        let into = over + knee / 2.0
+        return input_db + slope * into * into / (2.0 * knee)
+    }
+    input_db + slope * over
+}
+
+/// Per-sample factor that covers 63% of a step in `seconds`.
+priv fn smoothing(seconds: f64, rate: f64) -> f64 { std.f64.exp(-1.0 / (std.f64.max(seconds, 0.00001) * rate)) }
+
+priv fn compress(mut s: Sound, c: Compressor) {
+    let rate = s.rate.to_f64()
+    let (attack, release) = (smoothing(c.attack, rate), smoothing(c.release, rate))
+    let stereo = s.right.len() > 0
+    let (held, cut): (f64, f64) = (0.0, 0.0)
+    for i in 0..s.left.len() {
+        let peak = std.f64.abs(s.left[i].to_f64())
+        if stereo { peak = std.f64.max(peak, std.f64.abs(s.right[i].to_f64())) }
+        let level = 20.0 * std.f64.log10(std.f64.max(peak, 1e-9))
+        let target = level - c.curve(level)
+        held = std.f64.max(target, release * held + (1.0 - release) * target)
+        cut = attack * cut + (1.0 - attack) * held
+        let gain = gain_of(c.makeup_db - cut)
+        s.left[i] = (s.left[i].to_f64() * gain).to_f32()
+        if stereo { s.right[i] = (s.right[i].to_f64() * gain).to_f32() }
+    }
+}
+
+/// 0 is mono, 1 unchanged. The sum of both sides stays the same.
+priv fn widen_stereo(mut s: Sound, width: f64) {
+    let n = s.left.len()
+    if s.right.len() > 0 {
+        for i in 0..n {
+            let (l, r) = (s.left[i].to_f64(), s.right[i].to_f64())
+            let (mid, side) = ((l + r) * 0.5, (l - r) * 0.5 * width)
+            s.left[i] = (mid + side).to_f32()
+            s.right[i] = (mid - side).to_f32()
+        }
+        return
+    }
+    if width <= 0.0 { return }
+    // A mono sound gets a side of its own: itself 12 ms late, without the bass.
+    let late = std.f64.round(0.012 * s.rate.to_f64()).to_u64()
+    let level = std.f64.min(0.3 * width, 1.0)
+    let .Some(high) = filter_of(.Highpass { hz: 250.0, q: BUTTERWORTH }, s.rate.to_f64()) else { return }
+    let mono = s.left.clone()
+    s.right.reserve(n)
+    for i in 0..n {
+        let side = filtered(mut high, if i >= late { mono[i - late].to_f64() } else { 0.0 }) * level
+        s.left[i] = (mono[i].to_f64() + side).to_f32()
+        s.right.push((mono[i].to_f64() - side).to_f32())
+    }
+}
+
+priv fn scale_side(mut side: Vec<f32>, gain: f64) { for i in 0..side.len() { side[i] = (side[i].to_f64() * gain).to_f32() } }
+
+/// Runs `effects` in order. Returns the dB that loudness normalising added.
+priv fn apply_effects(mut s: Sound, effects: Vec<SoundEffect>) -> f64 {
+    let added = 0.0
+    for e in effects {
+        match e {
+            .NormalizeLufs { lufs } => {
+                // Mono plays on both sides, so it is measured on both.
+                let loud = Loudness.measure(s.left, if s.right.len() > 0 { s.right } else { s.left }, s.rate)
+                let now = loud.integrated(0, s.left.len())
+                if !std.f64.is_finite(now) { continue }
+                scale_side(mut s.left, gain_of(lufs - now))
+                scale_side(mut s.right, gain_of(lufs - now))
+                added += lufs - now
+            }
+            .Compress { how } => { compress(mut s, how) }
+            .Width { width } => { widen_stereo(mut s, std.f64.max(width, 0.0)) }
+            _ => {
+                if filter_of(e, s.rate.to_f64()) is .Some(f) {
+                    filter_side(mut s.left, f)
+                    filter_side(mut s.right, f)
+                }
+            }
+        }
+    }
+    added
+}

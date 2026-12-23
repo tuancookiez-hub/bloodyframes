@@ -1,0 +1,127 @@
+/// The sounds of a film: which file plays when, and how it is treated. Scenes write them as JSON.
+namespace bloodyframes
+
+@derive(Copy, Eq, Show)
+pub enum FadeCurve { Linear, EqualPower, SCurve, Exponential }
+
+/// Lowers a track while voice tracks play. It follows the timeline, not the signal: the level drops
+/// before the voice starts. Voices closer together than `merge_gap` seconds count as one.
+@derive(Copy)
+pub struct Ducking { pub depth_db: f64 = -12.0, pub attack: f64 = 0.2, pub hold: f64 = 0.3, pub release: f64 = 0.8, pub merge_gap: f64 = 0.8 }
+
+@derive(Copy)
+pub struct Compressor {
+    pub threshold_db: f64 = -18.0,
+    pub ratio: f64 = 3.0,
+    pub attack: f64 = 0.01,
+    pub release: f64 = 0.15,
+    pub knee_db: f64 = 6.0,
+    pub makeup_db: f64 = 0.0,
+}
+
+@derive(Copy)
+pub enum SoundEffect {
+    NormalizeLufs { lufs: f64 },
+    Highpass { hz: f64, q: f64 },
+    Lowpass { hz: f64, q: f64 },
+    LowShelf { hz: f64, db: f64 },
+    HighShelf { hz: f64, db: f64 },
+    Peak { hz: f64, db: f64, q: f64 },
+    Compress { how: Compressor },
+    Width { width: f64 },
+}
+
+/// One file on the timeline. Times are seconds of the film; `offset` is seconds of the file.
+/// The file is read at `rate`, then come `effects` in order, then gain, pan, fades and ducking.
+pub struct AudioTrack {
+    pub file: str,
+    pub start: f64,
+    /// `.None` plays to the end of the file, or for a looping track, of the film.
+    pub end: Option<f64> = .None,
+    pub offset: f64 = 0.0,
+    pub rate: f64 = 1.0,
+    pub gain_db: f64 = 0.0,
+    pub pan: f64 = 0.0,
+    pub fade_in: f64 = 0.0,
+    pub fade_out: f64 = 0.0,
+    pub curve: FadeCurve = .EqualPower,
+    pub voice: bool = false,
+    pub looping: bool = false,
+    pub duck: Option<Ducking> = .None,
+    pub effects: Vec<SoundEffect> = [],
+}
+
+priv const BUTTERWORTH: f64 = 0.7071067811865476
+
+priv fn unknown(what: str, name: str) fails { SceneError } { fail SceneError { message: "Unknown $what in audio: $name" } }
+
+priv fn sound_effect_of(c: std.json.Cursor) -> SoundEffect fails { std.json.Bad, SceneError } {
+    let hz = c.f64_or("hz", 1000.0)?
+    let q = c.f64_or("q", BUTTERWORTH)?
+    let db = c.f64_or("db", 0.0)?
+    let kind = c.str_or("type", "")?
+    match kind {
+        "normalizeLufs" => .NormalizeLufs { lufs: c.f64_or("lufs", -16.0)? },
+        "highpass" => .Highpass { hz, q },
+        "lowpass" => .Lowpass { hz, q },
+        "lowShelf" => .LowShelf { hz, db },
+        "highShelf" => .HighShelf { hz, db },
+        "peak" => .Peak { hz, db, q },
+        "compress" => .Compress { how: Compressor {
+            threshold_db: c.f64_or("thresholdDb", -18.0)?, ratio: c.f64_or("ratio", 3.0)?, attack: c.f64_or("attack", 0.01)?,
+            release: c.f64_or("release", 0.15)?, knee_db: c.f64_or("kneeDb", 6.0)?, makeup_db: c.f64_or("makeupDb", 0.0)?,
+        } },
+        "width" => .Width { width: c.f64_or("width", 1.0)? },
+        _ => { unknown("effect", kind)?; .Width { width: 1.0 } }
+    }
+}
+
+priv fn duck_of(c: std.json.Cursor) -> Option<Ducking> fails { std.json.Bad } {
+    let .Some(d) = c.opt_field("duck")? else { return .None }
+    if d.kind()? is .Bool { return if d.as_bool()? { .Some(Ducking {}) } else { .None } }
+    .Some(Ducking {
+        depth_db: d.f64_or("depthDb", -12.0)?, attack: d.f64_or("attack", 0.2)?, hold: d.f64_or("hold", 0.3)?,
+        release: d.f64_or("release", 0.8)?, merge_gap: d.f64_or("mergeGap", 0.8)?,
+    })
+}
+
+priv fn at_least(x: f64, low: f64) -> f64 { if x > low { x } else { low } }
+
+priv fn sound_track_of(c: std.json.Cursor) -> AudioTrack fails { std.json.Bad, SceneError } {
+    let file = c.str_or("file", "")?
+    if file == "" { fail SceneError { message: "An audio track needs a file" } }
+    let name = c.str_or("fadeCurve", "equalPower")?
+    let curve: FadeCurve = match name {
+        "linear" => .Linear,
+        "equalPower" => .EqualPower,
+        "sCurve" => .SCurve,
+        "exponential" => .Exponential,
+        _ => { unknown("fade curve", name)?; .Linear }
+    }
+    let effects: Vec<SoundEffect> = []
+    if c.opt_field("effects")? is .Some(list) {
+        let rest = list
+        while rest.next_elem()? is .Some(e) { effects.push(sound_effect_of(e)?) }
+    }
+    AudioTrack {
+        file, start: at_least(c.f64_or("start", 0.0)?, 0.0), end: c.opt_f64("end")?, offset: at_least(c.f64_or("offset", 0.0)?, 0.0),
+        rate: std.f64.clamp(c.f64_or("rate", 1.0)?, 0.05, 20.0), gain_db: c.f64_or("gainDb", 0.0)?, pan: std.f64.clamp(c.f64_or("pan", 0.0)?, -1.0, 1.0),
+        fade_in: at_least(c.f64_or("fadeIn", 0.0)?, 0.0), fade_out: at_least(c.f64_or("fadeOut", 0.0)?, 0.0), curve,
+        voice: c.bool_or("voice", false)?, looping: c.bool_or("loop", false)?, duck: duck_of(c)?, effects,
+    }
+}
+
+/// Reads a JSON array of tracks. Empty text is no sound.
+pub fn audio_tracks(json: str) -> Vec<AudioTrack> fails { SceneError } {
+    let out: Vec<AudioTrack> = []
+    if json == "" { return out }
+    let bytes = std.bytes.of_str(json)
+    try {
+        let list = std.json.Cursor.new(bytes.view_of())
+        while list.next_elem()? is .Some(t) { out.push(sound_track_of(t)?) }
+    } catch {
+        SceneError { message } => { fail SceneError { message } }
+        _ => { fail SceneError { message: "The audio list of the scene is not valid: $json" } }
+    }
+    out
+}

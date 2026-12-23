@@ -1,0 +1,61 @@
+namespace bloodyframes
+
+/// The room inside a closed shape. A hole in it or a triangle that faces inwards changes the number.
+priv fn room_inside(s: Solid) -> f64 {
+    let sum = 0.0
+    for t in 0..s.triangles() { sum += v3_dot(three_of(s.at, corner_of(s, t, 0)), face_of(s, t)) }
+    sum / 6.0
+}
+priv fn about_same(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.01 * std.f64.abs(b) }
+/// How many triangles have a normal that points away from their front.
+priv fn wrong_normals(s: Solid) -> u64 {
+    let n: u64 = 0
+    for t in 0..s.triangles() { for k in 0..3 { if v3_dot(face_of(s, t), three_of(s.normals, corner_of(s, t, k))) < -1e-9 { n += 1 } } }
+    n
+}
+
+test "shapes are closed and face outwards" {
+    let half = TURN / 2.0
+    let shapes: Vec<(Solid, f64)> = [
+        (solid_box(1.0, 2.0, 3.0, 0.0, 1), 6.0),
+        (solid_box(1.0, 1.0, 1.0, 0.5, 24), half / 6.0),
+        (solid_sphere(1.0, 96, 48, 0.0, half), 4.0 / 3.0 * half),
+        (solid_cylinder(0.0, 1.0, 3.0, 128, false), half),
+        (solid_capsule(1.0, 2.0, 24, 128), 10.0 / 3.0 * half),
+        (solid_torus(2.0, 0.5, 64, 128, TURN), half * half),
+        (solid_icosahedron(1.0, 12), 4.0 / 3.0 * half),
+        (solid_tube([v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 2.0)], 1.0, 128), TURN),
+        (solid_box(1.0, 1.0, 1.0, 0.0, 1).moved(Pose { x: v3(-2.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0), at: v3(5.0, 5.0, 5.0) }), 2.0),
+        // A square frame, its hole drawn the same way round as in most icons.
+        (solid_path("M0 0h4v4h-4zM1 1v2h2v-2z", 1.0, 0.0, 1, 1.0) ?? Solid {}, 12.0),
+    ]
+    for (s, want) in shapes { assert about_same(room_inside(s), want) && wrong_normals(s) == 0 }
+}
+
+priv fn square_at(x: f64) -> Vec<V2> { [v2(x, x), v2(x + 2.0, x), v2(x + 2.0, x + 2.0), v2(x, x + 2.0)] }
+
+test "overlapping outlines are filled once" {
+    let fill = filled([square_at(0.0), square_at(1.0)])
+    let area = 0.0
+    for i in 0..fill.len() / 3 { area += signed_area([fill[i * 3], fill[i * 3 + 1], fill[i * 3 + 2]]) }
+    assert about_same(area, 7.0)
+}
+
+test "keyframes: between, on and outside of the keys" {
+    let p = Packet { b: [] }
+    for v in [1.0f64, 3.0, 10.0, 20.0] { put_f(mut p, v) }
+    let c = Channel { part: 0, what: 0, how: 0, keys: 2, wide: 1, from: 0 }
+    assert channel_at(p.b, c, 0.0) == [10.0] && channel_at(p.b, c, 2.0) == [15.0] && channel_at(p.b, c, 9.0) == [20.0]
+    c.how = 1
+    assert channel_at(p.b, c, 2.9) == [10.0]
+}
+
+test "packed lines of a Radiance panorama, and one that is cut short" {
+    let d: Vec<u8> = [2u8, 2u8, 0u8, 8u8, 136u8, 7u8, 2u8, 1u8, 2u8, 134u8, 3u8, 136u8, 9u8, 136u8, 128u8]
+    let (row, at): (Vec<u8>, u64) = (Vec.filled<u8>(32, 0u8), 0)
+    assert hdr_row(d, mut at, 8, mut row) && at == 15
+    assert row[0] == 7u8 && row[1] == 1u8 && row[5] == 2u8 && row[9] == 3u8 && row[31] == 128u8
+    d.truncate(14)
+    at = 0
+    assert !hdr_row(d, mut at, 8, mut row)
+}

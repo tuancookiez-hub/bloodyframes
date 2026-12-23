@@ -1,0 +1,54 @@
+/// Sorting paths into tiles, checked without a card.
+namespace bloodyframes
+
+/// The winding at the bottom of tile `at` just inside its right border: its corner winding plus its edges' heights.
+priv fn corner_after(b: Bins, at: u64) -> Option<i64> {
+    let head = b.heads[at]
+    if head == NO_NODE { return .None }
+    let entry = b.nodes[head.to_u64() * 2]
+    if entry >> 30u32 == 2u32 { return .Some(65280i64) }
+    let fill = (entry & 0x3FFF_FFFFu32).to_u64() * 3
+    let (first, count) = (b.fills[fill + 1].to_u64(), (b.fills[fill + 2] >> 12u32).to_u64())
+    let sum = ((b.fills[fill + 2] & 4095u32).to_i64() - 2048i64) * 65280i64
+    for i in first..first + count { sum += (b.edges[i * 2 + 1] >> 16u32).to_i64() - (b.edges[i * 2] >> 16u32).to_i64() }
+    .Some(sum)
+}
+
+test "a level edge across tiles closes the shape below it" {
+    let b = Bins.new(96, 48)
+    let path = svg.path_buf_new(8)
+    svg.build_rect_path(mut path, 4.0, 4.0, 80.0, 20.0, 0.0, 0.0)
+    b.fill(path, svg.tf_identity(), .NonZero, rgb(255, 0, 0))
+    // Tiles 1 to 4 of the second row hold only the bottom edge: 8 of their 16 pixels are inside, wound backwards.
+    for col in 1..5 { assert corner_after(b, 6 + col) == Option.Some(-32640i64) }
+    assert corner_after(b, 12) is .None
+}
+
+test "a tile inside an opaque shape hides what is behind, a see-through one does not" {
+    let path = svg.path_buf_new(8)
+    svg.build_rect_path(mut path, -50.0, -50.0, 500.0, 500.0, 0.0, 0.0)
+    for (color, shapes) in [(rgb(1, 2, 3), 1u64), (0x8000_0000u32, 3u64)] {
+        let b = Bins.new(64, 64)
+        b.fill(path, svg.tf_identity(), .EvenOdd, color)
+        b.fill(path, svg.tf_identity(), .NonZero, color)
+        b.disc(30.0, 30.0, 10.0, svg.tf_identity(), color)
+        assert b.items.len() / 12 == shapes
+        assert b.edges.len() == 0
+    }
+}
+
+test "broken and enormous paths are harmless" {
+    let b = Bins.new(64, 64)
+    let path = svg.path_buf_new(8)
+    path.line_to(5.0, 5.0)
+    path.move_to(1.0, std.f64.NAN)
+    path.line_to(40.0, 40.0)
+    b.fill(path, svg.tf_identity(), .NonZero, rgb(1, 2, 3))
+    assert b.nodes.len() == 0
+    path.clear()
+    svg.build_ellipse_path(mut path, 1.0e200, 0.0, 1.0e200, 1.0e200)
+    svg.build_rect_path(mut path, -1.0e12, 20.0, 1.0e13, 1.0e-9, 0.0, 0.0)
+    b.fill(path, svg.tf_scale(1.0e3, 1.0), .NonZero, rgb(1, 2, 3))
+    b.disc(std.f64.NAN, 1.0, 5.0, svg.tf_identity(), rgb(1, 2, 3))
+    assert b.edges.len() % 2 == 0
+}

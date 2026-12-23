@@ -1,0 +1,315 @@
+/// Places every track on the timeline to the sample and adds them up in stereo. Same order and
+/// constants as fframes' audio_mix.rs: read and resample, effects, gain, fades, ducking, pan, sum,
+/// master gain, limiter, de-click fades at the ends of a cut-out range.
+namespace bloodyframes
+
+/// One or two channels of samples; `right` is empty for mono.
+pub struct Sound { pub rate: u64, pub left: Vec<f32>, pub right: Vec<f32> }
+
+pub fn Sound.seconds(s: Sound) -> f64 { if s.rate == 0 { 0.0 } else { s.left.len().to_f64() / s.rate.to_f64() } }
+
+/// A Kaiser-windowed sinc in 256 steps text_between two samples.
+priv struct Resampler { half: u64, table: Vec<f64> }
+
+priv const PHASES: u64 = 256
+priv const DECLICK: f64 = 0.005
+
+/// Modified Bessel function of order 0.
+priv fn bessel(x: f64) -> f64 {
+    let (sum, term): (f64, f64) = (1.0, 1.0)
+    for k in 1u64..50 {
+        let f = x / 2.0 / k.to_f64()
+        term *= f * f
+        sum += term
+        if term < sum * 1e-12 { break }
+    }
+    sum
+}
+
+priv fn Resampler.new(ratio: f64) -> Resampler {
+    let cutoff = std.f64.min(1.0 / ratio, 1.0) * 0.95
+    let half = std.f64.ceil(8.0 / cutoff).to_u64()
+    let norm = bessel(8.6)
+    let table: Vec<f64> = []
+    for p in 0..PHASES + 1 {
+        let row = table.len()
+        let sum = 0.0
+        for j in 0..2 * half {
+            let d = j.to_f64() - half.to_f64() + 1.0 - p.to_f64() / PHASES.to_f64()
+            let v = d / half.to_f64()
+            let window = if std.f64.abs(v) < 1.0 { bessel(8.6 * std.f64.sqrt(1.0 - v * v)) / norm } else { 0.0 }
+            let x = cutoff * d * std.f64.PI
+            let c = cutoff * window * (if std.f64.abs(x) < 1e-12 { 1.0 } else { std.f64.sin(x) / x })
+            sum += c
+            table.push(c)
+        }
+        for i in row..table.len() { table[i] /= sum }
+    }
+    Resampler { half, table }
+}
+
+/// Where a looping track jumps back to, in samples of the file.
+@derive(Copy)
+priv struct Wrap { on: bool, from: u64 }
+
+@inline
+priv fn wrapped(i: u64, len: u64, wrap: Wrap) -> u64 { if i < len || !wrap.on || len <= wrap.from { i } else { wrap.from + (i - wrap.from) % (len - wrap.from) } }
+
+/// The value of `side` at the fractional position `t`.
+priv fn Resampler.at(r: Resampler, side: Vec<f32>, t: f64, wrap: Wrap) -> f64 {
+    let base = std.f64.floor(t)
+    let p = (t - base) * PHASES.to_f64()
+    let p0 = std.num.min<u64>(p.to_u64(), PHASES - 1)
+    let mix = p - p0.to_f64()
+    let taps = 2 * r.half
+    let (row, first) = (p0 * taps, base.to_u64() + 1)
+    let sum = 0.0
+    for j in 0..taps {
+        if first + j < r.half { continue }
+        let i = wrapped(first + j - r.half, side.len(), wrap)
+        if i >= side.len() { break }
+        let c = r.table[row + j]
+        sum += side[i].to_f64() * (c + (r.table[row + taps + j] - c) * mix)
+    }
+    sum
+}
+
+priv fn read_at(r: Option<Resampler>, side: Vec<f32>, t: f64, wrap: Wrap) -> f64 {
+    if r is .Some(re) { return re.at(side, t, wrap) }
+    let i = wrapped(std.f64.round(t).to_u64(), side.len(), wrap)
+    if i < side.len() { side[i].to_f64() } else { 0.0 }
+}
+
+pub fn FadeCurve.gain(c: FadeCurve, progress: f64) -> f64 {
+    let t = std.f64.clamp(progress, 0.0, 1.0)
+    match c {
+        .Linear => t,
+        .EqualPower => std.f64.sin(t * std.f64.HALF_PI),
+        .SCurve => (1.0 - std.f64.cos(t * std.f64.PI)) * 0.5,
+        .Exponential => if t <= 0.0 { 0.0 } else { std.f64.pow(10.0, -3.0 * (1.0 - t)) },
+    }
+}
+
+/// A track on the output's sample grid. `sound` counts `Mixer.sounds`; a track with effects has one of
+/// its own that already starts at `from` and runs at the output rate.
+priv struct Placed {
+    track: AudioTrack,
+    sound: u64,
+    from: u64,
+    to: u64,
+    at: f64,
+    ratio: f64,
+    resampler: Option<Resampler>,
+    wrap: Wrap,
+    gain: f64,
+    pan_l: f64,
+    pan_r: f64,
+    declick_in: bool,
+    declick_out: bool,
+    voices: Vec<(f64, f64)>,
+    added_db: f64,
+}
+
+/// Mixes samples `first..last` of a film of `total` samples.
+pub struct Mixer {
+    pub rate: u64,
+    pub first: u64,
+    pub last: u64,
+    priv total: u64,
+    priv master: Master,
+    priv sounds: Vec<Sound>,
+    priv placed: Vec<Placed>,
+    priv limiter: Limiter,
+    priv next: u64,
+}
+
+priv fn samples_of(seconds: f64, rate: u64) -> u64 { std.f64.round(at_least(seconds, 0.0) * rate.to_f64()).to_u64() }
+
+/// Voices as sorted ranges, joined where the gap is `gap` or less.
+priv fn joined_voices(voices: Vec<(f64, f64)>, gap: f64) -> Vec<(f64, f64)> {
+    let sorted = voices.clone()
+    sorted.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let out: Vec<(f64, f64)> = []
+    for v in sorted {
+        let n = out.len()
+        if n > 0 && v.0 <= out[n - 1].1 + gap { out[n - 1] = (out[n - 1].0, std.f64.max(out[n - 1].1, v.1)) } else { out.push((v.0, v.1)) }
+    }
+    out
+}
+
+/// `sounds[names.index_of(track.file)]` is the file of a track; `names` and `sounds` go together.
+/// `film` is the length of the whole film in seconds, `first..last` the part to mix, in samples.
+pub fn Mixer.new(tracks: Vec<AudioTrack>, names: Vec<str>, move sounds: Vec<Sound>, film: f64, first: u64, last: u64, rate: u64, master: Master) -> Mixer {
+    let total = samples_of(film, rate)
+    let m = Mixer { rate, first, last, total, master, sounds: move sounds, placed: [], limiter: new_limiter(master, rate.to_f64()), next: 0 }
+    for t in tracks {
+        for i in 0..names.len() {
+            if names[i] != t.file { continue }
+            m.place(t, i)
+            break
+        }
+    }
+    let voices: Vec<(f64, f64)> = []
+    for p in m.placed { if p.track.voice { voices.push((p.from.to_f64(), p.to.to_f64())) } }
+    for i in 0..m.placed.len() {
+        let .Some(duck) = m.placed[i].track.duck else { continue }
+        // A voice does not duck itself.
+        let own = (m.placed[i].from.to_f64(), m.placed[i].to.to_f64())
+        let others: Vec<(f64, f64)> = []
+        for v in voices { if !(m.placed[i].track.voice && v.0 == own.0 && v.1 == own.1) { others.push((v.0, v.1)) } }
+        m.placed[i].voices = joined_voices(others, duck.merge_gap * rate.to_f64())
+    }
+    m
+}
+
+priv fn Mixer.place(mut m: Mixer, t: AudioTrack, source: u64) {
+    let (len, source_rate, stereo) = (m.sounds[source].left.len(), m.sounds[source].rate, m.sounds[source].right.len() > 0)
+    if source_rate == 0 || len == 0 { return }
+    let ratio = source_rate.to_f64() / m.rate.to_f64() * t.rate
+    let at = t.offset * source_rate.to_f64()
+    let eof = t.start + (len.to_f64() - at) / source_rate.to_f64() / t.rate
+    let from = samples_of(t.start, m.rate)
+    let to = match t.end {
+        .Some(s) => std.num.min<u64>(samples_of(s, m.rate), m.total),
+        .None => if t.looping { m.total } else { std.num.min<u64>(samples_of(eof, m.rate), m.total) },
+    }
+    if to <= from { return }
+    let cut = t.looping || to.to_f64() < from.to_f64() + (len.to_f64() - at) / ratio - 1.0
+    let resampler: Option<Resampler> = if ratio == 1.0 { .None } else { .Some(Resampler.new(ratio)) }
+    let p = Placed {
+        track: t.clone(), sound: source, from, to, at, ratio, resampler, wrap: Wrap { on: t.looping, from: at.to_u64() }, gain: gain_of(t.gain_db), pan_l: 1.0, pan_r: 1.0,
+        declick_in: m.master.declick && t.offset > 0.0, declick_out: m.master.declick && cut, voices: [], added_db: 0.0,
+    }
+    if t.effects.len() > 0 {
+        let own = Sound { rate: m.rate, left: read_side(p, m.sounds[source].left), right: if stereo { read_side(p, m.sounds[source].right) } else { [] } }
+        p.added_db = apply_effects(mut own, t.effects)
+        stereo = own.right.len() > 0
+        p.sound = m.sounds.len()
+        p.at = 0.0
+        p.ratio = 1.0
+        p.resampler = .None
+        p.wrap = Wrap { on: false, from: 0 }
+        m.sounds.push(move own)
+    }
+    let (l, r) = pan_gains(t.pan, stereo)
+    p.pan_l = l
+    p.pan_r = r
+    m.placed.push(move p)
+}
+
+priv fn read_side(p: Placed, side: Vec<f32>) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(p.to - p.from)
+    for i in 0..p.to - p.from { out.push(read_at(p.resampler, side, p.at + i.to_f64() * p.ratio, p.wrap).to_f32()) }
+    out
+}
+
+/// Mono moves at equal power, 1 in the middle; stereo only loses the side it moves away from.
+priv fn pan_gains(pan: f64, stereo: bool) -> (f64, f64) {
+    if std.f64.abs(pan) < 0.000001 { return (1.0, 1.0) }
+    if stereo {
+        let less = std.f64.cos(std.f64.abs(pan) * std.f64.HALF_PI)
+        return if pan > 0.0 { (less, 1.0) } else { (1.0, less) }
+    }
+    let (sin, cos) = std.f64.sin_cos((pan + 1.0) / 2.0 * std.f64.HALF_PI)
+    let k = std.f64.sqrt(2.0)
+    (std.f64.min(k * cos, 1.0), std.f64.min(k * sin, 1.0))
+}
+
+priv fn eased(t: f64) -> f64 { (1.0 - std.f64.cos(std.f64.clamp(t, 0.0, 1.0) * std.f64.PI)) * 0.5 }
+
+/// How many dB a ducked track is changed by at sample `n`.
+priv fn duck_db(voices: Vec<(f64, f64)>, d: Ducking, n: f64, rate: f64) -> f64 {
+    let (attack, hold, release) = (d.attack * rate, d.hold * rate, d.release * rate)
+    let depth = 0.0
+    for v in voices {
+        let (down, up) = (v.0 - attack, v.1 + hold)
+        if n < down || n >= up + release { continue }
+        let now = if n < v.0 { eased((n - down) / attack) } else if n < up { 1.0 } else { 1.0 - eased((n - up) / std.f64.max(release, 1.0)) }
+        depth = std.f64.max(depth, now)
+    }
+    d.depth_db * depth
+}
+
+priv fn Placed.level(p: Placed, n: u64, rate: f64) -> f64 {
+    let (since, left) = ((n - p.from).to_f64(), (p.to - n).to_f64())
+    let (fade_in, fade_out, edge) = (p.track.fade_in * rate, p.track.fade_out * rate, DECLICK * rate)
+    let gain = p.gain
+    if fade_in > 0.0 && since < fade_in { gain *= p.track.curve.gain(since / fade_in) } else if p.declick_in && since < edge { gain *= since / edge }
+    if fade_out > 0.0 && left <= fade_out { gain *= p.track.curve.gain((left - 1.0) / fade_out) } else if p.declick_out && left <= edge { gain *= (left - 1.0) / edge }
+    if p.track.duck is .Some(d) { gain *= gain_of(duck_db(p.voices, d, n.to_f64(), rate)) }
+    gain
+}
+
+/// The sum of all tracks from sample `start` on, before the limiter.
+priv fn Mixer.sum(m: Mixer, start: u64, mut left: Vec<f64>, mut right: Vec<f64>) {
+    let (end, rate, master) = (start + left.len(), m.rate.to_f64(), gain_of(m.master.gain_db))
+    for i in 0..left.len() { left[i] = 0.0; right[i] = 0.0 }
+    for p in m.placed {
+        let sound = m.sounds[p.sound]
+        for n in std.num.max<u64>(p.from, start)..std.num.min<u64>(p.to, end) {
+            let gain = p.level(n, rate) * master
+            if gain == 0.0 { continue }
+            let at = p.at + (n - p.from).to_f64() * p.ratio
+            let l = read_at(p.resampler, sound.left, at, p.wrap)
+            let r = if sound.right.len() > 0 { read_at(p.resampler, sound.right, at, p.wrap) } else { l }
+            left[n - start] += l * gain * p.pan_l
+            right[n - start] += r * gain * p.pan_r
+        }
+    }
+}
+
+/// The next `n` finished samples (fewer at the end, then none), left and right in turn.
+pub fn Mixer.read(mut m: Mixer, n: u64) -> Vec<f32> {
+    let start = m.first + m.next
+    let len = if start >= m.last { 0 } else { std.num.min<u64>(n, m.last - start) }
+    let out = Vec.with_capacity<f32>(len * 2)
+    if len == 0 { return out }
+    // The limiter answers late by `ahead` samples, so it is fed that much further on.
+    let ahead = if m.master.limit { m.limiter.size - 1 } else { 0 }
+    if m.next == 0 && ahead > 0 {
+        let (l, r) = (Vec.filled<f64>(ahead, 0.0), Vec.filled<f64>(ahead, 0.0))
+        m.sum(start, mut l, mut r)
+        for i in 0..ahead { limited(mut m.limiter, l[i], r[i]) }
+    }
+    let (l, r) = (Vec.filled<f64>(len, 0.0), Vec.filled<f64>(len, 0.0))
+    m.sum(start + ahead, mut l, mut r)
+    let edge = (DECLICK * m.rate.to_f64()).to_u64()
+    for i in 0..len {
+        let at = start + i
+        let (a, b) = if m.master.limit { limited(mut m.limiter, l[i], r[i]) } else { (l[i], r[i]) }
+        let gain = 1.0
+        if m.master.declick && m.first > 0 && at < m.first + edge { gain *= (at - m.first).to_f64() / edge.to_f64() }
+        if m.master.declick && m.last < m.total && at + edge >= m.last { gain *= (m.last - at - 1).to_f64() / edge.to_f64() }
+        out.push((a * gain).to_f32())
+        out.push((b * gain).to_f32())
+    }
+    m.next += len
+    out
+}
+
+/// The whole range as one stereo sound.
+pub fn Mixer.finish(mut m: Mixer) -> Sound {
+    let out = Sound { rate: m.rate, left: [], right: [] }
+    while true {
+        let part = m.read(4096)
+        if part.len() == 0 { break }
+        for i in 0..part.len() / 2 { out.left.push(part[i * 2]); out.right.push(part[i * 2 + 1]) }
+    }
+    out
+}
+
+/// What plays at sample `n`: JSON with the file, the second of the file and the level of each track.
+pub fn Mixer.playing(m: Mixer, n: u64) -> str {
+    let rate = m.rate.to_f64()
+    let out = "["
+    for p in m.placed {
+        if n < p.from || n >= p.to { continue }
+        if out.len() > 1 { out.push(",") }
+        let duck = match p.track.duck { .Some(d) => duck_db(p.voices, d, n.to_f64(), rate), .None => 0.0 }
+        let second = p.track.offset + (n - p.from).to_f64() / rate * p.track.rate
+        out.push("{\"file\":${std.json.encode<str>(p.track.file)},\"fileSeconds\":${json_number(second)},\"gainDb\":${json_number(db_of(p.level(n, rate)) + p.added_db)}")
+        out.push(",\"voice\":${p.track.voice},\"duckedDb\":${json_number(duck)},\"rate\":${json_number(p.track.rate)}}")
+    }
+    out.push("]")
+    out
+}

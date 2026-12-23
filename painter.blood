@@ -1,8 +1,14 @@
 /// One reusable frame: the pixels and the scratch space a worker keeps between frames.
+///
+/// Drawing is recorded as a list of runs, back to front. A layer is a run whose body is a stretch of
+/// `nested`, which holds the same kind of runs, so groups, clips, masks and pattern tiles all nest.
 namespace bloodyframes
 
 pub struct Painter {
     pub canvas: svg.Canvas,
+    // Kept beside the canvas, which is away while it is drawn on.
+    priv canvas_w: u64,
+    priv canvas_h: u64,
     pub view: svg.Transform,
     /// Skip circles hidden behind later opaque ones. The pixels are the same either way.
     pub cull: bool,
@@ -21,14 +27,40 @@ pub struct Painter {
     priv placed: Vec<f32>,
     priv cols: u64,
     priv rows: u64,
+    // Bodies of layers, mattes and tiles, and what runs refer to by number.
+    priv nested: Vec<Run>,
+    priv layers: Vec<Layer>,
+    priv mattes: Vec<Matte>,
+    priv effects: Vec<Effect>,
+    priv shades: Vec<Shade>,
+    priv luts: Vec<Vec<u32>>,
+    priv album: Album,
+    /// Runs before this one belong to an outer group, so new ones must not join them.
+    priv floor: u64,
+    // Pixels of finished sheets, for the next one, and one row of colours.
+    priv spare: Vec<Vec<u8>>,
+    priv row: Vec<u8>,
+    // Finished filters of earlier frames, see paint/keep.blood.
+    priv kept: Vec<KeptLayer>,
+    priv clock: u64,
 }
 
 @derive(Copy)
 priv struct Disc { cx: f64, cy: f64, r: f64, color: u32, view: svg.Transform }
 
-/// Neighbouring commands of one kind: discs `from..to`, or text outline `from` with its colour and place.
+/// What an outline is filled with; a layer has no outline of its own.
+@derive(Copy, Eq)
+priv enum Ink { Solid, Shade, Layer }
+
+/// Neighbouring commands of one kind: discs `from..to`, or with `text`, outline `from` filled as `ink`
+/// says. `at` is the shade or layer. A shade is faded by the alpha of `color`.
 @derive(Copy)
-priv struct Run { text: bool, from: u64, to: u64, color: u32, view: svg.Transform, rule: svg.FillRule }
+priv struct Run {
+    text: bool, from: u64, to: u64, color: u32, view: svg.Transform, rule: svg.FillRule,
+    ink: Ink = .Solid, at: u64 = 0,
+    /// Pixels are either in or out, with no soft edge.
+    crisp: bool = false,
+}
 
 priv const NONE: u32 = 0xFFFF_FFFFu32
 
@@ -36,11 +68,13 @@ priv const TILE: u64 = 16
 
 pub fn Painter.new(w: u64, h: u64) -> Painter fails { svg.Error } {
     Painter {
-        canvas: svg.canvas_try_new(w, h)?, view: svg.tf_identity(), cull: true,
+        canvas: svg.canvas_try_new(w, h)?, canvas_w: w, canvas_h: h, view: svg.tf_identity(), cull: true,
         path: svg.path_buf_new(256), scratch: svg.raster_scratch_new(w, h),
         back: 0u32, runs: [], waiting: [], texts: [], covered: [], keep: [],
         heads: [], tails: [], nodes: [], placed: [],
         cols: (w + TILE - 1) / TILE, rows: (h + TILE - 1) / TILE,
+        nested: [], layers: [], mattes: [], effects: [], shades: [], luts: [], album: Album.new(),
+        floor: 0, spare: [], row: [], kept: [], clock: 0,
     }
 }
 
@@ -49,21 +83,34 @@ pub fn rgb(r: u64, g: u64, b: u64) -> u32 { 0xFF00_0000u32 | (b.to_u32() << 16u3
 
 /// Starts a frame. Drawing is only recorded until `flush` or `gpu_frame`.
 pub fn Painter.clear(mut p: Painter, color: u32) {
-    forget(mut p)
+    wipe(mut p)
     p.back = color
 }
 
-priv fn forget(mut p: Painter) {
+priv fn wipe(mut p: Painter) {
     p.runs.clear()
     p.waiting.clear()
     p.texts.clear()
+    p.nested.clear()
+    p.layers.clear()
+    p.mattes.clear()
+    p.effects.clear()
+    p.shades.clear()
+    p.luts.clear()
+    p.floor = 0
+}
+
+/// Ends a frame: pictures lent for it go too.
+priv fn forget(mut p: Painter) {
+    wipe(mut p)
+    p.album.drop_lent()
 }
 
 pub fn Painter.circle(mut p: Painter, cx: f64, cy: f64, r: f64, color: u32) {
     let at = p.waiting.len()
     p.waiting.push(Disc { cx, cy, r, color, view: p.view })
     let n = p.runs.len()
-    if n > 0 && !p.runs[n - 1].text { p.runs[n - 1].to = at + 1 } else { p.runs.push(Run { text: false, from: at, to: at + 1, color, view: p.view, rule: .NonZero }) }
+    if n > p.floor && !p.runs[n - 1].text && p.runs[n - 1].to == at { p.runs[n - 1].to = at + 1 } else { p.runs.push(Run { text: false, from: at, to: at + 1, color, view: p.view, rule: .NonZero }) }
 }
 
 priv fn same_view(a: svg.Transform, b: svg.Transform) -> bool { a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d && a.e == b.e && a.f == b.f }
@@ -71,7 +118,7 @@ priv fn same_view(a: svg.Transform, b: svg.Transform) -> bool { a.a == b.a && a.
 pub fn Painter.text(mut p: Painter, font: Font, s: str, x: f64, y: f64, size: f64, color: u32) {
     let n = p.runs.len()
     // Text in one colour and place shares an outline, so it is filled in one go.
-    let joins = n > 0 && p.runs[n - 1].text && p.runs[n - 1].color == color && same_view(p.runs[n - 1].view, p.view)
+    let joins = n > p.floor && p.runs[n - 1].text && p.runs[n - 1].ink is .Solid && p.runs[n - 1].to == p.texts.len() && !p.runs[n - 1].crisp && p.runs[n - 1].color == color && same_view(p.runs[n - 1].view, p.view)
     if !joins {
         p.runs.push(Run { text: true, from: p.texts.len(), to: p.texts.len() + 1, color, view: p.view, rule: .NonZero })
         p.texts.push(svg.path_buf_new(256))
@@ -81,9 +128,12 @@ pub fn Painter.text(mut p: Painter, font: Font, s: str, x: f64, y: f64, size: f6
 }
 
 /// Fills `path`, placed by `view`, with a premultiplied colour.
-pub fn Painter.fill(mut p: Painter, path: svg.PathBuf, rule: svg.FillRule, color: u32) {
+pub fn Painter.fill(mut p: Painter, path: svg.PathBuf, rule: svg.FillRule, color: u32) { fill_as(mut p, path, rule, color, .Solid, 0, false) }
+
+/// Fills `path` with a colour, or with shade number `at` faded by the alpha of `color`.
+priv fn fill_as(mut p: Painter, path: svg.PathBuf, rule: svg.FillRule, color: u32, ink: Ink, at: u64, crisp: bool) {
     if path.is_empty() || color >> 24u32 == 0u32 { return }
-    p.runs.push(Run { text: true, from: p.texts.len(), to: p.texts.len() + 1, color, view: p.view, rule })
+    p.runs.push(Run { text: true, from: p.texts.len(), to: p.texts.len() + 1, color, view: p.view, rule, ink, at, crisp })
     p.texts.push(path.clone())
 }
 
@@ -166,31 +216,66 @@ priv fn sort_discs(mut p: Painter, run: Run) {
     p.find_visible(run, true)
 }
 
-/// Draws one text run alone on a clear canvas and returns the rows it may have touched.
+priv fn paint_discs(mut p: Painter, run: Run, mut s: Sheet) {
+    let here = s.area()
+    // The tiles only cover the frame, so a sheet that reaches past it can't use them.
+    let cull = p.cull
+    let frame = Area { x0: 0, y0: 0, x1: p.canvas_w.to_i64(), y1: p.canvas_h.to_i64() }
+    p.cull = cull && here.meet(frame) == here
+    p.find_visible(run, false)
+    p.cull = cull
+    for i in run.from..run.to {
+        if !p.keep[i - run.from] { continue }
+        let d = p.waiting[i]
+        p.path.clear()
+        svg.build_ellipse_path(mut p.path, d.cx, d.cy, d.r, d.r)
+        svg.raster_fill_solid(mut s.canvas, p.path, s.seen(d.view), .NonZero, d.color, mut p.scratch)
+    }
+}
+
+priv fn paint_run(mut p: Painter, run: Run, mut s: Sheet) {
+    if !run.text { paint_discs(mut p, run, mut s); return }
+    match run.ink {
+        .Solid => {
+            if run.crisp { paint_shade(mut p, run, mut s) } else {
+                svg.raster_fill_solid(mut s.canvas, p.texts[run.from], s.seen(run.view), run.rule, run.color, mut p.scratch)
+            }
+        }
+        .Shade => paint_shade(mut p, run, mut s)
+        .Layer => paint_layer(mut p, run.at, mut s)
+    }
+}
+
+/// The painter's own canvas as a sheet. Give it back by assigning `canvas`.
+priv fn lift_canvas(mut p: Painter) -> Sheet {
+    Sheet { canvas: std.mem.replace(mut p.canvas, svg.Canvas { width: 0, height: 0, pixels: [] }), x: 0, y: 0 }
+}
+
+/// Draws one run alone on clear rows of `canvas` and returns those rows. The rest of `canvas` is stale.
+/// A run that blends with what is behind it can't be drawn alone: it comes with everything before it.
 priv fn text_layer(mut p: Painter, run: Run) -> (u64, u64) {
-    svg.canvas_clear(mut p.canvas, 0u32)
-    svg.raster_fill_solid(mut p.canvas, p.texts[run.from], run.view, run.rule, run.color, mut p.scratch)
-    (0, p.canvas.height)
+    let blends = run.ink is .Layer && !(p.layers[run.at].blend is .Normal)
+    let s = lift_canvas(mut p)
+    let rows = if blends { s.area() } else { run_area(p, run).meet(s.area()) }
+    let (y0, y1): (u64, u64) = if rows.is_empty() { (0, 0) } else { (rows.y0.to_u64(), rows.y1.to_u64()) }
+    let stride = s.canvas.width * 4
+    fill_pixels(mut s.canvas.pixels.slice_mut(y0 * stride, y1 * stride), if blends { p.back } else { 0u32 })
+    if blends {
+        for i in 0..p.runs.len() {
+            paint_run(mut p, p.runs[i], mut s)
+            if p.runs[i].ink is .Layer && p.runs[i].at == run.at { break }
+        }
+    } else if y1 > y0 { paint_run(mut p, run, mut s) }
+    p.canvas = move s.canvas
+    (y0, y1)
 }
 
 /// Draws everything recorded onto `canvas`, on the processor.
 pub fn Painter.flush(mut p: Painter) {
     svg.canvas_clear(mut p.canvas, p.back)
-    for r in 0..p.runs.len() {
-        let run = p.runs[r]
-        if run.text {
-            svg.raster_fill_solid(mut p.canvas, p.texts[run.from], run.view, run.rule, run.color, mut p.scratch)
-            continue
-        }
-        p.find_visible(run, false)
-        for i in run.from..run.to {
-            if !p.keep[i - run.from] { continue }
-            let d = p.waiting[i]
-            p.path.clear()
-            svg.build_ellipse_path(mut p.path, d.cx, d.cy, d.r, d.r)
-            svg.raster_fill_solid(mut p.canvas, p.path, d.view, .NonZero, d.color, mut p.scratch)
-        }
-    }
+    let s = lift_canvas(mut p)
+    for r in 0..p.runs.len() { paint_run(mut p, p.runs[r], mut s) }
+    p.canvas = move s.canvas
     forget(mut p)
 }
 

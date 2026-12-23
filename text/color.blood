@@ -1,0 +1,211 @@
+/// Coloured glyphs, mostly emoji: the `COLR` table, flat layers and gradients, with colours from `CPAL`.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+pub enum InkKind { Text, Flat, Linear, Radial }
+
+/// One layer of a coloured glyph, to be drawn over the ones before it.
+pub struct GlyphLayer {
+    /// In the units of the drawing, already in place.
+    pub path: svg.PathBuf,
+    /// `Text` takes the colour of the text around it.
+    pub ink: InkKind,
+    /// For `Flat`. For `Text` only the alpha counts.
+    pub color: svg.Rgba8,
+    pub stops: Vec<InkStop>,
+    pub spread: svg.SpreadMethod,
+    /// From gradient space to the drawing. There a linear gradient runs along x from 0 to 1, and a radial one from
+    /// the circle (`fx`, `fy`, `fr`) to the unit circle.
+    pub view: svg.Transform,
+    pub fx: f64,
+    pub fy: f64,
+    pub fr: f64,
+}
+
+@derive(Copy)
+pub struct InkStop { pub at: f64, pub color: svg.Rgba8 }
+
+/// The layers of a glyph with its origin at (`x`, `y`), bottom first. Empty for an ordinary glyph.
+pub fn Fonts.layers(f: Fonts, st: TextStyle, g: Glyph, x: f64, y: f64) -> Vec<GlyphLayer> {
+    let out: Vec<GlyphLayer> = []
+    let font: view Font = f.list[g.font]
+    if font.at.colr == 0 || font.at.cpal == 0 { return out }
+    let k = st.size / font.units
+    let place = Place { xx: k, xy: 0.0, yx: 0.0, yy: -k, dx: x, dy: y }
+    if !painted_layers(font, g.id, place, mut out) { flat_layers(font, g.id, place, mut out) }
+    out
+}
+
+/// Colour `n` of the first palette. 0xFFFF is the text's own colour.
+priv fn palette_color(f: Font, n: u64, alpha: f64) -> svg.Rgba8 {
+    let d = f.data.view_of()
+    let share = std.f64.min(std.f64.max(alpha, 0.0), 1.0)
+    let at = f.at.cpal + u32_at(d, f.at.cpal + 8) + (u16_at(d, f.at.cpal + 12) + n) * 4
+    if n == 0xFFFF || at + 4 > d.len { return svg.rgba(0u8, 0u8, 0u8, (share * 255.0 + 0.5).to_u8()) }
+    svg.rgba(d[at + 2], d[at + 1], d[at], (d[at + 3].to_f64() * share + 0.5).to_u8())
+}
+
+priv fn new_layer(f: Font, glyph: u64, place: Place) -> GlyphLayer {
+    let path = svg.path_buf_new(32)
+    glyph_outline(f, glyph, [], place, mut path)
+    GlyphLayer { path, ink: .Flat, color: svg.rgba_black(), stops: [], spread: .Pad, view: svg.tf_identity(), fx: 0.0, fy: 0.0, fr: 0.0 }
+}
+
+priv fn flat_layers(f: Font, glyph: u64, place: Place, mut out: Vec<GlyphLayer>) {
+    let d = f.data.view_of()
+    let colr = f.at.colr
+    let (lo, hi): (u64, u64) = (0, u16_at(d, colr + 2))
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at = colr + u32_at(d, colr + 4) + mid * 6
+        if glyph < u16_at(d, at) { hi = mid } else if glyph > u16_at(d, at) { lo = mid + 1 } else {
+            for i in 0..u16_at(d, at + 4) {
+                let layer = colr + u32_at(d, colr + 8) + (u16_at(d, at + 2) + i) * 4
+                let part = new_layer(f, u16_at(d, layer), place)
+                if u16_at(d, layer + 2) == 0xFFFF { part.ink = .Text }
+                part.color = palette_color(f, u16_at(d, layer + 2), 1.0)
+                out.push(part)
+            }
+            return
+        }
+    }
+}
+
+/// Where the newer kind of coloured glyph starts, or 0.
+priv fn paint_of(d: [u8], colr: u64, glyph: u64) -> u64 {
+    if u16_at(d, colr) == 0 || u32_at(d, colr + 14) == 0 { return 0 }
+    let list = colr + u32_at(d, colr + 14)
+    let (lo, hi): (u64, u64) = (0, u32_at(d, list))
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at = list + 4 + mid * 6
+        if glyph < u16_at(d, at) { hi = mid } else if glyph > u16_at(d, at) { lo = mid + 1 } else { return list + u32_at(d, at + 2) }
+    }
+    0
+}
+
+priv fn painted_layers(f: Font, glyph: u64, place: Place, mut out: Vec<GlyphLayer>) -> bool {
+    let at = paint_of(f.data.view_of(), f.at.colr, glyph)
+    if at == 0 { return false }
+    paint_layers(f, at, place, .None, 1.0, 0, mut out)
+    true
+}
+
+/// `inner` first, then `outer`.
+priv fn place_in(outer: Place, inner: Place) -> Place {
+    Place {
+        xx: outer.xx * inner.xx + outer.yx * inner.xy, xy: outer.xy * inner.xx + outer.yy * inner.xy,
+        yx: outer.xx * inner.yx + outer.yx * inner.yy, yy: outer.xy * inner.yx + outer.yy * inner.yy,
+        dx: place_x(outer, inner.dx, inner.dy), dy: place_y(outer, inner.dx, inner.dy),
+    }
+}
+
+/// A shape waiting for its colour.
+@derive(Copy)
+priv struct InkShape { glyph: u64, place: Place }
+
+/// Walks a tree of paints. Even kinds are plain; the odd one after each is the same with changes for variable
+/// fonts, which are left at their design.
+priv fn paint_layers(f: Font, at: u64, place: Place, shape: Option<InkShape>, alpha: f64, depth: u64, mut out: Vec<GlyphLayer>) {
+    if depth > 12 || out.len() > 1000 { return }
+    let d = f.data.view_of()
+    let kind = big_endian(d, at, 1)
+    let next = at + big_endian(d, at + 1, 3)
+    match kind {
+        1 => {
+            let list = f.at.colr + u32_at(d, f.at.colr + 18)
+            for i in 0..big_endian(d, at + 1, 1) {
+                let n = u32_at(d, at + 2) + i
+                if n < u32_at(d, list) { paint_layers(f, list + u32_at(d, list + 4 + n * 4), place, shape, alpha, depth + 1, mut out) }
+            }
+        }
+        2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => {
+            // Paint without a shape would cover everything, which a glyph never means.
+            let .Some(s) = shape else { return }
+            let layer = new_layer(f, s.glyph, s.place)
+            if kind < 4 {
+                if u16_at(d, at + 1) == 0xFFFF { layer.ink = .Text }
+                layer.color = palette_color(f, u16_at(d, at + 1), f2dot14(d, at + 3) * alpha)
+            } else { gradient_ink(f, at, kind, place, alpha, mut layer) }
+            out.push(layer)
+        }
+        10 => { paint_layers(f, next, place, .Some(InkShape { glyph: u16_at(d, at + 4), place }), alpha, depth + 1, mut out) }
+        11 => {
+            let other = paint_of(d, f.at.colr, u16_at(d, at + 1))
+            if other != 0 { paint_layers(f, other, place, shape, alpha, depth + 1, mut out) }
+        }
+        32 => {
+            let (mode, under) = (big_endian(d, at + 4, 1), at + big_endian(d, at + 5, 3))
+            // "In" with a plain colour below is how fonts make a group see-through.
+            let share = if mode == 5 && big_endian(d, under, 1) == 2 { f2dot14(d, under + 3) } else { 1.0 }
+            if mode == 3 { paint_layers(f, under, place, shape, alpha, depth + 1, mut out) }
+            paint_layers(f, next, place, shape, alpha * share, depth + 1, mut out)
+        }
+        _ => { if kind >= 12 && kind < 32 { paint_layers(f, next, place_in(place, paint_move(d, at, kind)), shape, alpha, depth + 1, mut out) } }
+    }
+}
+
+/// The transform of paints 12 to 31.
+priv fn paint_move(d: [u8], at: u64, kind: u64) -> Place {
+    let still = Place { xx: 1.0, xy: 0.0, yx: 0.0, yy: 1.0, dx: 0.0, dy: 0.0 }
+    let (a, b) = (f2dot14(d, at + 4), f2dot14(d, at + 6))
+    let (m, center): (Place, u64) = match kind & 30 {
+        12 => {
+            let t = at + big_endian(d, at + 4, 3)
+            return Place { xx: fixed_at(d, t), xy: fixed_at(d, t + 4), yx: fixed_at(d, t + 8), yy: fixed_at(d, t + 12), dx: fixed_at(d, t + 16), dy: fixed_at(d, t + 20) }
+        }
+        14 => { return Place { dx: i16_at(d, at + 4).to_f64(), dy: i16_at(d, at + 6).to_f64(), ..still } }
+        16 => (Place { xx: a, yy: b, ..still }, 0)
+        18 => (Place { xx: a, yy: b, ..still }, at + 8)
+        20 => (Place { xx: a, yy: a, ..still }, 0)
+        22 => (Place { xx: a, yy: a, ..still }, at + 6)
+        24 | 26 => {
+            let (s, c) = std.f64.sin_cos(a * std.f64.PI)
+            (Place { xx: c, xy: s, yx: -s, yy: c, ..still }, if kind & 30 == 26 { at + 6 } else { 0 })
+        }
+        _ => {
+            let (sx, cx) = std.f64.sin_cos(a * std.f64.PI)
+            let (sy, cy) = std.f64.sin_cos(b * std.f64.PI)
+            (Place { xy: sy / cy, yx: -sx / cx, ..still }, if kind & 30 == 30 { at + 8 } else { 0 })
+        }
+    }
+    if center == 0 { return m }
+    let (x, y) = (i16_at(d, center).to_f64(), i16_at(d, center + 2).to_f64())
+    place_in(place_in(Place { dx: x, dy: y, ..still }, m), Place { dx: -x, dy: -y, ..still })
+}
+
+priv fn gradient_ink(f: Font, at: u64, kind: u64, place: Place, alpha: f64, mut layer: GlyphLayer) {
+    let d = f.data.view_of()
+    let line = at + big_endian(d, at + 1, 3)
+    let size: u64 = if kind % 2 == 1 { 10 } else { 6 }
+    for i in 0..u16_at(d, line + 1) {
+        let s = line + 3 + i * size
+        layer.stops.push(InkStop { at: f2dot14(d, s), color: palette_color(f, u16_at(d, s + 2), f2dot14(d, s + 4) * alpha) })
+    }
+    if layer.stops.len() == 0 { return }
+    layer.stops.sort_by { a, b => a.at.cmp(b.at) }
+    layer.spread = match big_endian(d, line, 1) { 1 => svg.SpreadMethod.Repeat, 2 => svg.SpreadMethod.Reflect, _ => svg.SpreadMethod.Pad }
+    layer.color = layer.stops[layer.stops.len() - 1].color
+    let v: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..6 { v[i] = i16_at(d, at + 4 + i * 2).to_f64() }
+    let inner = if kind < 6 {
+        // The third point turns the stripes: only the part of the first line across them counts.
+        let (dx, dy, tx, ty) = (v[2] - v[0], v[3] - v[1], v[4] - v[0], v[5] - v[1])
+        let long = tx * tx + ty * ty
+        if long > 0.0 { let k = (dx * tx + dy * ty) / long; dx -= k * tx; dy -= k * ty }
+        if dx == 0.0 && dy == 0.0 { return }
+        layer.ink = .Linear
+        Place { xx: dx, xy: dy, yx: -dy, yy: dx, dx: v[0], dy: v[1] }
+    } else {
+        let r = u16_at(d, at + 14).to_f64()
+        // Sweeps, which no common font uses, become their last colour.
+        if kind > 7 || r <= 0.0 { return }
+        layer.ink = .Radial
+        layer.fx = (v[0] - v[3]) / r
+        layer.fy = (v[1] - v[4]) / r
+        layer.fr = u16_at(d, at + 8).to_f64() / r
+        Place { xx: r, xy: 0.0, yx: 0.0, yy: r, dx: v[3], dy: v[4] }
+    }
+    let m = place_in(place, inner)
+    layer.view = svg.Transform { a: m.xx, b: m.xy, c: m.yx, d: m.yy, e: m.dx, f: m.dy }
+}

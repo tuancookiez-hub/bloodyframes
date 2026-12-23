@@ -1,0 +1,344 @@
+/// `filter` elements and CSS filter functions to effects.
+namespace bloodyframes
+
+/// While a list of filters is read: the steps so far and their names.
+priv struct Reading { steps: Vec<Step>, names: Map<str, u64>, x: f64, y: f64, far: bool }
+
+priv fn new_reading() -> Reading { Reading { steps: [], names: Map.new(), x: 0.0, y: 0.0, far: false } }
+
+/// Room for rounding, on top of how far the steps say they reach.
+priv fn finish(r: Reading, bounds: Area) -> Effect {
+    Effect { bounds, steps: r.steps.clone(), reach_x: whole_pixel(std.f64.ceil(r.x)) + 2, reach_y: whole_pixel(std.f64.ceil(r.y)) + 2, far: r.far }
+}
+
+/// Reads the value of a `filter` property. `m` is where the element's own runs begin.
+priv fn add_filters(mut p: Painter, d: Doc, value: str, s: Style, box: svg.BBox, m: Mark, mut look: Look) {
+    let area = runs_area(p, m.at)
+    for call in calls_of(value) {
+        if call.0 == "url" {
+            let at = target_of(d, "url(${call.1[0]})")
+            if at == NOWHERE || d.t.nodes[at].tag != "filter" { continue }
+            let e = read_filter(mut p, d, at, s, box)
+            area = e.bounds
+            look.effects.push(e)
+            continue
+        }
+        let r = new_reading()
+        css_filter(call.0, call.1, s, mut r)
+        let e = finish(r, NO_AREA)
+        area = area.grow(e.reach_x, e.reach_y)
+        for st in mut e.steps { st.area = area }
+        e.bounds = area
+        look.effects.push(e)
+    }
+}
+
+priv fn css_filter(name: str, args: Vec<str>, s: Style, mut r: Reading) {
+    let (kx, ky) = (s.view.a, s.view.d)
+    let amount = if args.len() > 0 { length_of(args[0], 1.0, s.look.size) ?? 1.0 } else { 1.0 }
+    let part = std.f64.min(amount, 1.0)
+    let kind: StepKind = match name {
+        "blur" => {
+            let v = if args.len() > 0 { amount } else { 0.0 }
+            r.x += std.f64.abs(v * kx) * 3.0
+            r.y += std.f64.abs(v * ky) * 3.0
+            .Blur { x: std.f64.abs(v * kx), y: std.f64.abs(v * ky) }
+        }
+        "drop-shadow" => {
+            let n: Vec<f64> = []
+            let color = s.color
+            for a in args { if length_of(a, 1.0, s.look.size) is .Some(x) { n.push(x) } else if color_of(a) is .Some(c) { color = c } }
+            if n.len() < 2 { return }
+            shadow(n[0], n[1], if n.len() > 2 { n[2] } else { 0.0 }, if n.len() > 2 { n[2] } else { 0.0 }, svg.pack_premul(color, 1.0), s, mut r)
+        }
+        "brightness" => .Matrix { m: scaled(amount, 0.0) },
+        "contrast" => .Matrix { m: scaled(amount, 0.5 - 0.5 * amount) },
+        "invert" => .Matrix { m: scaled(1.0 - 2.0 * part, part) },
+        "opacity" => .Matrix { m: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, part, 0.0] },
+        "saturate" => .Matrix { m: saturated(amount) },
+        "grayscale" => .Matrix { m: saturated(1.0 - part) },
+        "hue-rotate" => .Matrix { m: hue_turned(if args.len() > 0 { degrees_of(args[0]) ?? 0.0 } else { 0.0 }) },
+        "sepia" => {
+            let k = 1.0 - part
+            .Matrix { m: [
+                0.393 + 0.607 * k, 0.769 - 0.769 * k, 0.189 - 0.189 * k, 0.0, 0.0,
+                0.349 - 0.349 * k, 0.686 + 0.314 * k, 0.168 - 0.168 * k, 0.0, 0.0,
+                0.272 - 0.272 * k, 0.534 - 0.534 * k, 0.131 + 0.869 * k, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 0.0,
+            ] }
+        }
+        _ => { return }
+    }
+    r.steps.push(Step { kind, a: .Source, b: .Nothing, area: NO_AREA, linear: false, linear_b: false })
+}
+
+priv fn shadow(x: f64, y: f64, across: f64, down: f64, color: u32, s: Style, mut r: Reading) -> StepKind {
+    let (kx, ky) = (s.view.a, s.view.d)
+    r.x += std.f64.abs(across * kx) * 3.0 + std.f64.abs(x * kx)
+    r.y += std.f64.abs(down * ky) * 3.0 + std.f64.abs(y * ky)
+    .Shadow { x: x * kx, y: y * ky, across: std.f64.abs(across * kx), down: std.f64.abs(down * ky), color }
+}
+
+priv fn scaled(k: f64, add: f64) -> Vec<f64> { [k, 0.0, 0.0, 0.0, add, 0.0, k, 0.0, 0.0, add, 0.0, 0.0, k, 0.0, add, 0.0, 0.0, 0.0, 1.0, 0.0] }
+
+priv fn saturated(k: f64) -> Vec<f64> {
+    [
+        0.213 + 0.787 * k, 0.715 - 0.715 * k, 0.072 - 0.072 * k, 0.0, 0.0,
+        0.213 - 0.213 * k, 0.715 + 0.285 * k, 0.072 - 0.072 * k, 0.0, 0.0,
+        0.213 - 0.213 * k, 0.715 - 0.715 * k, 0.072 + 0.928 * k, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ]
+}
+
+priv fn hue_turned(degrees: f64) -> Vec<f64> {
+    let (s, c) = std.f64.sin_cos(degrees * std.f64.PI / 180.0)
+    [
+        0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0.0, 0.0,
+        0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283, 0.0, 0.0,
+        0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ]
+}
+
+/// One or two numbers; one stands for both.
+priv fn pair_of(v: Option<str>, fallback: f64) -> (f64, f64) {
+    let n = numbers_of(v ?? "")
+    if n.len() == 0 { (fallback, fallback) } else if n.len() == 1 { (n[0], n[0]) } else { (n[0], n[1]) }
+}
+
+priv fn input_of(r: Reading, v: Option<str>) -> Input {
+    let before = if r.steps.len() == 0 { Input.Source } else { Input.Before(r.steps.len() - 1) }
+    let .Some(name) = v else { return before }
+    match name {
+        "SourceGraphic" => .Source,
+        "SourceAlpha" => .SourceAlpha,
+        "BackgroundImage" | "BackgroundAlpha" | "FillPaint" | "StrokePaint" => .Nothing,
+        _ => if r.names.lookup(name) is .Some(at) { .Before(at) } else { before },
+    }
+}
+
+/// A colour attribute with its opacity, ready for the space the step works in.
+priv fn tint_of(n: Node, s: Style, name: str, fade: str, fallback: svg.Rgba8, linear: bool) -> u32 {
+    let v = n.attr(name) ?? ""
+    let c = if v == "currentColor" { s.color } else { color_of(v) ?? fallback }
+    let px = svg.pack_premul(c, portion_of(n.attr(fade) ?? "1", 1.0))
+    if !linear { return px }
+    let one = Vec.filled<u8>(4, 0u8)
+    one.put_u32_le(0, px)
+    recolor(mut one, true)
+    std.bytes.load_u32_le(one, 0)
+}
+
+priv fn read_filter(mut p: Painter, d: Doc, at: u64, s: Style, box: svg.BBox) -> Effect {
+    let f = d.t.nodes[at]
+    let edge = part_of(f, s, f.attr("filterUnits") == .Some("userSpaceOnUse"), box)
+    let bounds = if box.valid || f.attr("filterUnits") == .Some("userSpaceOnUse") { area_of(placed(edge, s.view)) } else { NO_AREA }
+    let shares = f.attr("primitiveUnits") == .Some("objectBoundingBox")
+    let r = new_reading()
+    for c in f.children {
+        let n = d.t.nodes[c]
+        if !n.tag.starts_with("fe") { continue }
+        // Each part covers the whole filter unless it says otherwise.
+        let own = edge
+        if n.attr("x").is_some() || n.attr("y").is_some() || n.attr("width").is_some() || n.attr("height").is_some() {
+            let (bw, bh) = (box.max_x - box.min_x, box.max_y - box.min_y)
+            let (x, y) = (if n.attr("x") is .Some(v) { if shares { box.min_x + number_of(v, 0.0) * bw } else { length_of(v, s.wide, s.look.size) ?? edge.min_x } } else { edge.min_x }, if n.attr("y") is .Some(v) { if shares { box.min_y + number_of(v, 0.0) * bh } else { length_of(v, s.high, s.look.size) ?? edge.min_y } } else { edge.min_y })
+            let w = if n.attr("width") is .Some(v) { if shares { number_of(v, 0.0) * bw } else { length_of(v, s.wide, s.look.size) ?? 0.0 } } else { edge.max_x - edge.min_x }
+            let h = if n.attr("height") is .Some(v) { if shares { number_of(v, 0.0) * bh } else { length_of(v, s.high, s.look.size) ?? 0.0 } } else { edge.max_y - edge.min_y }
+            own = svg.BBox { valid: true, min_x: x, min_y: y, max_x: x + w, max_y: y + h }
+        }
+        let space = n.attr("color-interpolation-filters") ?? (f.attr("color-interpolation-filters") ?? "linearRGB")
+        let a = input_of(r, n.attr("in"))
+        let b = input_of(r, n.attr("in2"))
+        let linear = match n.tag {
+            // These copy or make plain colours, and a displaced picture stays in the space it came in.
+            "feFlood" | "feImage" => false,
+            "feTile" | "feDisplacementMap" => if a is .Before(k) { r.steps[k].linear } else { false },
+            _ => space != "sRGB",
+        }
+        let .Some(kind) = read_step(mut p, d, n, s, own, a, bounds, linear, box, shares, mut r) else { continue }
+        if n.attr("result") is .Some(name) { r.names.insert(name.clone(), r.steps.len()) }
+        r.steps.push(Step { kind, a, b, area: area_of(placed(own, s.view)).meet(bounds), linear, linear_b: space != "sRGB" })
+    }
+    finish(r, bounds)
+}
+
+priv fn read_step(mut p: Painter, d: Doc, n: Node, s: Style, own: svg.BBox, a: Input, bounds: Area, linear: bool, box: svg.BBox, shares: bool, mut r: Reading) -> Option<StepKind> {
+    // Lengths may be shares of the box; `s.view` has no turn in it here.
+    let (kx, ky): (f64, f64) = if shares { (s.view.a * (box.max_x - box.min_x), s.view.d * (box.max_y - box.min_y)) } else { (s.view.a, s.view.d) }
+    let size = (std.f64.abs(kx) + std.f64.abs(ky)) * 0.5
+    let kind: StepKind = match n.tag {
+        "feGaussianBlur" => {
+            let (x, y) = pair_of(n.attr("stdDeviation"), 0.0)
+            if x < 0.0 || y < 0.0 { x = 0.0; y = 0.0 }
+            r.x += std.f64.abs(x * kx) * 3.0
+            r.y += std.f64.abs(y * ky) * 3.0
+            .Blur { x: std.f64.abs(x * kx), y: std.f64.abs(y * ky) }
+        }
+        "feOffset" => {
+            let (x, y) = (n.number("dx", 0.0) * kx, n.number("dy", 0.0) * ky)
+            r.x += std.f64.abs(x)
+            r.y += std.f64.abs(y)
+            .Move { x, y }
+        }
+        "feFlood" => .Flood { color: tint_of(n, s, "flood-color", "flood-opacity", svg.rgba_black(), false) },
+        "feBlend" => .Blend { mode: blend_of(n.attr("mode") ?? "normal") },
+        "feComposite" => match n.attr("operator") ?? "over" {
+            "in" => .Composite { how: .In },
+            "out" => .Composite { how: .Out },
+            "atop" => .Composite { how: .Atop },
+            "xor" => .Composite { how: .Xor },
+            "lighter" => .Composite { how: .Lighter },
+            "arithmetic" => .Arithmetic { k1: n.number("k1", 0.0), k2: n.number("k2", 0.0), k3: n.number("k3", 0.0), k4: n.number("k4", 0.0) },
+            _ => .Composite { how: .Over },
+        }
+        "feMerge" => {
+            let inputs: Vec<Input> = []
+            for c in n.children { if d.t.nodes[c].tag == "feMergeNode" { inputs.push(input_of(r, d.t.nodes[c].attr("in"))) } }
+            .Merge { inputs }
+        }
+        "feDropShadow" => {
+            let (across, down) = pair_of(n.attr("stdDeviation"), 2.0)
+            shadow(n.number("dx", 2.0), n.number("dy", 2.0), std.f64.max(across, 0.0), std.f64.max(down, 0.0), tint_of(n, s, "flood-color", "flood-opacity", svg.rgba_black(), linear), Style { view: svg.tf_scale(kx, ky), ..s.clone() }, mut r)
+        }
+        "feColorMatrix" => {
+            let v = numbers_of(n.attr("values") ?? "")
+            let m = match n.attr("type") ?? "matrix" {
+                "saturate" => saturated(if v.len() > 0 { v[0] } else { 1.0 }),
+                "hueRotate" => hue_turned(if v.len() > 0 { v[0] } else { 0.0 }),
+                "luminanceToAlpha" => { let m = Vec.filled<f64>(20, 0.0); m[15] = 0.2125; m[16] = 0.7154; m[17] = 0.0721; m }
+                _ => if v.len() == 20 { v } else { scaled(1.0, 0.0) },
+            }
+            .Matrix { m }
+        }
+        "feComponentTransfer" => {
+            let table: Vec<u8> = []
+            for tag in ["feFuncR", "feFuncG", "feFuncB", "feFuncA"] {
+                let func = NOWHERE
+                for c in n.children { if d.t.nodes[c].tag == tag { func = c } }
+                for i in 0..256 {
+                    let x = i.to_f64() / 255.0
+                    table.push(byte_of(if func == NOWHERE { x } else { transfer(d.t.nodes[func], x) }))
+                }
+            }
+            .Curves { table }
+        }
+        "feMorphology" => {
+            let (x, y) = pair_of(n.attr("radius"), 0.0)
+            if x < 0.0 || y < 0.0 || (x == 0.0 && y == 0.0) { x = 0.0; y = 0.0 }
+            let (px, py) = (std.f64.round(std.f64.min(std.f64.abs(x * kx), 4000.0)), std.f64.round(std.f64.min(std.f64.abs(y * ky), 4000.0)))
+            r.x += px
+            r.y += py
+            .Grow { x: px.to_u64(), y: py.to_u64(), thin: n.attr("operator") != .Some("dilate") }
+        }
+        "feTile" => {
+            r.far = true
+            .Tile { from: if a is .Before(k) { r.steps[k].area } else { bounds } }
+        }
+        "feTurbulence" => {
+            let (fx, fy) = pair_of(n.attr("baseFrequency"), 0.0)
+            let inv = s.view.invert() ?? svg.tf_identity()
+            .Noise {
+                grid: Noise.new(n.number("seed", 0.0)), inv, fx: std.f64.max(fx, 0.0), fy: std.f64.max(fy, 0.0),
+                octaves: std.f64.clamp(n.number("numOctaves", 1.0), 0.0, 20.0).to_u64(),
+                fractal: n.attr("type") == .Some("fractalNoise"),
+                stitch: if n.attr("stitchTiles") == .Some("stitch") { .Some(svg.BBox { valid: true, min_x: 0.0, min_y: 0.0, max_x: std.f64.round(own.max_x - own.min_x), max_y: std.f64.round(own.max_y - own.min_y) }) } else { .None },
+            }
+        }
+        "feConvolveMatrix" => {
+            let (ox, oy) = pair_of(n.attr("order"), 3.0)
+            if ox < 1.0 || oy < 1.0 || ox > 64.0 || oy > 64.0 { return .None }
+            let (cols, rows) = (ox.to_u64(), oy.to_u64())
+            let kernel = numbers_of(n.attr("kernelMatrix") ?? "")
+            if kernel.len() != cols * rows { return .None }
+            let sum = 0.0
+            for k in kernel { sum += k }
+            let by = n.number("divisor", 0.0)
+            if by == 0.0 { by = if sum == 0.0 { 1.0 } else { sum } }
+            r.x += ox
+            r.y += oy
+            let (tx, ty) = (n.number("targetX", std.f64.floor(ox / 2.0)), n.number("targetY", std.f64.floor(oy / 2.0)))
+            if tx < 0.0 || ty < 0.0 || tx >= ox || ty >= oy { return .None }
+            .Convolve {
+                cols, rows, kernel: [k / by for k in kernel], bias: n.number("bias", 0.0), tx: tx.to_u64(), ty: ty.to_u64(),
+                edge: match n.attr("edgeMode") ?? "duplicate" { "none" => 0, "wrap" => 2, _ => 1 }, keep_alpha: n.attr("preserveAlpha") == .Some("true"),
+            }
+        }
+        "feDisplacementMap" => {
+            let k = n.number("scale", 0.0)
+            r.x += std.f64.abs(k * kx) * 0.5
+            r.y += std.f64.abs(k * ky) * 0.5
+            .Displace { x: k * kx, y: k * ky, across: channel_of(n.attr("xChannelSelector")), down: channel_of(n.attr("yChannelSelector")) }
+        }
+        "feDiffuseLighting" | "feSpecularLighting" => {
+            let shine: Option<f64> = if n.tag == "feSpecularLighting" { .Some(std.f64.clamp(n.number("specularExponent", 1.0), 1.0, 128.0)) } else { .None }
+            let strength = n.number(if shine.is_some() { "specularConstant" } else { "diffuseConstant" }, 1.0)
+            let .Some(lamp) = lamp_of(d, n, s, size) else { return .None }
+            r.x += 1.0
+            r.y += 1.0
+            // The relief grows with the drawing, so a scene looks alike at every output size.
+            .Light { lamp, surface: n.number("surfaceScale", 1.0) * size, strength, shine, color: tint_of(n, s, "lighting-color", "", svg.rgba(255u8, 255u8, 255u8, 255u8), false) }
+        }
+        "feImage" => {
+            let .Some(link) = n.link() else { return .None }
+            let m = start_group(mut p)
+            if link.starts_with("#") {
+                let at = d.t.ids.lookup(link[1..link.len()].clone()) ?? NOWHERE
+                let inner = first_style(s.wide, s.high)
+                inner.view = s.view
+                if n.attr("x").is_some() || n.attr("y").is_some() { inner.view = svg.tf_mul(s.view, svg.tf_translate(own.min_x, own.min_y)) }
+                inner.hops = s.hops + 1
+                if at != NOWHERE && s.hops < 24 { draw_node(mut p, d, at, inner) }
+            } else {
+                place_image(mut p, d.fonts, link, n.attr("preserveAspectRatio") ?? "", s, own.min_x, own.min_y, own.max_x - own.min_x, own.max_y - own.min_y)
+            }
+            let (from, to) = take_group(mut p, m)
+            .Drawn { from, to }
+        }
+        _ => { return .None }
+    }
+    .Some(kind)
+}
+
+priv fn channel_of(v: Option<str>) -> u32 { match v ?? "A" { "R" => 0u32, "G" => 1u32, "B" => 2u32, _ => 3u32 } }
+
+priv fn transfer(n: Node, x: f64) -> f64 {
+    let v = numbers_of(n.attr("tableValues") ?? "")
+    match n.attr("type") ?? "identity" {
+        "table" => {
+            if v.len() == 0 { return x }
+            if v.len() == 1 { return v[0] }
+            let at = x * (v.len() - 1).to_f64()
+            let k = std.num.min(at.to_u64(), v.len() - 2)
+            v[k] + (at - k.to_f64()) * (v[k + 1] - v[k])
+        }
+        "discrete" => if v.len() == 0 { x } else { v[std.num.min((x * v.len().to_f64()).to_u64(), v.len() - 1)] },
+        "linear" => n.number("slope", 1.0) * x + n.number("intercept", 0.0),
+        "gamma" => n.number("amplitude", 1.0) * std.f64.pow(x, n.number("exponent", 1.0)) + n.number("offset", 0.0),
+        _ => x,
+    }
+}
+
+priv fn lamp_of(d: Doc, n: Node, s: Style, size: f64) -> Option<Lamp> {
+    for c in n.children {
+        let l = d.t.nodes[c]
+        let q = s.view.apply(l.number("x", 0.0), l.number("y", 0.0))
+        let z = l.number("z", 0.0) * size
+        match l.tag {
+            "feDistantLight" => {
+                let (az, el) = (l.number("azimuth", 0.0) * std.f64.PI / 180.0, l.number("elevation", 0.0) * std.f64.PI / 180.0)
+                return .Some(.Far { x: std.f64.cos(az) * std.f64.cos(el), y: std.f64.sin(az) * std.f64.cos(el), z: std.f64.sin(el) })
+            }
+            "fePointLight" => { return .Some(.Point { x: q.x, y: q.y, z }) }
+            "feSpotLight" => {
+                let to = s.view.apply(l.number("pointsAtX", 0.0), l.number("pointsAtY", 0.0))
+                let (dx, dy, dz) = (to.x - q.x, to.y - q.y, l.number("pointsAtZ", 0.0) * size - z)
+                let k = std.f64.max(std.f64.sqrt(dx * dx + dy * dy + dz * dz), 1e-9)
+                let edge = if l.attr("limitingConeAngle").is_some() { std.f64.cos(std.f64.abs(l.number("limitingConeAngle", 90.0)) * std.f64.PI / 180.0) } else { 0.0 }
+                return .Some(.Spot { x: q.x, y: q.y, z, dx: dx / k, dy: dy / k, dz: dz / k, focus: std.f64.max(l.number("specularExponent", 1.0), 0.0), edge })
+            }
+            _ => {}
+        }
+    }
+    .None
+}

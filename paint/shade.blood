@@ -1,0 +1,214 @@
+/// Fills that change from pixel to pixel: gradients, pictures and pattern tiles.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+priv enum ShadeKind { Linear, Radial, Picture, Tile }
+
+/// `inv` takes device points to shade space: along x from 0 to 1 for Linear, the unit circle for
+/// Radial, pixels of the picture or tile for the others.
+@derive(Copy)
+priv struct Shade {
+    kind: ShadeKind,
+    inv: svg.Transform,
+    spread: svg.SpreadMethod = .Pad,
+    /// Gradients: which of the painter's colour tables.
+    lut: u64 = 0,
+    /// Radial: the focal circle, relative to the unit circle.
+    fx: f64 = 0.0, fy: f64 = 0.0, fr: f64 = 0.0,
+    /// Picture: its place in the album. Tile: the same, once it has been drawn.
+    picture: u64 = NOWHERE,
+    smooth: bool = true,
+    /// Tile: runs `from..to` of `nested`, drawn over `area`, whose top left becomes the tile's (0, 0).
+    from: u64 = 0, to: u64 = 0, area: Area = NO_AREA,
+    /// Tile: repeats in both directions.
+    wrap: bool = false,
+}
+
+@derive(Copy)
+priv struct Stop { at: f64, color: svg.Rgba8, opacity: f64 }
+
+/// Fine enough that a hard edge stays within a pixel at 4K.
+priv const LUT: u64 = 4096
+
+priv fn mix(a: u8, b: u8, k: f64, alpha: f64) -> u32 { ((a.to_f64() + (b.to_f64() - a.to_f64()) * k) * alpha / 255.0 + 0.5).to_u32() }
+
+/// Colours for t = 0 to 1. Mixes before multiplying by alpha, as SVG asks.
+@overflow(wrap)
+priv fn bake(stops: Vec<Stop>) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(LUT)
+    let next: u64 = 0
+    for i in 0..LUT {
+        let t = i.to_f64() / (LUT - 1).to_f64()
+        while next < stops.len() && stops[next].at <= t { next += 1 }
+        if next == 0 { out.push(svg.pack_premul(stops[0].color, stops[0].opacity)); continue }
+        let a = stops[next - 1]
+        if next == stops.len() { out.push(svg.pack_premul(a.color, a.opacity)); continue }
+        let b = stops[next]
+        let k = (t - a.at) / (b.at - a.at)
+        let (alpha_a, alpha_b) = (a.color.a.to_f64() * a.opacity, b.color.a.to_f64() * b.opacity)
+        let alpha = alpha_a + (alpha_b - alpha_a) * k
+        let px = (alpha + 0.5).to_u32() << 24u32
+        out.push(px | mix(a.color.r, b.color.r, k, alpha) | (mix(a.color.g, b.color.g, k, alpha) << 8u32) | (mix(a.color.b, b.color.b, k, alpha) << 16u32))
+    }
+    out
+}
+
+@inline(always)
+priv fn lut_place(t: f64, spread: svg.SpreadMethod) -> u64 {
+    let k = match spread {
+        .Pad => t,
+        .Repeat => t - std.f64.floor(t),
+        .Reflect => { let r = t - 2.0 * std.f64.floor(t * 0.5); if r > 1.0 { 2.0 - r } else { r } }
+    }
+    // Written so that a NaN lands on the first colour.
+    if k > 0.0 { if k < 1.0 { (k * 4095.0 + 0.5).to_u64() } else { LUT - 1 } } else { 0 }
+}
+
+priv fn linear_row(sh: Shade, lut: [u32], x: i64, y: i64, mut out: [u8]) {
+    if lut.len < LUT { return }
+    let at = sh.inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5).x
+    if std.f64.abs(sh.inv.a) < 1e-9 { fill_pixels(mut out, lut[lut_place(at, sh.spread)]); return }
+    for i in 0..out.len / 4 { std.bytes.store_u32_le_slice(mut out, i * 4, lut[lut_place(at + sh.inv.a * i.to_f64(), sh.spread)]) }
+}
+
+priv fn radial_row(sh: Shade, lut: [u32], x: i64, y: i64, mut out: [u8]) {
+    if lut.len < LUT { return }
+    let q = sh.inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let plain = sh.fx == 0.0 && sh.fy == 0.0 && sh.fr == 0.0
+    // Circles grow from the focus (t = 0) to the unit circle (t = 1). A point has the colour of the
+    // largest one through it; with the focus outside, some points have none and stay clear.
+    let dr = 1.0 - sh.fr
+    let a = sh.fx * sh.fx + sh.fy * sh.fy - dr * dr
+    for i in 0..out.len / 4 {
+        let (px, py) = (q.x + sh.inv.a * i.to_f64(), q.y + sh.inv.b * i.to_f64())
+        let t = std.f64.sqrt(px * px + py * py)
+        let there = true
+        if !plain {
+            let (dx, dy) = (px - sh.fx, py - sh.fy)
+            let b = -dx * sh.fx - dy * sh.fy + sh.fr * dr
+            let c = dx * dx + dy * dy - sh.fr * sh.fr
+            let k = b * b - a * c
+            if std.f64.abs(a) < 1e-9 { t = c / (2.0 * b) } else {
+                let root = std.f64.sqrt(std.f64.max(k, 0.0))
+                let (one, two) = ((b + root) / a, (b - root) / a)
+                t = std.f64.max(one, two)
+                if sh.fr + t * dr < 0.0 { t = std.f64.min(one, two) }
+            }
+            there = k >= 0.0 && sh.fr + t * dr >= 0.0
+        }
+        std.bytes.store_u32_le_slice(mut out, i * 4, if there { lut[lut_place(t, sh.spread)] } else { 0u32 })
+    }
+}
+
+/// Adds gradient `stops` to the painter and returns the table's number.
+priv fn add_lut(mut p: Painter, stops: Vec<Stop>) -> u64 {
+    p.luts.push(bake(stops))
+    p.luts.len() - 1
+}
+
+priv fn add_shade(mut p: Painter, sh: Shade) -> u64 {
+    p.shades.push(sh)
+    p.shades.len() - 1
+}
+
+/// The whole pixels `path` fills exactly, when it is an upright rectangle on pixel edges.
+priv fn exact_area(path: svg.PathBuf, v: svg.Transform) -> Option<Area> {
+    let n = path.cmds.len()
+    if v.b != 0.0 || v.c != 0.0 || n < 5 || n > 6 || !(path.cmds[n - 1] is .Close) { return .None }
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for i in 0..n - 1 {
+        match path.cmds[i] {
+            .Move { x, y } => { if i != 0 { return .None }; xs.push(x); ys.push(y) }
+            .Line { x, y } => { if i == 0 { return .None }; xs.push(x); ys.push(y) }
+            _ => { return .None }
+        }
+    }
+    if xs.len() == 5 && (xs[4] != xs[0] || ys[4] != ys[0]) { return .None }
+    let round_x = xs[0] == xs[3] && xs[1] == xs[2] && ys[0] == ys[1] && ys[2] == ys[3]
+    let round_y = xs[0] == xs[1] && xs[2] == xs[3] && ys[1] == ys[2] && ys[3] == ys[0]
+    if !round_x && !round_y { return .None }
+    let b = loose_box(path, v)
+    for e in [b.min_x, b.min_y, b.max_x, b.max_y] { if std.f64.abs(e - std.f64.round(e)) > 0.001 || std.f64.abs(e) > FAR { return .None } }
+    .Some(area_of(b))
+}
+
+/// Draws a tile's runs into a picture lent for this frame, once.
+priv fn finish_tile(mut p: Painter, at: u64) {
+    let sh = p.shades[at]
+    if !(sh.kind is .Tile) || sh.picture != NOWHERE { return }
+    let s = paint_nested(mut p, sh.from, sh.to, sh.area)
+    p.shades[at].picture = p.album.add(Picture { width: sh.area.width(), height: sh.area.height(), pixels: move s.canvas.pixels }, true)
+}
+
+/// Fills an outline pixel by pixel: through a sheet of its coverage, unless it is whole pixels.
+priv fn paint_shade(mut p: Painter, run: Run, mut s: Sheet) {
+    let area = area_of(loose_box(p.texts[run.from], run.view)).meet(s.area())
+    if area.is_empty() { return }
+    let shaded = run.ink is .Shade
+    let sh = if shaded { finish_tile(mut p, run.at); p.shades[run.at] } else { Shade { kind: .Linear, inv: svg.tf_identity() } }
+    let lie = Lie { inv: sh.inv, smooth: sh.smooth, wrap: sh.wrap }
+    let level: u64 = 0
+    if sh.picture != NOWHERE {
+        // Shrunk unevenly, the sharper direction decides, unless the other would skip pixels.
+        let (across, down) = (std.f64.hypot(sh.inv.a, sh.inv.b), std.f64.hypot(sh.inv.c, sh.inv.d))
+        let step = std.f64.max(std.f64.min(across, down), std.f64.max(across, down) * 0.5)
+        if !step.is_finite() { return }
+        if sh.smooth { level = level_for(mut p.album.list[sh.picture], step) }
+        lie.fine = sh.smooth && std.f64.max(across, down) / (1u64 << level).to_f64() > 1.1
+        if level > 0 {
+            let (big_w, big_h) = (p.album.list[sh.picture].width, p.album.list[sh.picture].height)
+            let small = p.album.list[sh.picture].smaller[level - 1]
+            lie.inv = svg.tf_mul(svg.tf_scale(small.width.to_f64() / big_w.to_f64(), small.height.to_f64() / big_h.to_f64()), sh.inv)
+        }
+    }
+    let shown = shaded && sh.picture != NOWHERE && can_stretch(lie)
+    let stretch: Vec<Stretch> = []
+    if shown {
+        if level > 0 { let k = new_stretch(p.album.list[sh.picture].smaller[level - 1], lie, area.x0, area.width()); stretch.push(k) }
+        else if p.album.list[sh.picture].width > 0 { let k = new_stretch(p.album.list[sh.picture], lie, area.x0, area.width()); stretch.push(k) }
+    }
+    let alpha = if shaded { run.color >> 24u32 } else { 255u32 }
+    let exact = exact_area(p.texts[run.from], run.view) is .Some(_)
+    let cover = take_sheet(mut p, if exact { NO_AREA } else { area })
+    if !exact {
+        let ink = if run.crisp { 0xFFFF_FFFFu32 } else { alpha * 0x0101_0101u32 }
+        svg.raster_fill_solid(mut cover.canvas, p.texts[run.from], cover.seen(run.view), run.rule, ink, mut p.scratch)
+        if run.crisp { harden(mut cover.canvas.pixels.slice_mut(0, cover.canvas.pixels.len()), alpha) }
+    }
+    let wide = area.width() * 4
+    p.row.resize_u8(wide, 0u8)
+    if !shaded { fill_pixels(mut p.row.slice_mut(0, wide), run.color) }
+    for y in area.y0..area.y1 {
+        if shaded {
+            match sh.kind {
+                .Linear => linear_row(sh, p.luts[sh.lut], area.x0, y, mut p.row.slice_mut(0, wide))
+                .Radial => radial_row(sh, p.luts[sh.lut], area.x0, y, mut p.row.slice_mut(0, wide))
+                _ => {
+                    if stretch.len() > 0 {
+                        if level > 0 { stretch_row(mut stretch[0], p.album.list[sh.picture].smaller[level - 1], lie, area.x0, y, mut p.row.slice_mut(0, wide)) }
+                        else { stretch_row(mut stretch[0], p.album.list[sh.picture], lie, area.x0, y, mut p.row.slice_mut(0, wide)) }
+                    } else if level > 0 { picture_row(p.album.list[sh.picture].smaller[level - 1], lie, area.x0, y, mut p.row.slice_mut(0, wide)) }
+                    else { picture_row(p.album.list[sh.picture], lie, area.x0, y, mut p.row.slice_mut(0, wide)) }
+                }
+            }
+        }
+        let from = s.offset(area, y)
+        if exact { lay_row(mut s.canvas.pixels.slice_mut(from, from + wide), p.row.view_of()[0..wide], alpha) }
+        else {
+            let at = cover.offset(area, y)
+            lay_covered(mut s.canvas.pixels.slice_mut(from, from + wide), p.row.view_of()[0..wide], cover.canvas.pixels.view_of()[at..at + wide])
+        }
+    }
+    give_back(mut p, move cover)
+}
+
+/// Rounds coverage to nothing or `alpha`.
+@overflow(wrap)
+priv fn harden(mut cover: [u8], alpha: u32) {
+    let i: u64 = 0
+    while i + 4 <= cover.len {
+        std.bytes.store_u32_le_slice(mut cover, i, if std.bytes.load_u32_le(cover, i) >> 24u32 >= 128u32 { alpha * 0x0101_0101u32 } else { 0u32 })
+        i += 4
+    }
+}

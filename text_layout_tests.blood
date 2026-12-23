@@ -1,0 +1,43 @@
+namespace bloodyframes
+
+priv fn even_fonts() -> Fonts fails { FontError } { tiny_fonts(tiny_font("Even", 400, " .Hdelorwïöü…", []))? }
+priv fn fit_in(s: str, room: f64, marker: str) -> str fails { FontError } {
+    let f = even_fonts()?
+    let exact = f.fit(tiny_style("Even"), s, room, marker, false)
+    assert exact == f.fit(tiny_style("Even"), s, room, marker, true)
+    exact
+}
+
+// The same cases as fframes' own tests: every letter is 10 wide.
+test "text is shortened to fit" {
+    assert fit_in("Hello world", 110.0, "…")? == "Hello world"
+    assert fit_in("Hello world", 90.0, "…")? == "Hello wo…"
+    assert fit_in("Hello world", 70.0, "…")? == "Hello…"
+    assert fit_in("Hello world", 80.0, "")? == "Hello wo"
+    assert fit_in("Hello world", 60.0, "")? == "Hello "
+    assert fit_in("Hello world", 80.0, "...")? == "Hello..."
+    assert fit_in("Hello world", 20.0, "...")? == ""
+    assert fit_in("Hello world", 10.0, "…")? == "…"
+}
+
+test "lines break at spaces and line breaks, and are aligned" {
+    let f = even_fonts()?
+    let rules = LineRules { width: 115.0, line_height: 1.25, align: .Center }
+    let lines = f.break_lines(tiny_style("Even"), "Hello  world Hello\n\nworldworldworld\nd", rules)
+    let texts: Vec<str> = [l.text.clone() for l in lines]
+    assert texts == ["Hello world", "Hello", "worldworldworld", "d"]
+    assert lines[0].width == 110.0 && lines[0].dx == 2.5 && lines[2].dx == 0.0 && lines[3].dy == 37.5
+    let whole = f.break_lines(tiny_style("Even"), "Hello world", LineRules { whole: true, ..rules })
+    assert whole[0].dx == 2.0
+    assert f.break_lines(tiny_style("Even"), " \n ", rules).len() == 0
+}
+
+test "questions from scenes are answered in JSON" {
+    provide { std.sys.MemFs } {
+        let f = even_fonts()?
+        assert f.answer("{\"ask\":\"width\",\"text\":\"Hello\",\"size\":20,\"family\":\"Even\",\"weight\":400,\"italic\":false,\"spacing\":1}") == "105.0"
+        assert f.answer("{\"ask\":\"fit\",\"text\":\"Hello world\",\"size\":10,\"width\":70}") == "\"Hello…\""
+        assert f.answer("{\"ask\":\"lines\",\"text\":\"Hello world\",\"size\":10,\"width\":60,\"align\":\"right\",\"extra\":[1]}") == "[{\"text\":\"Hello\",\"width\":50.0,\"dx\":10.0,\"dy\":0.0},{\"text\":\"world\",\"width\":50.0,\"dx\":10.0,\"dy\":11.0}]"
+        assert f.answer("{\"ask\":\"dance\"}") == "null" && f.answer("nonsense") == "null"
+    }
+}

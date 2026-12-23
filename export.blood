@@ -1,6 +1,7 @@
-/// Frames to an MP4. The timeline is cut into segments of one keyframe interval; each is drawn and
-/// encoded on its own by a single-threaded x264, and the finished segments are joined without
-/// re-encoding. fframes' CPU backend works the same way.
+/// Frames and sound to a film file. The timeline is cut into segments of one keyframe interval; each
+/// is drawn and encoded on its own, and the finished segments are joined without encoding them again.
+/// The sound is mixed once for the whole film and added when joining. fframes' CPU backend works the
+/// same way.
 namespace bloodyframes
 
 pub struct Export {
@@ -9,6 +10,8 @@ pub struct Export {
     pub fps: u64,
     pub first: u64,
     pub frames: u64,
+    /// Frames of the whole film, when `first` and `frames` are only a part of it. 0: this is all.
+    pub film: u64 = 0,
     pub segment: u64 = 30,
     pub bitrate: str = "8M",
     pub ffmpeg: str = "ffmpeg",
@@ -18,6 +21,23 @@ pub struct Export {
     pub gpu: bool = false,
     /// Segments in progress at once; each encoder on the card holds a few hundred MB of its memory.
     pub jobs: u64 = 4,
+    /// ffmpeg's name of a video encoder. Empty: whatever suits the ending of the file.
+    pub codec: str = "",
+    /// Pixel format to encode, such as `yuv444p` or `yuv420p10le`. Empty: the usual one of the encoder.
+    pub format: str = "",
+    /// More settings for the video encoder, as ffmpeg takes them: `-crf`, `18`. They win over the usual ones.
+    pub options: Vec<str> = [],
+    /// Keep the transparency of the background.
+    pub alpha: bool = false,
+    pub matrix: YuvMatrix = .Bt601,
+    /// The folder with the scene's files.
+    pub media: str = "",
+    /// The scene's tracks as JSON, see `audio_tracks`.
+    pub sound: str = "",
+    pub audio_codec: str = "",
+    pub audio_bitrate: str = "192k",
+    pub sample_rate: u64 = 44100,
+    pub master: Master = Master {},
 }
 
 pub fn Export.segments(e: Export) -> u64 { (e.frames + e.segment - 1) / e.segment }
@@ -31,90 +51,267 @@ priv fn checked(move o: std.sys.Output, what: str) fails { std.sys.IoError } {
 /// What an export draws: the speed test, or an open scene file.
 pub enum Film { Grid, Scene { script: u64, info: SceneInfo } }
 
-/// Draws and encodes segment `n` of `film` into `path`.
-pub fn export_segment(e: Export, n: u64, path: str, film: Film, fonts: Fonts) needs { std.sys.Process, GpuSys, ScriptSys } fails { std.sys.IoError, svg.Error, GpuError, SceneError } {
-    let painter = Painter.new(e.width, e.height)?
-    let yuv = Vec.filled<u8>(yuv420_len(e.width, e.height), 0u8)
+/// How the segments are encoded and what they are stored in until they are joined.
+priv struct Recipe {
+    codec: str,
+    /// Of the encoded film; empty for encoders that take RGB as it is.
+    format: str,
+    /// File ending of a segment. Empty: the frames are the result.
+    part: str,
+    bitrate: bool,
+    /// The joined film is encoded once more, for files that cannot be made in pieces.
+    again: Vec<str>,
+    audio: str,
+}
+
+priv fn ending_of(path: str) -> str {
+    let parts = path.split(".")
+    if parts.len() < 2 { "" } else { std.text.ascii_lower_str(parts[parts.len() - 1]) }
+}
+
+priv fn recipe_for(e: Export, out: str) -> Recipe fails { SceneError } {
+    let end = ending_of(out)
+    let r = Recipe { codec: "libx264", format: "yuv420p", part: "mp4", bitrate: true, again: [], audio: "aac" }
+    match end {
+        "mp4" | "m4v" => {}
+        "mov" => { r.part = "mov"; if e.alpha { r.codec = "prores_ks"; r.format = "yuva444p10le" } }
+        "mkv" => { r.part = "mkv"; if e.alpha { r.codec = "ffv1"; r.format = "bgra" } }
+        "webm" => { r.part = "mkv"; r.codec = "libvpx-vp9"; r.audio = "libopus"; if e.alpha { r.format = "yuva420p" } }
+        "png" => { r.part = ""; r.codec = "png"; r.format = if e.alpha { "rgba" } else { "rgb24" } }
+        "gif" => {
+            r.part = "mkv"
+            r.codec = "ffv1"
+            r.format = "bgra"
+            r.again = ["-filter_complex", "[0:v]split[a][b];[a]palettegen=reserve_transparent=${if e.alpha { "1" } else { "0" }}[p];[b][p]paletteuse", "-loop", "0"]
+        }
+        "webp" => { r.part = "mkv"; r.codec = "ffv1"; r.format = "bgra"; r.again = ["-c:v", "libwebp_anim", "-pix_fmt", if e.alpha { "yuva420p" } else { "yuv420p" }, "-quality", "85", "-loop", "0"] }
+        _ => { fail SceneError { message: "Films can be .mp4, .mov, .mkv, .webm, .gif, .webp or .png pictures, not \".$end\"" } }
+    }
+    let asked = if e.codec != "" { e.codec.clone() } else if e.nvenc && r.codec == "libx264" { "h264_nvenc" } else { "" }
+    if asked != "" && r.again.len() == 0 && end != "png" {
+        r.format = usual_format(asked, e.alpha)
+        r.codec = move asked
+    }
+    if e.format != "" && r.again.len() == 0 { r.format = e.format.clone() }
+    if e.alpha && !keeps_alpha(r.format) { fail SceneError { message: "${r.codec} in .$end cannot be transparent. Use .webm, .mov, .mkv, .gif, .webp or .png" } }
+    r.bitrate = r.codec.starts_with("lib") || r.codec.ends_with("_nvenc") || r.codec.starts_with("mpeg")
+    r
+}
+
+priv fn usual_format(codec: str, alpha: bool) -> str {
+    let (plain, clear) = match codec {
+        "prores_ks" => ("yuv422p10le", "yuva444p10le"),
+        "ffv1" => ("yuv444p", "bgra"),
+        "qtrle" => ("rgb24", "argb"),
+        "png" => ("rgb24", "rgba"),
+        "libvpx" | "libvpx-vp9" => ("yuv420p", "yuva420p"),
+        _ => ("yuv420p", "yuv420p"),
+    }
+    if alpha { clear } else { plain }
+}
+
+priv fn keeps_alpha(format: str) -> bool { format.starts_with("yuva") || format.starts_with("gbra") || format == "rgba" || format == "bgra" || format == "argb" || format == "rgba64be" }
+
+priv fn is_rgb(format: str) -> bool { format.starts_with("rgb") || format.starts_with("bgr") || format.starts_with("gbr") || format == "argb" }
+
+/// Drawn here in 4:2:0; every other format gets RGBA and ffmpeg converts it.
+priv fn planar(r: Recipe) -> bool { r.format == "yuv420p" }
+
+priv fn encoder_args(e: Export, r: Recipe) -> Vec<str> {
+    let args: Vec<str> = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", if planar(r) { "yuv420p" } else { "rgba" }, "-s", "${e.width}x${e.height}", "-r", "${e.fps}", "-i", "-"]
+    if r.bitrate && e.bitrate != "" { args.push("-b:v"); args.push(e.bitrate.clone()) }
+    for a in ["-g", "${e.segment}"] { args.push(a.clone()) }
+    if !is_rgb(r.format) {
+        let hd = e.matrix is .Bt709
+        if !planar(r) { args.push("-vf"); args.push("scale=out_color_matrix=${if hd { "bt709" } else { "smpte170m" }}:out_range=tv:flags=accurate_rnd+full_chroma_int,format=${r.format}") }
+        for a in ["-colorspace", if hd { "bt709" } else { "smpte170m" }, "-color_range", "tv"] { args.push(a.clone()) }
+        // Drawn colours are sRGB, which shares its primaries with BT.709.
+        if hd { for a in ["-color_primaries", "bt709", "-color_trc", "bt709"] { args.push(a.clone()) } }
+    } else { args.push("-pix_fmt"); args.push(r.format.clone()) }
+    args.push("-c:v")
+    args.push(r.codec.clone())
+    let usual: Vec<str> = match r.codec {
+        "libx264" => ["-preset", "medium", "-threads", "1", "-qmin", "0", "-qmax", "69"],
+        "libx265" => ["-preset", "medium", "-tag:v", "hvc1", "-x265-params", "log-level=error:pools=1:frame-threads=1"],
+        "hevc_nvenc" => ["-tag:v", "hvc1"],
+        // No hidden look-ahead frames: they cannot carry transparency.
+        "libvpx-vp9" => ["-threads", "1", "-deadline", "good", "-cpu-used", "4", "-auto-alt-ref", "0"],
+        "libsvtav1" => ["-preset", "8", "-svtav1-params", "lp=1"],
+        "prores_ks" => ["-profile:v", if e.alpha { "4444" } else { "hq" }, "-vendor", "apl0"],
+        _ => [],
+    }
+    for a in usual { args.push(a.clone()) }
+    for a in e.options { args.push(a.clone()) }
+    args
+}
+
+/// Everything a worker holds on to between segments.
+/// `last` is the markup of the frame drawn last.
+priv linear struct Worker { film: Film, fonts: Fonts, clips: Clips, painter: Painter, last: str }
+
+/// Records frame `index` on the painter. False when it looks just like the frame before, and nothing was recorded.
+priv fn draw_film(mut w: Worker, m: Media, index: u64) -> bool needs { std.sys.Process, std.sys.Fs, ScriptSys } fails { SceneError } {
+    match w.film {
+        .Grid => draw_grid(mut w.painter, w.fonts.list[0], index),
+        .Scene { script, info } => {
+            let markup = scene_markup(script, index, mut w.fonts, m)?
+            if markup == w.last { return false }
+            record_markup(markup, info, index, w.fonts, mut w.clips, m, mut w.painter)?
+            w.last = markup
+        }
+    }
+    true
+}
+
+/// Draws and encodes segment `n` into `path`.
+priv fn export_segment(e: Export, r: Recipe, n: u64, path: str, mut w: Worker, m: Media, done: std.sync.Atomic<u64>) needs { std.sys.Process, std.sys.Fs, GpuSys, ScriptSys } fails { std.sys.IoError, svg.Error, GpuError, SceneError } {
+    let from = n * e.segment
+    let to = std.num.min<u64>(from + e.segment, e.frames)
+    let yuv = Vec.filled<u8>(if planar(r) { yuv420_len(e.width, e.height) } else { 0 }, 0u8)
     let c = std.sys.command(e.ffmpeg)
-    for a in ["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "${e.width}x${e.height}", "-r", "${e.fps}", "-i", "-",
-        "-b:v", "${e.bitrate}", "-g", "${e.segment}", "-colorspace", "smpte170m", "-color_range", "tv"] { c.args.push(a.clone()) }
-    let codec: Vec<str> = if e.nvenc { ["-c:v", "h264_nvenc"] } else { ["-c:v", "libx264", "-preset", "medium", "-threads", "1", "-qmin", "0", "-qmax", "69"] }
-    for a in codec { c.args.push(a.clone()) }
+    for a in encoder_args(e, r) { c.args.push(a.clone()) }
+    if r.part == "" { c.args.push("-start_number"); c.args.push("${e.first + from}") }
     c.args.push(path.clone())
-    let card: u64 = if e.gpu { gpu_open(e.width, e.height)? } else { 0 }
+    // The card converts to BT.601 only; other output is drawn on the processor.
+    let on_card = e.gpu && planar(r) && e.matrix is .Bt601
+    let card: u64 = if on_card { gpu_open(e.width, e.height)? } else { 0 }
     let card_ok = true
     let problem = ""
     let child = std.sys.spawn_stdin(c)?
-    let from = n * e.segment
-    let to = if from + e.segment < e.frames { from + e.segment } else { e.frames }
+    // Each part has buffers of its own, so its first frame is always drawn.
+    w.last = ""
     for f in from..to {
-        match film {
-            .Grid => draw_grid(mut painter, fonts.list[0], e.first + f),
-            .Scene { script, info } => {
-                draw_scene(script, info, fonts, mut painter, e.first + f) catch { SceneError { message } => { problem = message.clone(); break } }
-            }
+        let fresh = draw_film(mut w, m, e.first + f) catch { SceneError { message } => { problem = message.clone(); break } }
+        if fresh && on_card {
+            gpu_frame(card, mut w.painter, mut yuv.slice_mut(0, yuv.len())) catch { _ => { card_ok = false; break } }
+        } else if fresh {
+            w.painter.flush()
+            if planar(r) { rgba_to_yuv(w.painter.canvas.pixels.view_of(), e.width, e.height, e.matrix, mut yuv.slice_mut(0, yuv.len())) }
+            else if e.alpha { straighten(mut w.painter.canvas.pixels.slice_mut(0, w.painter.canvas.pixels.len())) }
         }
-        if e.gpu {
-            gpu_frame(card, mut painter, mut yuv.slice_mut(0, yuv.len())) catch { _ => { card_ok = false; break } }
-        } else {
-            painter.flush()
-            rgba_to_yuv420(painter.canvas.pixels.view_of(), e.width, e.height, mut yuv.slice_mut(0, yuv.len()))
-        }
-        child.write_all(yuv.view_of()) catch { _ => { break } }
+        if planar(r) { child.write_all(yuv.view_of()) catch { _ => { break } } } else { child.write_all(w.painter.canvas.pixels.view_of()) catch { _ => { break } } }
+        let _ = done.fetch_add(1, .Relaxed)
     }
-    if e.gpu { gpu_close(card) }
-    let done = child.close()?
+    if on_card { gpu_close(card) }
+    let ended = child.close()?
     if problem != "" { fail SceneError { message: problem } }
-    checked(done, "encoding $path")?
+    checked(move ended, "encoding $path")?
     if !card_ok { fail GpuError.Failed }
 }
 
-/// Joins `parts` into `out`, copying the encoded frames. FFmpeg looks for `parts` beside `list_path`.
-pub fn join_segments(e: Export, parts: Vec<str>, list_path: str, out: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+/// Joins `parts`, which lie in `dir`, into `out` with the mixed sound, copying the encoded frames.
+priv fn join_segments(e: Export, r: Recipe, parts: Vec<str>, dir: str, out: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let list = ""
-    for p in parts { list.push("file '$p'\n") }
-    std.sys.write_text(list_path, list)?
+    for i in 0..parts.len() {
+        list.push("file '${parts[i]}'\n")
+        // Matroska rounds to a millisecond; the exact length keeps the segments from drifting.
+        if r.part == "mkv" { list.push("duration ${std.num.min<u64>(e.segment, e.frames - i * e.segment).to_f64() / e.fps.to_f64()}\n") }
+    }
+    std.sys.write_text("$dir/parts.txt", list)?
     let c = std.sys.command(e.ffmpeg)
-    for a in ["-nostdin", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i"] { c.args.push(a.clone()) }
-    c.args.push(list_path.clone())
-    for a in ["-c", "copy", "-movflags", "+faststart"] { c.args.push(a.clone()) }
+    for a in ["-nostdin", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "$dir/parts.txt"] { c.args.push(a.clone()) }
+    if r.again.len() > 0 {
+        for a in r.again { c.args.push(a.clone()) }
+    } else {
+        if e.sound != "" { for a in ["-f", "f32le", "-ar", "${sound_rate(e, r)}", "-ac", "2", "-i", "$dir/sound.f32", "-map", "0:v", "-map", "1:a", "-c:a", audio_codec(e, r), "-b:a", e.audio_bitrate.clone()] { c.args.push(a.clone()) } }
+        for a in ["-c:v", "copy"] { c.args.push(a.clone()) }
+        if r.part != "mkv" { for a in ["-movflags", "+faststart"] { c.args.push(a.clone()) } }
+    }
     c.args.push(out.clone())
-    let joined: Option<std.sys.Output> = try std.sys.Process.run(c)
-    if !joined.is_some() { fail std.sys.io(.Invalid, "joining segments failed") }
+    try { let _ = std.sys.Process.run(c)? } catch {
+        std.sys.Nonzero { output } => { fail std.sys.io(.Invalid, "joining the segments: ${output.stderr}") }
+        std.sys.IoError { path, kind } => { fail std.sys.io(kind, path) }
+    }
 }
+
+priv fn audio_codec(e: Export, r: Recipe) -> str { if e.audio_codec != "" { e.audio_codec.clone() } else { r.audio.clone() } }
+
+/// Opus only knows 48 kHz.
+priv fn sound_rate(e: Export, r: Recipe) -> u64 { if audio_codec(e, r).contains("opus") { 48000 } else { e.sample_rate } }
+
+/// Mixes the sound of the exported frames into `path`, as 32-bit floats.
+priv fn mix_sound(e: Export, r: Recipe, m: Media, path: str) needs { std.sys.Process, std.sys.Fs } fails { SceneError, std.sys.IoError } {
+    let rate = sound_rate(e, r)
+    let whole = std.num.max<u64>(e.film, e.first + e.frames)
+    let mix = m.mixer(audio_tracks(e.sound)?, whole.to_f64() / e.fps.to_f64(), e.first * rate / e.fps, (e.first + e.frames) * rate / e.fps, rate, e.master)?
+    let file = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move file)
+    while true {
+        let part = mix.read(rate)
+        if part.len() == 0 { break }
+        let bytes = std.bytes.Bytes.with_capacity(part.len() * 4)
+        for s in part { bytes.push_u32_le(std.f32.to_bits(s)) }
+        std.sys.Fs.write_all(file, bytes.view_of())?
+    }
+}
+
+/// How many encoders fit on a common card at once. Ten at 4K filled 8 GB and stalled it; drivers allow eight.
+pub fn encoders_for(w: u64, h: u64) -> u64 { std.num.clamp<u64>(4 * 3840 * 2160 / (w * h), 1, 8) }
 
 /// Draws, encodes and joins the whole film into `out`. Each worker opens the scene for itself; `scene`
 /// is empty for the speed test. Working files go to `dir`.
 pub fn export_film(e: Export, scene: str, fonts: Fonts, dir: str, out: str) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+    let done = std.sync.Atomic.new(0u64)
+    export_film_counting(e, scene, fonts, dir, out, done)?
+}
+
+/// `export_film` that counts finished frames in `done`, for showing progress from another task.
+pub fn export_film_counting(e: Export, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+    if e.width % 2 != 0 || e.height % 2 != 0 || e.width == 0 || e.height == 0 || e.fps == 0 || e.frames == 0 { fail SceneError { message: "A film needs an even width and height, and at least one frame" } }
+    let r = recipe_for(e, out)?
     std.sys.Fs.make_dir_all(dir)?
+    // A single name for pictures becomes a numbered one.
+    let pictures = if r.part == "" && !out.contains("%") { "${out[0..out.len() - 4]}-%05d.png" } else { out.clone() }
     let parts: Vec<str> = []
-    for n in 0..e.segments() { parts.push("part$n.mp4") }
-    let lanes: Vec<u64> = []
-    for n in 0..e.jobs { if n < e.segments() { lanes.push(n) } }
-    let problems = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane => export_lane(e, scene, fonts, dir, lane) }
+    for n in 0..e.segments() { parts.push(if r.part == "" { pictures.clone() } else { "part$n.${r.part}" }) }
+    let jobs = if r.codec.ends_with("_nvenc") { std.num.min<u64>(e.jobs, encoders_for(e.width, e.height)) } else { std.num.max<u64>(e.jobs, 1) }
+    let lanes: Vec<Option<u64>> = []
+    if e.sound != "" && r.part != "" && r.again.len() == 0 { lanes.push(.None) }
+    for n in 0..jobs { if n < e.segments() { lanes.push(.Some(n)) } }
+    let media = Media.open(if e.media != "" { e.media } else { "." }, e.ffmpeg)
+    defer media.close()
+    let problems = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane =>
+        match lane {
+            .Some(first) => export_lane(e, r, scene, fonts, media, dir, parts, first, jobs, done),
+            .None => sound_lane(e, r, media, "$dir/sound.f32"),
+        }
+    }
     for p in problems { if p != "" { fail SceneError { message: p.clone() } } }
-    join_segments(e, parts, "$dir/parts.txt", out)?
+    if r.part != "" { join_segments(e, r, parts, dir, out)? }
+}
+
+priv fn sound_lane(e: Export, r: Recipe, m: Media, path: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    try { mix_sound(e, r, m, path)?; "" } catch {
+        SceneError { message } => message,
+        std.sys.IoError { path, .. } => "Could not write the sound: $path",
+    }
 }
 
 /// Exports every `jobs`-th segment from `lane` on. Returns what went wrong, or nothing.
-priv fn export_lane(e: Export, scene: str, fonts: Fonts, dir: str, lane: u64) -> str needs { std.sys.Process, GpuSys, ScriptSys } {
+priv fn export_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, dir: str, parts: Vec<str>, lane: u64, jobs: u64, done: std.sync.Atomic<u64>) -> str needs { std.sys.Process, std.sys.Fs, GpuSys, ScriptSys } {
+    let painter = Painter.new(e.width, e.height) catch { _ => { return "There is not enough memory for frames of ${e.width}x${e.height}" } }
+    let own = fonts.clone()
     let film = Film.Grid
     let script: u64 = 0
     if scene != "" {
         script = script_open() catch { SceneError { message } => { return message } }
-        let info = script_load(script, scene) catch { SceneError { message } => { script_close(script); return message } }
+        let info = scene_load(script, scene, mut own, m) catch { SceneError { message } => { script_close(script); return message } }
         film = .Scene { script, info }
     }
+    let w = Worker { film: move film, fonts: move own, clips: Clips.new(), painter: move painter, last: "" }
     let problem = ""
     let n = lane
     while n < e.segments() && problem == "" {
-        try { export_segment(e, n, "$dir/part$n.mp4", film, fonts)? } catch {
+        let path = if r.part == "" { parts[n].clone() } else { "$dir/${parts[n]}" }
+        try { export_segment(e, r, n, path, mut w, m, done)? } catch {
             SceneError { message } => { problem = message }
             std.sys.IoError { path, .. } => { problem = "Could not write or encode part $n: $path" }
             _ => { problem = "The graphics card could not draw part $n" }
         }
-        n += e.jobs
+        n += jobs
     }
+    let Worker { film: _, fonts: _, clips, painter: _, last: _ } = move w
+    clips.close()
     if script != 0 { script_close(script) }
     problem
 }

@@ -1,0 +1,69 @@
+/// Shaders: the pictures one reads are fetched here, shade.c draws it. runtime/shaders.js writes the address.
+namespace bloodyframes
+
+/// A shader from its address without `bf-shader:`, with pictures from `media/`, clips and other shaders. Files stay in the album of `p`.
+priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> Picture needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let bytes = plain_bytes(spec)
+    let head = shader_head(bytes)?
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 64)
+    out.push_u32_le(head.inputs.len().to_u32())
+    for name in head.inputs {
+        if name == "" { push_empty(mut out); continue }
+        if name.starts_with("bf-shader:") {
+            let pic = shader_layer(name[10..name.len()].clone(), m, mut clips, mut p)?
+            push_picture(mut out, pic.width, pic.height, pic.pixels)
+            continue
+        }
+        if name.starts_with("bf-3d:") {
+            let pic = three_picture(name[6..name.len()].clone(), m)?
+            push_picture(mut out, pic.width, pic.height, pic.pixels)
+            continue
+        }
+        if clip_name(name) is .Some(_) {
+            match clips.picture(m, name)? {
+                .Some(f) => { push_picture(mut out, f.width, f.height, f.pixels); clips.reuse(move f.pixels) }
+                .None => push_empty(mut out),
+            }
+            continue
+        }
+        if !p.has_picture(name) {
+            let data = std.sys.Fs.read("${m.dir}/$name") catch { _ => { fail SceneError { message: "A shader reads $name, which is not in ${m.dir}" } } }
+            if !keep_file(mut p, name, data) { p.keep_picture(name, Picture { width: 0, height: 0, pixels: [] }) }
+        }
+        let at = p.album.names.lookup(name) ?? NOWHERE
+        if at == NOWHERE || p.album.list[at].width == 0 { fail SceneError { message: "A shader cannot read $name. It takes pictures such as PNG and JPEG, and films as a Clip" } }
+        push_picture(mut out, p.album.list[at].width, p.album.list[at].height, p.album.list[at].pixels)
+    }
+    out.push_bytes(bytes)
+    made_by(0i32, out.view_of(), head.width, head.height)?
+}
+
+/// Size of the picture, and what the shader reads: names of files, addresses, or nothing for an empty picture.
+priv struct ShaderHead { width: u64, height: u64, inputs: Vec<str> }
+
+priv fn shader_head(bytes: Vec<u8>) -> ShaderHead fails { SceneError } {
+    let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+    let end = text.find("\n\n") ?? 0
+    let lines = text[0..end].clone().split("\n")
+    let size = lines[0].split(" ")
+    let out = ShaderHead { width: 0, height: 0, inputs: [] }
+    if size.len() == 3 { out.width = std.num.parse_u64(size[0]) ?? 0; out.height = std.num.parse_u64(size[1]) ?? 0 }
+    if out.width == 0 || out.height == 0 || out.width > 65536 || out.height > 65536 { fail SceneError { message: "A shader cannot be ${out.width}x${out.height}" } }
+    for l in lines {
+        if !l.starts_with("i ") { continue }
+        // i NAME FILTER WRAP FILE, and a file may have spaces.
+        let words = l.split(" ")
+        let before: u64 = 0
+        for n in 0u64..std.num.min<u64>(words.len(), 4) { before += words[n].len() + 1 }
+        out.inputs.push(if before < l.len() { l[before..l.len()].clone() } else { "" })
+    }
+    out
+}
+
+priv fn push_picture(mut out: std.bytes.Bytes, w: u64, h: u64, pixels: Vec<u8>) {
+    out.push_u32_le(w.to_u32())
+    out.push_u32_le(h.to_u32())
+    out.push_bytes(pixels)
+}
+
+priv fn push_empty(mut out: std.bytes.Bytes) { push_picture(mut out, 1, 1, Vec.filled<u8>(4, 0u8)) }

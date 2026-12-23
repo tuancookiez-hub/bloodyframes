@@ -1,0 +1,367 @@
+/// Reads glTF 2.0 files, .glb and .gltf. What is left out follows fframes' gltf.rs (MIT): cameras, lines and points, second sets of
+/// texture places and compressed data.
+namespace bloodyframes
+
+priv struct Gltf { root: std.json.Value, buffers: Vec<Vec<u8>>, file: str }
+priv fn js_item(v: std.json.Value, list: str, i: u64) -> Option<view std.json.Value> { if v.get_view(list) is .Some(l) { l.at_view(i) } else { .None } }
+priv fn js_len(v: std.json.Value, list: str) -> u64 { if v.get_view(list) is .Some(l) { l.len() } else { 0 } }
+priv fn js_num(v: std.json.Value, key: str, other: f64) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? other } else { other } }
+priv fn js_index(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(x) { x.as_u64() } else { .None } }
+priv fn js_text(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn js_yes(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+/// A list of at least as many numbers as `other`, or `other`.
+priv fn js_nums(v: std.json.Value, key: str, other: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if v.get_view(key) is .Some(l) { for i in 0..l.len() { out.push(if l.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 }) } }
+    if out.len() == 0 || out.len() < other.len() { other.clone() } else { out }
+}
+priv fn damaged(file: str, what: str) -> SceneError { SceneError { message: "$file cannot be read as a 3D model: $what" } }
+priv const SHORT: str = "a list of numbers is missing or too short"
+
+priv fn open_gltf(d: Vec<u8>, dir: str, file: str) -> Gltf needs { std.sys.Fs } fails { SceneError } {
+    let inner: Vec<u8> = []
+    let text: Vec<u8> = []
+    if d.len() >= 20 && std.bytes.load_u32_le(d, 0) == 0x4654_6C67u32 {
+        let at: u64 = 12
+        while at + 8 <= d.len() {
+            let (n, kind) = (std.bytes.load_u32_le(d, at).to_u64(), std.bytes.load_u32_le(d, at + 4))
+            if at + 8 + n > d.len() { fail damaged(file, "the file is cut short") }
+            if kind == 0x4E4F_534Au32 { text = d.view_of()[at + 8..at + 8 + n].to_vec() } else if kind == 0x004E_4942u32 { inner = d.view_of()[at + 8..at + 8 + n].to_vec() }
+            at += 8 + n
+        }
+    } else { text = d.clone() }
+    let root = std.json.Value.parse_bytes(text.view_of()) catch { _ => { fail damaged(file, "it is not glTF") } }
+    if root.get_view("asset") is .None { fail damaged(file, "it is not glTF") }
+    if root.get_view("extensionsRequired") is .Some(list) {
+        for i in 0..list.len() {
+            let name = if list.at_view(i) is .Some(x) { x.as_str() ?? "" } else { "" }
+            if name == "KHR_draco_mesh_compression" || name == "EXT_meshopt_compression" || name == "KHR_texture_basisu" { fail damaged(file, "it is packed with $name. Save it without compression") }
+        }
+    }
+    let buffers: Vec<Vec<u8>> = []
+    for i in 0..js_len(root, "buffers") {
+        let uri = if js_item(root, "buffers", i) is .Some(b) { js_text(b, "uri") } else { "" }
+        buffers.push(if uri == "" { inner.clone() } else { linked_file(uri, dir, file)? })
+    }
+    Gltf { root, buffers, file: file.clone() }
+}
+
+/// A file named in a model, looked for beside it, or the bytes that are written in the address.
+priv fn linked_file(uri: str, dir: str, file: str) -> Vec<u8> needs { std.sys.Fs } fails { SceneError } {
+    if uri.starts_with("data:") { return data_bytes(uri) ?? { fail damaged(file, "the data written in it is broken") } }
+    let folder = file.split("/")
+    folder.truncate(folder.len() - 1)
+    folder.push(std.text.from_utf8_slice(plain_bytes(uri)) ?? "")
+    three_read(dir, std.text.join(folder, "/"))?
+}
+
+/// The buffer of a view, where it starts and ends there, and the step between its items if it has one.
+priv fn gltf_view(g: Gltf, i: u64) -> Option<(u64, u64, u64, u64)> {
+    let v = js_item(g.root, "bufferViews", i)?
+    let b = js_index(v, "buffer") ?? 0
+    let (from, n) = (js_index(v, "byteOffset") ?? 0, js_index(v, "byteLength") ?? 0)
+    if b >= g.buffers.len() || from + n > g.buffers[b].len() { return .None }
+    .Some((b, from, n, js_index(v, "byteStride") ?? 0))
+}
+
+/// One number of a list. With `unit`, whole numbers stand for 0 to 1.
+priv fn gltf_value(d: Vec<u8>, at: u64, kind: u64, unit: bool) -> f64 {
+    match kind {
+        5120 => { let v = d[at].to_i64(); let s = (if v > 127 { v - 256 } else { v }).to_f64(); if unit { std.f64.max(s / 127.0, -1.0) } else { s } }
+        5121 => { let v = d[at].to_f64(); if unit { v / 255.0 } else { v } }
+        5122 => { let v = d[at].to_i64() + d[at + 1].to_i64() * 256; let s = (if v > 32767 { v - 65536 } else { v }).to_f64(); if unit { std.f64.max(s / 32767.0, -1.0) } else { s } }
+        5123 => { let v = (d[at].to_u64() + d[at + 1].to_u64() * 256).to_f64(); if unit { v / 65535.0 } else { v } }
+        5125 => std.bytes.load_u32_le(d, at).to_f64(),
+        _ => f_at(d, at),
+    }
+}
+priv fn kind_size(kind: u64) -> u64 { match kind { 5120 | 5121 => 1, 5122 | 5123 => 2, _ => 4 } }
+
+/// All numbers of list (accessor) `i`, and how many belong together.
+priv fn gltf_list(g: Gltf, i: u64) -> (Vec<f64>, u64) fails { SceneError } {
+    let a = js_item(g.root, "accessors", i) ?? { fail damaged(g.file, SHORT) }
+    let (count, kind) = (js_index(a, "count") ?? 0, js_index(a, "componentType") ?? 5126)
+    let wide: u64 = match js_text(a, "type") { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16, _ => { fail damaged(g.file, SHORT) } }
+    let (unit, size) = (js_yes(a, "normalized"), kind_size(kind))
+    let out: Vec<f64> = []
+    if js_index(a, "bufferView") is .Some(v) {
+        let (b, from, n, gap) = gltf_view(g, v) ?? { fail damaged(g.file, SHORT) }
+        let start = js_index(a, "byteOffset") ?? 0
+        let step = if gap == 0 { wide * size } else { gap }
+        if count > 0 && start + (count - 1) * step + wide * size > n { fail damaged(g.file, SHORT) }
+        for k in 0..count { for c in 0..wide { out.push(gltf_value(g.buffers[b], from + start + k * step + c * size, kind, unit)) } }
+    } else {
+        if count > 100_000_000 { fail damaged(g.file, SHORT) }
+        for _k in 0..count * wide { out.push(0.0) }
+    }
+    if a.get_view("sparse") is .Some(s) {
+        // Only some items differ from the rest: a list of places and a list of what is there.
+        let n = js_index(s, "count") ?? 0
+        let places = s.get_view("indices") ?? { fail damaged(g.file, SHORT) }
+        let values = s.get_view("values") ?? { fail damaged(g.file, SHORT) }
+        let p = gltf_view(g, js_index(places, "bufferView") ?? 0) ?? { fail damaged(g.file, SHORT) }
+        let v = gltf_view(g, js_index(values, "bufferView") ?? 0) ?? { fail damaged(g.file, SHORT) }
+        let place_kind = js_index(places, "componentType") ?? 5123
+        let (p0, v0) = (js_index(places, "byteOffset") ?? 0, js_index(values, "byteOffset") ?? 0)
+        if p0 + n * kind_size(place_kind) > p.2 || v0 + n * wide * size > v.2 { fail damaged(g.file, SHORT) }
+        for k in 0..n {
+            let at = gltf_value(g.buffers[p.0], p.1 + p0 + k * kind_size(place_kind), place_kind, false).to_u64()
+            if at < count { for c in 0..wide { out[at * wide + c] = gltf_value(g.buffers[v.0], v.1 + v0 + (k * wide + c) * size, kind, unit) } }
+        }
+    }
+    (out, wide)
+}
+
+priv fn small_list(list: Vec<f64>) -> Vec<f32> { [v.to_f32() for v in list] }
+
+priv fn gltf_solid(g: Gltf, p: std.json.Value) -> Solid fails { SceneError } {
+    let s = Solid {}
+    let have = p.get_view("attributes") ?? { fail damaged(g.file, "a shape has no points") }
+    let places = js_index(have, "POSITION") ?? { fail damaged(g.file, "a shape has no points") }
+    s.at = small_list(gltf_list(g, places)?.0)
+    let n = s.points()
+    if js_index(p, "indices") is .Some(i) {
+        for c in gltf_list(g, i)?.0 { if c >= n.to_f64() { fail damaged(g.file, "a triangle uses a point that is not there") }; s.corners.push(c.to_u32()) }
+    } else { for i in 0..n { s.corners.push(i.to_u32()) } }
+    s.corners.truncate(s.corners.len() / 3 * 3)
+    if js_index(have, "NORMAL") is .Some(i) { s.normals = small_list(gltf_list(g, i)?.0) }
+    if s.normals.len() != s.at.len() { round_normals(mut s) }
+    if js_index(have, "TEXCOORD_0") is .Some(i) { s.uvs = small_list(gltf_list(g, i)?.0) }
+    if js_index(have, "COLOR_0") is .Some(i) {
+        let (c, wide) = gltf_list(g, i)?
+        if c.len() == n * wide && wide > 2 { for k in 0..n { for j in 0u64..4 { s.colors.push(if j < wide { c[k * wide + j].to_f32() } else { 1.0f32 }) } } }
+    }
+    if js_index(have, "JOINTS_0") is .Some(i) {
+        if js_index(have, "WEIGHTS_0") is .Some(j) {
+            let (bones, pulls) = (gltf_list(g, i)?.0, gltf_list(g, j)?.0)
+            if bones.len() == n * 4 && pulls.len() == n * 4 {
+                for k in 0..n {
+                    let sum = pulls[k * 4] + pulls[k * 4 + 1] + pulls[k * 4 + 2] + pulls[k * 4 + 3]
+                    for c in 0u64..4 { s.bones.push(bones[k * 4 + c].to_u32()); s.pulls.push((if sum > 0.0 { pulls[k * 4 + c] / sum } else if c == 0 { 1.0f64 } else { 0.0 }).to_f32()) }
+                }
+            }
+        }
+    }
+    for t in 0..js_len(p, "targets") {
+        let target = js_item(p, "targets", t) ?? { break }
+        let (moves, turns): (Vec<f64>, Vec<f64>) = ([], [])
+        if js_index(target, "POSITION") is .Some(i) { moves = gltf_list(g, i)?.0 }
+        if js_index(target, "NORMAL") is .Some(i) { turns = gltf_list(g, i)?.0 }
+        let m: Vec<f32> = []
+        for k in 0..n {
+            for c in 0u64..3 { m.push(if moves.len() == n * 3 { moves[k * 3 + c].to_f32() } else { 0.0f32 }) }
+            for c in 0u64..3 { m.push(if turns.len() == n * 3 { turns[k * 3 + c].to_f32() } else { 0.0f32 }) }
+        }
+        s.morphs.push(m)
+    }
+    s
+}
+
+/// Puts the texture that `key` of `v` names into slot `slot` of `look`. `list` collects (picture, holds colours).
+priv fn use_texture(g: Gltf, v: std.json.Value, key: str, slot: u64, mut look: Vec<f64>, mut list: Vec<(u64, bool)>) {
+    let t = v.get_view(key) ?? { return }
+    let texture = js_item(g.root, "textures", js_index(t, "index") ?? 0) ?? { return }
+    let source = js_index(texture, "source") ?? { return }
+    let at = list.len()
+    for i in 0..list.len() { if list[i].0 == source && list[i].1 == (slot < 2) { at = i } }
+    if at == list.len() { list.push((source, slot < 2)) }
+    let from = 21 + slot * 5
+    look[from] = at.to_f64()
+    if t.get_view("extensions") is .Some(x) {
+        if x.get_view("KHR_texture_transform") is .Some(how) {
+            let (scale, offset) = (js_nums(how, "scale", [1.0, 1.0]), js_nums(how, "offset", [0.0, 0.0]))
+            look[from + 1] = scale[0]
+            look[from + 2] = scale[1]
+            look[from + 3] = offset[0]
+            look[from + 4] = offset[1]
+        }
+    }
+}
+
+/// A material as numbers, in the order runtime/three.js writes them. `bare` is for shapes without normals, which are drawn flat.
+priv fn gltf_look(g: Gltf, i: Option<u64>, bare: bool, mut list: Vec<(u64, bool)>) -> Vec<f64> {
+    let look: Vec<f64> = [0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0, 1.0, if bare { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
+    for _k in 0u64..5 { for v in [-1.0f64, 1.0, 1.0, 0.0, 0.0] { look.push(v) } }
+    let .Some(at) = i else { return look }
+    let m = js_item(g.root, "materials", at) ?? { return look }
+    let clear = js_text(m, "alphaMode") == "BLEND" || js_text(m, "alphaMode") == "MASK"
+    if m.get_view("pbrMetallicRoughness") is .Some(p) {
+        let c = js_nums(p, "baseColorFactor", [1.0, 1.0, 1.0, 1.0])
+        for k in 0u64..3 { look[1 + k] = c[k] }
+        if clear { look[4] = c[3] }
+        look[5] = js_num(p, "metallicFactor", 1.0)
+        look[6] = js_num(p, "roughnessFactor", 1.0)
+        use_texture(g, p, "baseColorTexture", 0, mut look, mut list)
+        use_texture(g, p, "metallicRoughnessTexture", 2, mut look, mut list)
+    }
+    let glow = js_nums(m, "emissiveFactor", [0.0, 0.0, 0.0])
+    let strength = 1.0
+    if m.get_view("extensions") is .Some(x) {
+        if x.get_view("KHR_materials_unlit") is .Some(_) { look[0] = 1.0 }
+        if x.get_view("KHR_materials_emissive_strength") is .Some(e) { strength = js_num(e, "emissiveStrength", 1.0) }
+        if x.get_view("KHR_materials_clearcoat") is .Some(e) { look[10] = js_num(e, "clearcoatFactor", 0.0); look[11] = js_num(e, "clearcoatRoughnessFactor", 0.0) }
+    }
+    for k in 0u64..3 { look[7 + k] = glow[k] * strength }
+    if js_yes(m, "doubleSided") { look[15] = 2.0 }
+    if clear { look[17] = 1.0 }
+    // What a cut-out hides must stay hidden.
+    if js_text(m, "alphaMode") == "MASK" { look[18] = 1.0 }
+    use_texture(g, m, "emissiveTexture", 1, mut look, mut list)
+    use_texture(g, m, "normalTexture", 3, mut look, mut list)
+    use_texture(g, m, "occlusionTexture", 4, mut look, mut list)
+    if m.get_view("normalTexture") is .Some(t) { look[20] = js_num(t, "scale", 1.0) }
+    look
+}
+
+priv fn gltf_part(n: std.json.Value, inside: i64) -> ModelPart {
+    let name = js_text(n, "name")
+    let m = js_nums(n, "matrix", [])
+    if m.len() == 16 {
+        let (x, y, z, one) = (v3(m[0], m[1], m[2]), v3(m[4], m[5], m[6]), v3(m[8], m[9], m[10]), v3(1.0, 0.0, 0.0))
+        let mirror = if v3_dot(v3_cross(x, y), z) < 0.0 { -1.0 } else { 1.0 }
+        let scale = v3(std.f64.sqrt(v3_dot(x, x)) * mirror, std.f64.sqrt(v3_dot(y, y)), std.f64.sqrt(v3_dot(z, z)))
+        return ModelPart { name, inside, at: v3(m[12], m[13], m[14]), turn: quat_of(v3_unit(v3_times(x, mirror), one), v3_unit(y, one), v3_unit(z, one)), scale }
+    }
+    let (t, r, s) = (js_nums(n, "translation", [0.0, 0.0, 0.0]), js_nums(n, "rotation", [0.0, 0.0, 0.0, 1.0]), js_nums(n, "scale", [1.0, 1.0, 1.0]))
+    ModelPart { name, inside, at: v3(t[0], t[1], t[2]), turn: quat_unit(Quat { x: r[0], y: r[1], z: r[2], w: r[3] }), scale: v3(s[0], s[1], s[2]) }
+}
+
+/// The parts of the scene that is shown, from the outside in: them, which node of the file each is, and the part each node became.
+priv fn gltf_parts(g: Gltf) -> (Vec<ModelPart>, Vec<u64>, Vec<i64>) {
+    let total = js_len(g.root, "nodes")
+    let place = Vec.filled<i64>(total, -1)
+    let (parts, nodes): (Vec<ModelPart>, Vec<u64>) = ([], [])
+    let open: Vec<(u64, i64)> = []
+    if js_item(g.root, "scenes", js_index(g.root, "scene") ?? 0) is .Some(s) { for r in js_nums(s, "nodes", []) { open.push((r.to_u64(), -1)) } }
+    else {
+        let owned: Set<u64> = Set.new()
+        for i in 0..total { if js_item(g.root, "nodes", i) is .Some(n) { for c in js_nums(n, "children", []) { owned.insert(c.to_u64()) } } }
+        for i in 0..total { if !owned.contains(i) { open.push((i, -1)) } }
+    }
+    open.reverse()
+    while open.len() > 0 {
+        let (i, inside) = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        // A broken file whose node is inside itself would go round for ever.
+        if i >= total || place[i] >= 0 { continue }
+        let n = js_item(g.root, "nodes", i) ?? { continue }
+        let own = parts.len().to_i64()
+        place[i] = own
+        parts.push(gltf_part(n, inside))
+        nodes.push(i)
+        let inner = js_nums(n, "children", [])
+        inner.reverse()
+        for c in inner { open.push((c.to_u64(), own)) }
+    }
+    (parts, nodes, place)
+}
+
+/// The lamp on a node (KHR_lights_punctual), which shines along -Z.
+priv fn gltf_light(g: Gltf, n: std.json.Value, part: u64) -> Option<PartLight> {
+    let l = n.get_view("extensions")?.get_view("KHR_lights_punctual")?
+    let it = js_item(g.root.get_view("extensions")?.get_view("KHR_lights_punctual")?, "lights", js_index(l, "light")?)?
+    let kind: u64 = match js_text(it, "type") { "directional" => 0, "point" => 1, _ => 2 }
+    let c = js_nums(it, "color", [1.0, 1.0, 1.0])
+    let (outer, inner) = if it.get_view("spot") is .Some(s) { (js_num(s, "outerConeAngle", TURN / 8.0), js_num(s, "innerConeAngle", 0.0)) } else { (TURN / 8.0, 0.0f64) }
+    .Some(PartLight { part, kind, color: v3_times(v3(c[0], c[1], c[2]), js_num(it, "intensity", 1.0)), far: js_num(it, "range", 0.0), outer: std.f64.cos(outer), inner: std.f64.cos(std.f64.min(inner, outer * 0.999)) })
+}
+
+/// Reads a model, gives three.c its shapes and textures, and keeps the rest as words under the key of `stamp`.
+priv fn load_model(dir: str, file: str, stamp: str) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+    let g = open_gltf(three_read(dir, file)?, dir, file)?
+    let (parts, nodes, place) = gltf_parts(g)
+    let rest = part_poses(parts)
+    let shapes: Map<(u64, u64), u64> = Map.new()
+    let textures: Vec<(u64, bool)> = []
+    let uses: Vec<PartShape> = []
+    let lights: Vec<PartLight> = []
+    let (low, high) = (v3(1e30, 1e30, 1e30), v3(-1e30, -1e30, -1e30))
+    for part in 0..parts.len() {
+        let n = js_item(g.root, "nodes", nodes[part]) ?? { continue }
+        if gltf_light(g, n, part) is .Some(l) { lights.push(l) }
+        let mesh = js_index(n, "mesh") ?? { continue }
+        let m = js_item(g.root, "meshes", mesh) ?? { continue }
+        let skin = if js_index(n, "skin") is .Some(s) { s.to_i64() } else { -1 }
+        for k in 0..js_len(m, "primitives") {
+            let p = js_item(m, "primitives", k) ?? { continue }
+            if (js_index(p, "mode") ?? 4) != 4 { continue }
+            let bare = if p.get_view("attributes") is .Some(a) { a.get_view("NORMAL") is .None } else { true }
+            let at = shapes.lookup((mesh, k)) ?? shapes.len()
+            if at == shapes.len() {
+                let s = gltf_solid(g, p)?
+                shapes.insert((mesh, k), at)
+                for i in 0..s.points() {
+                    let q = pose_point(rest[part], three_of(s.at, i))
+                    low = v3(std.f64.min(low.x, q.x), std.f64.min(low.y, q.y), std.f64.min(low.z, q.z))
+                    high = v3(std.f64.max(high.x, q.x), std.f64.max(high.y, q.y), std.f64.max(high.z, q.z))
+                }
+                keep_solid(key_of("$stamp shape $at"), s)?
+            }
+            let weights = js_nums(n, "weights", js_nums(m, "weights", []))
+            while weights.len() < js_len(p, "targets") { weights.push(0.0) }
+            uses.push(PartShape { part, shape: at, look: gltf_look(g, js_index(p, "material"), bare, mut textures), skin, weights })
+        }
+    }
+    if uses.len() == 0 { fail damaged(file, "it has no triangles") }
+    for i in 0..textures.len() { keep_model_picture(g, textures[i].0, textures[i].1, key_of("$stamp texture $i"), dir)? }
+
+    let skins: Vec<Skin> = []
+    for i in 0..js_len(g.root, "skins") {
+        let s = js_item(g.root, "skins", i) ?? { fail damaged(file, "a skin is missing") }
+        let bones = js_nums(s, "joints", [])
+        let back: Vec<f64> = if js_index(s, "inverseBindMatrices") is .Some(a) { gltf_list(g, a)?.0 } else { [] }
+        let own = Skin { bones: [], back: [] }
+        for k in 0..bones.len() {
+            let (b, m) = (bones[k].to_u64(), k * 16)
+            own.bones.push(if b < place.len() && place[b] >= 0 { place[b].to_u64() } else { 0 })
+            own.back.push(if back.len() < m + 16 { pose_still() } else { Pose { x: v3(back[m], back[m + 1], back[m + 2]), y: v3(back[m + 4], back[m + 5], back[m + 6]), z: v3(back[m + 8], back[m + 9], back[m + 10]), at: v3(back[m + 12], back[m + 13], back[m + 14]) } })
+        }
+        skins.push(own)
+    }
+    let clips = Packet { b: [] }
+    put_u(mut clips, js_len(g.root, "animations"))
+    for i in 0..js_len(g.root, "animations") { if js_item(g.root, "animations", i) is .Some(a) { put_clip(mut clips, g, a, place)? } }
+    let words = model_words(shapes.len(), textures.len(), low, high, parts, uses, skins, lights, clips)
+    keep_words(key_of(stamp), words.b.view_of())?
+}
+
+priv fn keep_model_picture(g: Gltf, picture: u64, color: bool, key: u64, dir: str) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+    let im = js_item(g.root, "images", picture) ?? { fail damaged(g.file, "a picture is missing") }
+    let data: Vec<u8> = []
+    if js_index(im, "bufferView") is .Some(v) {
+        let (b, from, n, _gap) = gltf_view(g, v) ?? { fail damaged(g.file, "a picture is missing") }
+        data = g.buffers[b].view_of()[from..from + n].to_vec()
+    } else { data = linked_file(js_text(im, "uri"), dir, g.file)? }
+    let got = image.decode(data, image.Caps { max_pixels: 100_000_000 }) catch { _ => { fail damaged(g.file, "picture $picture is not PNG, JPEG or WebP") } }
+    keep_texture(key, got.w.to_u64(), got.h.to_u64(), color, got.pixels)?
+}
+
+/// Adds a clip in the form `open_model` reads.
+priv fn put_clip(mut out: Packet, g: Gltf, a: std.json.Value, place: Vec<i64>) fails { SceneError } {
+    let inner = Packet { b: [] }
+    let (seconds, count): (f64, u64) = (0.0, 0)
+    for i in 0..js_len(a, "channels") {
+        let c = js_item(a, "channels", i) ?? { continue }
+        let target = c.get_view("target") ?? { continue }
+        let node = js_index(target, "node") ?? { continue }
+        if node >= place.len() || place[node] < 0 { continue }
+        let (what, wide): (u64, u64) = match js_text(target, "path") { "translation" => (0, 3), "rotation" => (1, 4), "scale" => (2, 3), "weights" => (3, 0), _ => { continue } }
+        let s = js_item(a, "samplers", js_index(c, "sampler") ?? 0) ?? { continue }
+        let how: u64 = match js_text(s, "interpolation") { "STEP" => 1, "CUBICSPLINE" => 2, _ => 0 }
+        let (from, to) = (js_index(s, "input") ?? { continue }, js_index(s, "output") ?? { continue })
+        let (times, values) = (gltf_list(g, from)?.0, gltf_list(g, to)?.0)
+        if times.len() == 0 { continue }
+        let group: u64 = if how == 2 { 3 } else { 1 }
+        if what == 3 { wide = values.len() / times.len() / group }
+        if values.len() != times.len() * wide * group { fail damaged(g.file, "a clip has too few values") }
+        seconds = std.f64.max(seconds, times[times.len() - 1])
+        count += 1
+        for v in [place[node].to_u64(), what, how, times.len(), wide] { put_u(mut inner, v) }
+        for t in times { put_f(mut inner, t) }
+        for v in values { put_f(mut inner, v) }
+    }
+    put_str(mut out, js_text(a, "name"))
+    put_f(mut out, seconds)
+    put_u(mut out, count)
+    out.b.push_bytes(inner.b.view_of())
+}

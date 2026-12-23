@@ -1,0 +1,352 @@
+/// Files and descriptions that become shapes and textures.
+namespace bloodyframes
+
+/// The parts of a description, read one after the other. runtime/three.js writes them.
+priv struct Words { parts: Vec<str>, at: u64 }
+priv fn spelled(s: str, gap: str) -> Words { Words { parts: s.split(gap), at: 0 } }
+priv fn next_word(mut w: Words) -> str fails { SceneError } {
+    if w.at >= w.parts.len() { fail SceneError { message: "The description of a 3D scene ends too early. Was it cut?" } }
+    w.at += 1
+    w.parts[w.at - 1].clone()
+}
+priv fn next_num(mut w: Words) -> f64 fails { SceneError } {
+    let s = next_word(mut w)?
+    std.num.parse_f64(s) catch { _ => { fail SceneError { message: "The description of a 3D scene has \"$s\" where a number should be" } } }
+}
+priv fn next_count(mut w: Words) -> u64 fails { SceneError } {
+    let v = next_num(mut w)?
+    if v < 0.0 || v > 1.0e9 { fail SceneError { message: "The description of a 3D scene has a count of $v" } }
+    v.to_u64()
+}
+priv fn next_index(mut w: Words) -> i64 fails { SceneError } { let v = next_num(mut w)?; if v < 0.0 { -1 } else { v.to_i64() } }
+priv fn next_flag(mut w: Words) -> bool fails { SceneError } { next_num(mut w)? != 0.0 }
+priv fn next_v3(mut w: Words) -> V3 fails { SceneError } { let (x, y, z) = (next_num(mut w)?, next_num(mut w)?, next_num(mut w)?); v3(x, y, z) }
+priv fn next_pose(mut w: Words) -> Pose fails { SceneError } { let (x, y, z, at) = (next_v3(mut w)?, next_v3(mut w)?, next_v3(mut w)?, next_v3(mut w)?); Pose { x, y, z, at } }
+/// Text that was written as `=` and then percent codes.
+priv fn next_text(mut w: Words) -> str fails { SceneError } {
+    let s = next_word(mut w)?
+    if !s.starts_with("=") { fail SceneError { message: "The description of a 3D scene has \"$s\" where a name should be" } }
+    std.text.from_utf8_slice(plain_bytes(s[1..s.len()])) ?? ""
+}
+
+priv fn three_read(dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } fails { SceneError } {
+    std.sys.Fs.read("$dir/$name") catch { _ => { fail SceneError { message: "Cannot open $name for the 3D scene. Is it in the media folder?" } } }
+}
+
+/// Changes when the file does, so that a preview shows the new one.
+priv fn stamp_of(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let s = std.sys.Fs.lstat("$dir/$name") catch { _ => { return "$dir/$name" } }
+    "$dir/$name ${s.len} ${s.modified.ns}"
+}
+
+/// Every file that a geometry is made of, for its key.
+priv fn file_stamps(text: str, dir: str) -> str needs { std.sys.Fs } {
+    if !text.contains("=") { return "" }
+    let out = dir.clone()
+    for part in text.split(",") {
+        if !part.starts_with("=") { continue }
+        let name = std.text.from_utf8_slice(plain_bytes(part[1..part.len()])) ?? ""
+        name = name.split("#t=")[0].clone()
+        if name.contains(",=") { out.push(file_stamps(name, dir)) } else if name.contains(".") { out.push(stamp_of(dir, name)) }
+    }
+    out
+}
+
+/// Builds the shape that `w` describes. The words are those of Geometry in runtime/three.js.
+priv fn solid_of(mut w: Words, dir: str) -> Solid needs { std.sys.Fs } fails { SceneError } {
+    let kind = next_word(mut w)?
+    match kind {
+        "box" => { let (a, b, c, r, n) = (next_num(mut w)?, next_num(mut w)?, next_num(mut w)?, next_num(mut w)?, next_count(mut w)?); solid_box(a, b, c, r, n) }
+        "sphere" => { let (r, a, d, s, l) = (next_num(mut w)?, next_count(mut w)?, next_count(mut w)?, next_num(mut w)?, next_num(mut w)?); solid_sphere(r, a, d, s, l) }
+        "cylinder" => { let (t, b, h, a, open) = (next_num(mut w)?, next_num(mut w)?, next_num(mut w)?, next_count(mut w)?, next_flag(mut w)?); solid_cylinder(t, b, h, a, open) }
+        "capsule" => { let (r, l, e, a) = (next_num(mut w)?, next_num(mut w)?, next_count(mut w)?, next_count(mut w)?); solid_capsule(r, l, e, a) }
+        "torus" => { let (r, t, a, l, arc) = (next_num(mut w)?, next_num(mut w)?, next_count(mut w)?, next_count(mut w)?, next_num(mut w)?); solid_torus(r, t, a, l, arc) }
+        "plane" => { let (a, b) = (next_num(mut w)?, next_num(mut w)?); solid_plane(a, b) }
+        "floor" => { let (a, b) = (next_num(mut w)?, next_num(mut w)?); solid_floor(a, b) }
+        "ring" => { let (i, o, a) = (next_num(mut w)?, next_num(mut w)?, next_count(mut w)?); solid_ring(i, o, a) }
+        "icosahedron" => { let (r, d) = (next_num(mut w)?, next_count(mut w)?); solid_icosahedron(r, d) }
+        "lathe" => {
+            let around = next_count(mut w)?
+            let points: Vec<(f64, f64)> = []
+            while w.at + 1 < w.parts.len() { let (x, y) = (next_num(mut w)?, next_num(mut w)?); points.push((x, y)) }
+            solid_lathe(points, around)
+        }
+        "tube" => {
+            let (radius, around) = (next_num(mut w)?, next_count(mut w)?)
+            let path: Vec<V3> = []
+            while w.at + 2 < w.parts.len() { path.push(next_v3(mut w)?) }
+            solid_tube(path, radius, around)
+        }
+        "extrude" | "polygon" => {
+            let (depth, bevel, steps, scale) = (next_num(mut w)?, next_num(mut w)?, next_count(mut w)?, next_num(mut w)?)
+            if kind == "extrude" {
+                let d = next_text(mut w)?
+                return solid_path(d, depth, bevel, steps, scale) ?? { fail SceneError { message: "Geometry.extrude: this path has no closed shape: ${d[0..d.floor_char_boundary(std.num.min<u64>(d.len(), 60))]}" } }
+            }
+            let line: Vec<V2> = []
+            while w.at + 1 < w.parts.len() { let (x, y) = (next_num(mut w)?, next_num(mut w)?); line.push(v2(x * scale, y * scale)) }
+            let s = Solid {}
+            thicken(mut s, [line], depth, bevel, steps)
+            s
+        }
+        "text" => {
+            let (size, depth, bevel, spacing, room) = (next_num(mut w)?, next_num(mut w)?, next_num(mut w)?, next_num(mut w)?, next_num(mut w)?)
+            let (file, words) = (next_text(mut w)?, next_text(mut w)?)
+            let font = Font.parse(three_read(dir, file)?) catch { _ => { fail SceneError { message: "$file is not a TrueType or OpenType font" } } }
+            solid_text(font, words, size, depth, bevel, spacing, room)?
+        }
+        "stl" => { let file = next_text(mut w)?; solid_stl(three_read(dir, file)?, file)? }
+        "obj" => { let file = next_text(mut w)?; solid_obj(three_read(dir, file)?, file)? }
+        "custom" => solid_custom(mut w)?,
+        "merge" => {
+            let s = Solid {}
+            for part in parted(mut w)? { join_solid(mut s, solid_of(mut spelled(part, ","), dir)?) }
+            s
+        }
+        "move" => { let m = next_pose(mut w)?; solid_of(mut w, dir)?.moved(m) }
+        "smooth" => { let d = next_num(mut w)?; solid_of(mut w, dir)?.smooth(d) }
+        "flat" => solid_of(mut w, dir)?.flat(),
+        "paint" => {
+            let c = next_v3(mut w)?
+            let s = solid_of(mut w, dir)?
+            s.colors = []
+            for _i in 0..s.points() { put3(mut s.colors, c); s.colors.push(1.0f32) }
+            s
+        }
+        _ => { fail SceneError { message: "There is no 3D shape \"$kind\"" } }
+    }
+}
+
+/// The parts of a merged shape: each is one word, its commas written as percent codes.
+priv fn parted(mut w: Words) -> Vec<str> fails { SceneError } { let n = next_count(mut w)?; let out: Vec<str> = []; for _i in 0..n { out.push(next_text(mut w)?) }; out }
+
+priv fn solid_custom(mut w: Words) -> Solid fails { SceneError } {
+    let s = Solid {}
+    for _i in 0..next_count(mut w)? { s.at.push(next_num(mut w)?.to_f32()) }
+    for _i in 0..next_count(mut w)? { s.normals.push(next_num(mut w)?.to_f32()) }
+    for _i in 0..next_count(mut w)? { s.uvs.push(next_num(mut w)?.to_f32()) }
+    let colors = next_count(mut w)?
+    for i in 0..colors { s.colors.push(next_num(mut w)?.to_f32()); if i % 3 == 2 { s.colors.push(1.0f32) } }
+    let n = next_count(mut w)?
+    for _i in 0..n {
+        let c = next_count(mut w)?
+        if c >= s.points() { fail SceneError { message: "Geometry.custom: a triangle uses point $c, but there are only ${s.points()}" } }
+        s.corners.push(c.to_u32())
+    }
+    if n == 0 { for i in 0..s.points() / 3 * 3 { s.corners.push(i.to_u32()) } }
+    s.corners.truncate(s.corners.len() / 3 * 3)
+    if s.normals.len() == 0 { round_normals(mut s) }
+    s
+}
+
+/// Binary or text. The normals in STL files are often wrong, so they only decide which side is the front.
+priv fn solid_stl(d: Vec<u8>, file: str) -> Solid fails { SceneError } {
+    let s = Solid {}
+    if d.len() >= 84 && d.len() == 84 + std.bytes.load_u32_le(d, 80).to_u64() * 50 {
+        for i in 0..std.bytes.load_u32_le(d, 80).to_u64() {
+            let p: Vec<V3> = []
+            for k in 0u64..4 { let at = 84 + i * 50 + k * 12; p.push(v3(f_at(d, at), f_at(d, at + 4), f_at(d, at + 8))) }
+            stl_face(mut s, p[0], p[1], p[2], p[3])
+        }
+    } else {
+        let text = std.text.from_utf8_slice(d.view_of()) ?? ""
+        if !text.trim().starts_with("solid") { fail SceneError { message: "$file is not an STL file" } }
+        let normal = v3(0.0, 0.0, 0.0)
+        let p: Vec<V3> = []
+        for line in text.lines() {
+            let w = line_words(line)
+            if w.len() >= 5 && w[0] == "facet" { normal = v3(plain_num(w[2]), plain_num(w[3]), plain_num(w[4])); p.clear() }
+            if w.len() >= 4 && w[0] == "vertex" { p.push(v3(plain_num(w[1]), plain_num(w[2]), plain_num(w[3]))) }
+            if w.len() > 0 && w[0] == "endfacet" && p.len() == 3 { stl_face(mut s, normal, p[0], p[1], p[2]) }
+        }
+    }
+    if s.triangles() == 0 { fail SceneError { message: "$file has no triangles" } }
+    s
+}
+
+priv fn stl_face(mut s: Solid, normal: V3, a: V3, b: V3, c: V3) {
+    let n = v3_cross(v3_sub(b, a), v3_sub(c, a))
+    if !(v3_dot(n, n) > 1e-30) { return }
+    let turned = v3_dot(n, normal) < 0.0
+    let m = v3_unit(if turned { v3_times(n, -1.0) } else { n }, v3(0.0, 1.0, 0.0))
+    let base = s.points()
+    for p in if turned { [a, c, b] } else { [a, b, c] } { put3(mut s.at, p); put3(mut s.normals, m) }
+    tri(mut s, base, base + 1, base + 2)
+}
+
+/// The words of a line, however many spaces or tabs are between them.
+priv fn line_words(line: str) -> Vec<str> { let out: Vec<str> = []; for w in line.replace("\t", " ").trim().split(" ") { if w.len() > 0 { out.push(w.clone()) } }; out }
+priv fn plain_num(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }
+
+/// Wavefront OBJ: places, texture places, normals and faces with any number of corners. Materials are left out.
+priv fn solid_obj(d: Vec<u8>, file: str) -> Solid fails { SceneError } {
+    let text = std.text.from_utf8_lossy(d.view_of())
+    let (at, uv, way): (Vec<V3>, Vec<V3>, Vec<V3>) = ([], [], [])
+    let s = Solid {}
+    let bare = false
+    let known: Map<str, u64> = Map.new()
+    for line in text.lines() {
+        let w = line_words(line)
+        if w.len() < 3 { continue }
+        match w[0] {
+            "v" => { if w.len() > 3 { at.push(v3(plain_num(w[1]), plain_num(w[2]), plain_num(w[3]))) } }
+            "vt" => uv.push(v3(plain_num(w[1]), 1.0 - plain_num(w[2]), 0.0)),
+            "vn" => { if w.len() > 3 { way.push(v3(plain_num(w[1]), plain_num(w[2]), plain_num(w[3]))) } }
+            "f" => {
+                let face: Vec<u64> = []
+                for name in w {
+                    if name == "f" { continue }
+                    // Numbers below zero count back from the latest line, so such a corner is never shared.
+                    let shared = !name.contains("-")
+                    if shared { if known.lookup(name) is .Some(i) { face.push(i); continue } }
+                    let part = name.split("/")
+                    let p = obj_index(part[0], at.len()) ?? { fail SceneError { message: "$file has a face with the unknown point ${part[0]}" } }
+                    let t: Option<u64> = if part.len() > 1 { obj_index(part[1], uv.len()) } else { .None }
+                    let n: Option<u64> = if part.len() > 2 { obj_index(part[2], way.len()) } else { .None }
+                    if n is .None { bare = true }
+                    let place = if t is .Some(i) { uv[i] } else { v3(0.0, 0.0, 0.0) }
+                    face.push(s.points())
+                    if shared { known.insert(name.clone(), s.points()) }
+                    corner(mut s, at[p], if n is .Some(i) { v3_unit(way[i], v3(0.0, 1.0, 0.0)) } else { v3(0.0, 1.0, 0.0) }, place.x, place.y)
+                }
+                if face.len() > 2 { for i in 1..face.len() - 1 { tri(mut s, face[0], face[i], face[i + 1]) } }
+            }
+            _ => {}
+        }
+    }
+    if s.triangles() == 0 { fail SceneError { message: "$file has no faces. Is it a Wavefront OBJ file?" } }
+    if bare { s.flat() } else { s }
+}
+
+priv fn obj_index(s: str, n: u64) -> Option<u64> {
+    let i = std.num.parse_i64(s) catch { _ => { return .None } }
+    if i > 0 && i.to_u64() <= n { return .Some(i.to_u64() - 1) }
+    if i < 0 && (-i).to_u64() <= n { return .Some(n - (-i).to_u64()) }
+    .None
+}
+
+/// Reads or draws the texture that `text` describes and keeps it as `key`. `lend` gives the frame of a film.
+priv fn load_texture(key: u64, text: str, dir: str, lend: str -> Result<Option<Footage>, str>) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+    let w = spelled(text, ",")
+    let color = next_flag(mut w)?
+    let kind = next_word(mut w)?
+    if kind == "svg" {
+        let (width, height) = (next_count(mut w)?, next_count(mut w)?)
+        return keep_texture(key, width, height, color, drawn_pixels(next_text(mut w)?, width, height, dir)?)?
+    }
+    let name = next_text(mut w)?
+    if kind == "panorama" { return keep_panorama(key, three_read(dir, name)?, name)? }
+    if name.contains("#t=") {
+        let got = match lend(name) { .Ok(f) => f, .Err(message) => { fail SceneError { message } } }
+        let .Some(f) = got else { fail SceneError { message: "The film ${name.split("#t=")[0]} has no frame at this time to put on a 3D surface" } }
+        let px = f.pixels.clone()
+        for i in 0..px.len() / 4 {
+            let a = px[i * 4 + 3].to_u64()
+            if a > 0 && a < 255 { for k in 0u64..3 { px[i * 4 + k] = std.num.min<u64>((px[i * 4 + k].to_u64() * 255 + a / 2) / a, 255).to_u8() } }
+        }
+        return keep_texture(key, f.width, f.height, color, px)?
+    }
+    let data = three_read(dir, name)?
+    if is_drawing(data) { let (w, h) = drawing_size(data); return keep_texture(key, w, h, color, drawn_pixels(std.text.from_utf8_lossy(data.view_of()), w, h, dir)?)? }
+    let im = image.decode(data, image.Caps { max_pixels: 100_000_000 }) catch { _ => { fail SceneError { message: "$name is not a picture that can be read" } } }
+    keep_texture(key, im.w.to_u64(), im.h.to_u64(), color, im.pixels)?
+}
+
+/// The size an SVG file asks for, enlarged to at least 1024 across.
+priv fn drawing_size(data: Vec<u8>) -> (u64, u64) {
+    let v = svg.probe_svg_viewport(data.view_of(), 1024, 0) catch { _ => { return (1024, 1024) } }
+    (std.num.clamp<u64>(v.width, 1, 4096), std.num.clamp<u64>(v.height, 1, 4096))
+}
+
+/// SVG as straight RGBA. It is drawn like a frame, with the fonts and pictures of the media folder.
+priv fn drawn_pixels(markup: str, w: u64, h: u64, dir: str) -> Vec<u8> needs { std.sys.Fs } fails { SceneError } {
+    let doc = if markup.contains("<svg") { markup.clone() } else { "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\">$markup</svg>" }
+    let fonts = load_fonts(dir, []) catch { _ => { fail SceneError { message: "The fonts for a drawing on a 3D surface could not be read" } } }
+    let tree = Tree.parse(doc) catch { _ => { fail SceneError { message: "A drawing on a 3D surface is not valid SVG" } } }
+    let p = Painter.new(w, h) catch { _ => { fail SceneError { message: "A drawing on a 3D surface cannot be $w x $h pixels" } } }
+    p.clear(0u32)
+    load_pictures(tree, dir, mut p)
+    draw_tree(mut p, tree, fonts)
+    p.flush()
+    let out: Vec<u8> = []
+    svg.canvas_to_rgba8(p.canvas, mut out)
+    out
+}
+
+/// Panoramas are at most this wide. Reflections need no more.
+priv const PANORAMA: u64 = 1024
+
+/// Light from all sides, as linear numbers. Pictures wider than needed are averaged while they are read.
+priv fn keep_panorama(key: u64, d: Vec<u8>, name: str) needs { ScriptSys } fails { SceneError } {
+    let bad = "$name is not a panorama that can be read. It must be a .hdr, .jpg or .png file"
+    let sums: Vec<f64> = []
+    let (w, h): (u64, u64) = (0, 0)
+    if d.len() > 10 && d[0] == '#' && d[1] == '?' {
+        let at: u64 = 0
+        let size: Vec<str> = []
+        while at < d.len() && size.len() == 0 { let from = at; let end = std.bytes.next_line(d, mut at); let line = d.view_of()[from..end]; if line.len() > 3 && (line[0] == '-' || line[0] == '+') { size = line_words(std.text.from_utf8_lossy(line)) } }
+        if size.len() != 4 || size[0] != "-Y" || size[2] != "+X" { fail SceneError { message: bad } }
+        h = std.num.parse_u64(size[1]) ?? 0
+        w = std.num.parse_u64(size[3]) ?? 0
+        if w < 2 || h < 1 || w > 32768 || h > 32768 { fail SceneError { message: bad } }
+        let (tw, th) = small_size(w, h)
+        sums = Vec.filled<f64>(tw * th * 4, 0.0)
+        let row = Vec.filled<u8>(w * 4, 0u8)
+        for y in 0..h {
+            if !hdr_row(d, mut at, w, mut row) { fail SceneError { message: bad } }
+            for x in 0..w {
+                let e = row[x * 4 + 3].to_i64()
+                let k = if e == 0 { 0.0 } else { std.f64.exp2((e - 136).to_f64()) }
+                add_light(mut sums, (y * th / h * tw + x * tw / w) * 4, row[x * 4].to_f64() * k, row[x * 4 + 1].to_f64() * k, row[x * 4 + 2].to_f64() * k)
+            }
+        }
+        w = tw
+        h = th
+    } else {
+        let im = image.decode(d, image.Caps { max_pixels: 200_000_000 }) catch { _ => { fail SceneError { message: bad } } }
+        let light: Vec<f64> = []
+        for i in 0u64..256 { let c = i.to_f64() / 255.0; light.push(if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }) }
+        w = im.w.to_u64()
+        h = im.h.to_u64()
+        let (tw, th) = small_size(w, h)
+        sums = Vec.filled<f64>(tw * th * 4, 0.0)
+        for y in 0..h { for x in 0..w { let i = (y * w + x) * 4; add_light(mut sums, (y * th / h * tw + x * tw / w) * 4, light[im.pixels[i].to_u64()], light[im.pixels[i + 1].to_u64()], light[im.pixels[i + 2].to_u64()]) } }
+        w = tw
+        h = th
+    }
+    let p = start_keep(key, KEEP_PANORAMA)
+    put_u(mut p, w)
+    put_u(mut p, h)
+    for i in 0..w * h { let n = std.f64.max(sums[i * 4 + 3], 1.0); put_f(mut p, sums[i * 4] / n); put_f(mut p, sums[i * 4 + 1] / n); put_f(mut p, sums[i * 4 + 2] / n) }
+    keep_packet(p)?
+}
+
+priv fn small_size(w: u64, h: u64) -> (u64, u64) { if w <= PANORAMA { (w, h) } else { (PANORAMA, std.num.max<u64>(h * PANORAMA / w, 1)) } }
+priv fn add_light(mut sums: Vec<f64>, at: u64, r: f64, g: f64, b: f64) { sums[at] += r; sums[at + 1] += g; sums[at + 2] += b; sums[at + 3] += 1.0 }
+
+/// One line of a Radiance picture: three colours and their exponent, packed one after the other or not at all.
+priv fn hdr_row(d: Vec<u8>, mut at: u64, w: u64, mut row: Vec<u8>) -> bool {
+    let packed = at + 4 <= d.len() && d[at] == 2u8 && d[at + 1] == 2u8 && d[at + 2].to_u64() * 256 + d[at + 3].to_u64() == w
+    if !packed {
+        if at + w * 4 > d.len() { return false }
+        for i in 0..w * 4 { row[i] = d[at + i] }
+        at += w * 4
+        return true
+    }
+    at += 4
+    for c in 0u64..4 {
+        let x: u64 = 0
+        while x < w {
+            if at + 2 > d.len() { return false }
+            let n = d[at].to_u64()
+            at += 1
+            let run = n > 128
+            let count = if run { n - 128 } else { n }
+            if count == 0 || x + count > w || at + (if run { 1 } else { count }) > d.len() { return false }
+            for i in 0..count { row[(x + i) * 4 + c] = d[if run { at } else { at + i }] }
+            at += if run { 1 } else { count }
+            x += count
+        }
+    }
+    true
+}

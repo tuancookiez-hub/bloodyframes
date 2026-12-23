@@ -1,0 +1,92 @@
+/// Pixels of small documents, checked where the answer can be worked out by hand.
+namespace bloodyframes
+
+priv fn drawn(w: u64, h: u64, body: str) -> Painter fails { svg.Error, xml.Error } {
+    let p = Painter.new(w, h)?
+    let px = Vec.filled<u8>(16, 255u8)
+    for i in [1u64, 2, 4, 6, 8, 9] { px[i] = 0u8 }
+    p.keep_picture("dots.png", Picture.from_straight(2, 2, px))
+    p.clear(0xFFFF_FFFFu32)
+    draw_tree(mut p, Tree.parse("<svg viewBox=\"0 0 $w $h\">$body</svg>")?, Fonts { list: [] })
+    p.flush()
+    p
+}
+
+/// The pixel at (x, y) is `want` (0xRRGGBB), give or take two.
+priv fn shows(p: Painter, x: u64, y: u64, want: u32) -> bool {
+    let at = (y * p.canvas.width + x) * 4
+    for i in 0..3 {
+        let a = p.canvas.pixels[at + i].to_i64()
+        let b = ((want >> (16u32 - i.to_u32() * 8u32)) & 255u32).to_i64()
+        if a - b > 2 || b - a > 2 { return false }
+    }
+    true
+}
+
+test "a faded group is one layer: overlaps inside it don't show" {
+    let p = drawn(40, 20, "<g opacity=\".5\"><rect width=\"20\" height=\"20\" fill=\"red\"/><rect x=\"10\" width=\"20\" height=\"20\" fill=\"blue\"/></g>")?
+    assert shows(p, 5, 10, 0xFF8080u32) && shows(p, 15, 10, 0x8080FFu32) && shows(p, 35, 10, 0xFFFFFFu32)
+}
+
+test "clips add up inside, cut together when nested, and an empty one hides everything" {
+    let defs = "<clipPath id=\"a\"><rect width=\"10\" height=\"20\"/><circle cx=\"30\" cy=\"10\" r=\"8\"/></clipPath><clipPath id=\"b\" clip-path=\"url(#a)\"><rect width=\"20\" height=\"10\"/></clipPath><clipPath id=\"c\"/>"
+    let p = drawn(40, 20, "$defs<rect width=\"40\" height=\"20\" clip-path=\"url(#a)\"/>")?
+    assert shows(p, 5, 15, 0x000000u32) && shows(p, 30, 10, 0x000000u32) && shows(p, 15, 10, 0xFFFFFFu32)
+    let q = drawn(40, 20, "$defs<rect width=\"40\" height=\"20\" clip-path=\"url(#b)\"/>")?
+    assert shows(q, 5, 5, 0x000000u32) && shows(q, 5, 15, 0xFFFFFFu32) && shows(q, 15, 5, 0xFFFFFFu32)
+    assert shows(drawn(40, 20, "$defs<rect width=\"40\" height=\"20\" clip-path=\"url(#c)\"/>")?, 5, 5, 0xFFFFFFu32)
+}
+
+test "a mask is applied after the filter, and hides what lies outside its region" {
+    let defs = "<filter id=\"f\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\" color-interpolation-filters=\"sRGB\"><feMorphology operator=\"dilate\" radius=\"5\"/></filter><mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"20\" height=\"40\"><rect width=\"40\" height=\"40\" fill=\"white\"/></mask>"
+    let p = drawn(40, 40, "$defs<g filter=\"url(#f)\" mask=\"url(#m)\"><rect x=\"15\" y=\"15\" width=\"10\" height=\"10\" fill=\"lime\"/></g>")?
+    assert shows(p, 12, 20, 0x00FF00u32) && shows(p, 22, 20, 0xFFFFFFu32) && shows(p, 7, 20, 0xFFFFFFu32)
+}
+
+test "filters look outside the frame, so a shadow can fall into it" {
+    let p = drawn(40, 40, "<g style=\"filter:drop-shadow(30px 0 0 blue)\"><rect x=\"-20\" y=\"10\" width=\"10\" height=\"10\"/></g>")?
+    assert shows(p, 15, 15, 0x0000FFu32) && shows(p, 5, 15, 0xFFFFFFu32)
+}
+
+test "tiles repeat without seams, turned or not" {
+    let defs = "<pattern id=\"p\" width=\"7\" height=\"7\" patternUnits=\"userSpaceOnUse\"><rect width=\"7\" height=\"7\" fill=\"#123456\"/></pattern><pattern id=\"q\" href=\"#p\" patternTransform=\"rotate(31) scale(1.3)\"/>"
+    for id in ["p", "q"] {
+        let p = drawn(60, 60, "$defs<rect width=\"60\" height=\"60\" fill=\"url(#$id)\"/>")?
+        for i in 0..60 { assert shows(p, i, 59 - i / 2, 0x123456u32) }
+    }
+}
+
+test "pictures keep their corners, and slice fills the box without leaving it" {
+    let p = drawn(40, 40, "<image href=\"dots.png\" width=\"40\" height=\"20\" preserveAspectRatio=\"xMidYMid slice\" image-rendering=\"pixelated\"/>")?
+    assert shows(p, 5, 5, 0xFF0000u32) && shows(p, 35, 5, 0x00FF00u32) && shows(p, 5, 15, 0x0000FFu32) && shows(p, 35, 15, 0xFFFFFFu32)
+    assert shows(p, 5, 25, 0xFFFFFFu32)
+    assert shows(drawn(40, 40, "<image href=\"gone.png\" width=\"40\" height=\"20\"/>")?, 5, 5, 0xFFFFFFu32)
+}
+
+test "things that refer to themselves end" {
+    let loops = "<g id=\"g\"><rect width=\"9\" height=\"9\"/><use href=\"#g\" x=\"10\"/></g><pattern id=\"p\" width=\"9\" height=\"9\"><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/></pattern><rect width=\"9\" height=\"9\" fill=\"url(#p)\"/><mask id=\"m\"><g mask=\"url(#m)\"><rect width=\"9\" height=\"9\"/></g></mask><rect width=\"9\" height=\"9\" mask=\"url(#m)\"/><linearGradient id=\"l\" href=\"#l\"/><rect width=\"9\" height=\"9\" fill=\"url(#l)\"/>"
+    assert shows(drawn(40, 20, loops)?, 15, 5, 0x000000u32)
+}
+
+test "a run drawn alone and laid over the rest is what drawing in order gives" {
+    let body = "<rect width=\"40\" height=\"20\" fill=\"tan\"/><g opacity=\".5\"><circle cx=\"20\" cy=\"10\" r=\"9\"/><rect width=\"20\" height=\"9\" fill=\"red\"/></g><rect width=\"9\" height=\"20\" fill=\"#0af\" style=\"mix-blend-mode:multiply\"/>"
+    let p = Painter.new(40, 40)?
+    p.clear(0xFFFF_FFFFu32)
+    draw_tree(mut p, Tree.parse("<svg viewBox=\"0 0 40 40\">$body</svg>")?, Fonts { list: [] })
+    let sum = Vec.filled<u8>(40 * 40 * 4, 255u8)
+    for i in 0..p.runs.len() {
+        let run = p.runs[i]
+        let (y0, y1) = text_layer(mut p, run)
+        lay_row(mut sum.slice_mut(y0 * 160, y1 * 160), p.canvas.pixels.view_of()[y0 * 160..y1 * 160], 255u32)
+    }
+    p.flush()
+    for i in 0..sum.len() { assert sum[i] == p.canvas.pixels[i] }
+}
+
+test "numbers, lengths and colours are read as CSS writes them" {
+    assert numbers_of("1.5.5-3e1,+.25") == [1.5, 0.5, -30.0, 0.25]
+    assert length_of("2em", 100.0, 10.0) == .Some(20.0) && length_of("25%", 80.0, 10.0) == .Some(20.0) && length_of("x", 1.0, 1.0) is .None
+    assert color_of("hsl(120 100% 25% / 50%)") == .Some(svg.rgba(0u8, 128u8, 0u8, 128u8))
+    let t = transform_of("translate(10px, 5px) rotate(.25turn)").apply(1.0, 0.0)
+    assert std.f64.abs(t.x - 10.0) < 1e-9 && std.f64.abs(t.y - 6.0) < 1e-9
+}

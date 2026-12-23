@@ -1,0 +1,261 @@
+/// Sorts a frame's shapes into 16-pixel tiles for the card. Shapes are added front to back, so a tile
+/// closes as soon as something opaque fills it and whatever lies behind is never sent.
+namespace bloodyframes
+
+priv const BIN: u64 = 16
+priv const BIN_SIZE: f64 = 16.0
+priv const NO_NODE: u32 = 0xFFFF_FFFFu32
+// A tile is 65280 units wide, so an edge's end fits 16 bits and pixel borders are exact.
+priv const UNITS: f64 = 4080.0
+// How far a flattened curve may stray, in pixels.
+priv const CURVE_ERROR: f64 = 0.05
+priv const FARTHEST: f64 = 1.0e9
+// Kinds of tile entry, in the top two bits; discs are zero.
+priv const EDGES: u32 = 0x4000_0000u32
+priv const WHOLE: u32 = 0x8000_0000u32
+
+/// What the card needs for one frame. gpu_kernel.c describes the same layout.
+pub struct Bins {
+    priv cols: u64,
+    priv rows: u64,
+    /// First node of each tile.
+    priv heads: Vec<u32>,
+    priv tails: Vec<u32>,
+    priv covered: Vec<bool>,
+    /// Pairs: tile entry, next node. Front to back.
+    priv nodes: Vec<u32>,
+    /// Twelve numbers for each shape.
+    priv items: Vec<f32>,
+    /// Triples: shape, first edge, edge count and winding at the tile's corner.
+    priv fills: Vec<u32>,
+    /// Pairs: both ends of an edge inside its tile.
+    priv edges: Vec<u32>,
+    // Scratch for the path being added.
+    priv lines: Vec<f64>,
+    priv loose: Vec<u32>,
+    priv counts: Vec<u32>,
+    priv winds: Vec<i32>,
+}
+
+/// The tiles one path may touch.
+@derive(Copy)
+priv struct Patch { x0: u64, y0: u64, wide: u64, tall: u64 }
+
+pub fn Bins.new(w: u64, h: u64) -> Bins {
+    let (cols, rows) = ((w + BIN - 1) / BIN, (h + BIN - 1) / BIN)
+    Bins {
+        cols, rows, heads: Vec.filled<u32>(cols * rows, NO_NODE), tails: Vec.filled<u32>(cols * rows, NO_NODE),
+        covered: Vec.filled<bool>(cols * rows, false), nodes: Vec.with_capacity<u32>(cols * rows * 4),
+        items: [], fills: [], edges: [], lines: [], loose: [], counts: [], winds: [],
+    }
+}
+
+@inline
+priv fn add_node(mut b: Bins, at: u64, entry: u32) {
+    let node = (b.nodes.len() / 2).to_u32()
+    b.nodes.push(entry)
+    b.nodes.push(NO_NODE)
+    if b.heads[at] == NO_NODE { b.heads[at] = node } else { b.nodes[b.tails[at].to_u64() * 2 + 1] = node }
+    b.tails[at] = node
+}
+
+/// Appends a shape: six numbers of placement, its colour, and its fill rule.
+priv fn add_item(mut b: Bins, place: [f64; 6], color: u32, even_odd: bool) {
+    for v in place { b.items.push(v.to_f32()) }
+    for shift in [0u32, 8u32, 16u32] { b.items.push(((color >> shift) & 255u32).to_f64().to_f32()) }
+    b.items.push(((color >> 24u32).to_f64() / 255.0).to_f32())
+    b.items.push(if even_odd { 1.0f32 } else { 0.0f32 })
+    b.items.push(0.0f32)
+}
+
+priv fn larger(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+/// The tile holding `v`, kept inside `0..n`.
+priv fn bin_of(v: f64, n: u64) -> u64 {
+    if !(v > 0.0) { return 0 }
+    let last = (n * BIN - 1).to_f64()
+    (if v < last { v } else { last }).to_u64() / BIN
+}
+
+/// Adds a circle behind everything added so far.
+pub fn Bins.disc(mut b: Bins, cx: f64, cy: f64, r: f64, v: svg.Transform, color: u32) {
+    let (x, y) = (v.a * cx + v.c * cy + v.e, v.b * cx + v.d * cy + v.f)
+    let (rx, ry) = (r * (mag(v.a) + mag(v.c)), r * (mag(v.b) + mag(v.d)))
+    let (wide, tall) = ((b.cols * BIN).to_f64(), (b.rows * BIN).to_f64())
+    // Written so that a size or place that isn't a number is skipped too.
+    if !(x + rx > -1.0 && x - rx < wide + 1.0 && y + ry > -1.0 && y - ry < tall + 1.0) { return }
+    let (x0, x1) = (bin_of(x - rx - 1.0, b.cols), bin_of(x + rx + 1.0, b.cols))
+    let (y0, y1) = (bin_of(y - ry - 1.0, b.rows), bin_of(y + ry + 1.0, b.rows))
+    let solid = color >> 24u32 == 255u32 && v.b == 0.0 && v.c == 0.0 && rx > 3.0 && ry > 3.0
+    // Pulled in by 1.5 pixels so soft edge pixels never count as covered.
+    let (kx, ky): (f64, f64) = if solid { (1.0 / (rx - 1.5), 1.0 / (ry - 1.5)) } else { (0.0, 0.0) }
+    let id = (b.items.len() / 12).to_u32()
+    let seen = false
+    for ty in y0..y1 + 1 {
+        let far_y = larger(mag((ty * BIN).to_f64() - y), mag(((ty + 1) * BIN).to_f64() - y)) * ky
+        for tx in x0..x1 + 1 {
+            let at = ty * b.cols + tx
+            if b.covered[at] { continue }
+            seen = true
+            add_node(mut b, at, id)
+            if !solid { continue }
+            let far_x = larger(mag((tx * BIN).to_f64() - x), mag(((tx + 1) * BIN).to_f64() - x)) * kx
+            if far_x * far_x + far_y * far_y <= 1.0 { b.covered[at] = true }
+        }
+    }
+    if !seen { return }
+    let det = (v.a * v.d - v.b * v.c) * r
+    let k = if det == 0.0 { 0.0 } else { 1.0 / det }
+    add_item(mut b, [v.d * k, -v.b * k, -v.c * k, v.a * k, x, y], color, false)
+}
+
+/// Adds a filled path behind everything added so far.
+pub fn Bins.fill(mut b: Bins, path: svg.PathBuf, v: svg.Transform, rule: svg.FillRule, color: u32) {
+    if color >> 24u32 == 0u32 { return }
+    let (wide, tall) = ((b.cols * BIN).to_f64(), (b.rows * BIN).to_f64())
+    b.lines.clear()
+    if !flatten(mut b.lines, path, v, wide, tall) { return }
+    let (left, top, right, bottom): (f64, f64, f64, f64) = (FARTHEST, FARTHEST, -FARTHEST, -FARTHEST)
+    let i: u64 = 0
+    while i < b.lines.len() {
+        let (x, y) = (b.lines[i], b.lines[i + 1])
+        if x < left { left = x }
+        if x > right { right = x }
+        if y < top { top = y }
+        if y > bottom { bottom = y }
+        i += 2
+    }
+    if !(right > 0.0 && left < wide && bottom > 0.0 && top < tall) { return }
+    let (x0, y0) = (bin_of(left, b.cols), bin_of(top, b.rows))
+    let g = Patch { x0, y0, wide: bin_of(right, b.cols) + 1 - x0, tall: bin_of(bottom, b.rows) + 1 - y0 }
+    b.counts.clear()
+    b.winds.clear()
+    for _i in 0..g.wide * g.tall { b.counts.push(0u32); b.winds.push(0i32) }
+    b.loose.clear()
+    i = 0
+    while i < b.lines.len() {
+        let (ax, ay, bx, by) = (b.lines[i], b.lines[i + 1], b.lines[i + 2], b.lines[i + 3])
+        if by > ay { split_line(mut b, g, ax, ay, bx, by, true) } else { split_line(mut b, g, bx, by, ax, ay, false) }
+        i += 4
+    }
+    let even_odd = rule is .EvenOdd
+    if list_tiles(mut b, g, even_odd, color >> 24u32 == 255u32) { add_item(mut b, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], color, even_odd) }
+}
+
+/// Lists the path in each tile it shows in, and moves its loose edges into tile order.
+@overflow(wrap)
+priv fn list_tiles(mut b: Bins, g: Patch, even_odd: bool, opaque: bool) -> bool {
+    let id = (b.items.len() / 12).to_u32()
+    let base = b.edges.len()
+    let first = (base / 2).to_u32()
+    let seen = false
+    for row in 0..g.tall {
+        let wind = 0i32
+        for col in 0..g.wide {
+            let slot = row * g.wide + col
+            let at = (g.y0 + row) * b.cols + g.x0 + col
+            wind += b.winds[slot]
+            if b.covered[at] { continue }
+            let n = b.counts[slot]
+            // One rule asks only for odd or even; the other only for zero or not, so a huge winding may be cut.
+            let w = if even_odd { wind & 1i32 } else if wind > 2000i32 { 2000i32 } else if wind < -2000i32 { -2000i32 } else { wind }
+            if n > 0u32 {
+                add_node(mut b, at, EDGES | (b.fills.len() / 3).to_u32())
+                b.fills.push(id)
+                b.fills.push(first)
+                b.fills.push((n << 12u32) | (w + 2048i32).to_u32())
+                b.counts[slot] = first
+                first += n
+                seen = true
+            } else if w != 0i32 {
+                add_node(mut b, at, WHOLE | id)
+                if opaque { b.covered[at] = true }
+                seen = true
+            }
+        }
+    }
+    for _i in base..first.to_u64() * 2 { b.edges.push(0u32) }
+    let i: u64 = 0
+    while i < b.loose.len() {
+        let slot = b.loose[i].to_u64()
+        let to = b.counts[slot].to_u64() * 2
+        b.edges[to] = b.loose[i + 1]
+        b.edges[to + 1] = b.loose[i + 2]
+        b.counts[slot] += 1u32
+        i += 3
+    }
+    seen
+}
+
+/// The column of tiles holding `x`: -1 left of the picture, `cols` right of it.
+@inline
+priv fn column(x: f64, cols: i64) -> i64 {
+    if x < 0.0 { return -1i64 }
+    if x >= cols.to_f64() * BIN_SIZE { return cols }
+    (x / BIN_SIZE).to_i64()
+}
+
+/// Where a line from `x0` at `y0` to `x1` at `y1` is at height `y`. Exact at both ends.
+@inline
+priv fn x_at(x0: f64, y0: f64, x1: f64, y1: f64, y: f64) -> f64 { x0 + (x1 - x0) * ((y - y0) / (y1 - y0)) }
+
+/// Cuts a line at tile borders; `y0` is above `y1`, and `down` tells which way it was drawn.
+///
+/// A tile's corner winding counts the lines passing above and left of the tile. A line that crosses the
+/// tile's left border changes that winding from there down, so the crossing is kept as an upright edge
+/// along the border. Level lines cross borders too.
+priv fn split_line(mut b: Bins, g: Patch, x0: f64, y0: f64, x1: f64, y1: f64, down: bool) {
+    if y1 <= 0.0 { return }
+    let cols = b.cols.to_i64()
+    let (left, wide) = (g.x0.to_i64(), g.wide.to_i64())
+    for row in bin_of(y0, b.rows)..g.y0 + g.tall {
+        let top = row.to_f64() * BIN_SIZE
+        if top >= y1 { break }
+        let bottom = top + BIN_SIZE
+        if bottom <= y0 { break }
+        let (xa, ya): (f64, f64) = if y0 < top { (x_at(x0, y0, x1, y1, top), 0.0) } else { (x0, y0 - top) }
+        let (xb, yb): (f64, f64) = if y1 > bottom { (x_at(x0, y0, x1, y1, bottom), BIN_SIZE) } else { (x1, y1 - top) }
+        let (from, to) = (column(xa, cols), column(xb, cols))
+        let next = from + 1i64 - left
+        if y0 <= top && next < wide { b.winds[(row - g.y0) * g.wide + next.to_u64()] += if down { 1i32 } else { -1i32 } }
+        let c = from
+        let (x, y) = (xa, ya)
+        while c != to {
+            let right = to > c
+            let border = (if right { c + 1i64 } else { c }).to_f64() * BIN_SIZE
+            let yc = ya + (yb - ya) * ((border - xa) / (xb - xa))
+            add_edge(mut b, g, row, c, x, y, border, yc, down)
+            // Moving right the line stops being left of the next tile; moving left it starts being left of this one.
+            if right { add_edge(mut b, g, row, c + 1i64, border, yc, border, BIN_SIZE, !down) } else { add_edge(mut b, g, row, c, border, yc, border, BIN_SIZE, down) }
+            x = border
+            y = yc
+            if right { c += 1i64 } else { c -= 1i64 }
+        }
+        add_edge(mut b, g, row, c, x, y, xb, yb, down)
+    }
+}
+
+@inline
+priv fn units(v: f64) -> u32 {
+    let u = v * UNITS + 0.5
+    if !(u > 0.0) { 0u32 } else if u > 65280.0 { 65280u32 } else { u.to_u32() }
+}
+
+/// Keeps one edge of the tile at (`col`, `row`). `y` counts from the tile's top.
+@inline
+@overflow(wrap)
+priv fn add_edge(mut b: Bins, g: Patch, row: u64, col: i64, x0: f64, y0: f64, x1: f64, y1: f64, down: bool) {
+    let inside = col - g.x0.to_i64()
+    if inside < 0i64 || inside >= g.wide.to_i64() { return }
+    if b.covered[row * b.cols + col.to_u64()] { return }
+    let left = col.to_f64() * BIN_SIZE
+    let (ya, yb) = (units(y0), units(y1))
+    if ya == yb { return }
+    let start = units(x0 - left) | (ya << 16u32)
+    let end = units(x1 - left) | (yb << 16u32)
+    let slot = (row - g.y0) * g.wide + inside.to_u64()
+    b.counts[slot] += 1u32
+    b.loose.push(slot.to_u32())
+    b.loose.push(if down { start } else { end })
+    b.loose.push(if down { end } else { start })
+}

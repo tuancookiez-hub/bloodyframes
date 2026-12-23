@@ -1,0 +1,237 @@
+/// Working on outlines: exact boxes, straight pieces, lengths, dashes.
+namespace bloodyframes
+
+/// Where a cubic turns around in one direction, as places along it.
+priv fn turns_of(a: f64, b: f64, c: f64, d: f64) -> [f64; 2] {
+    // The derivative is a parabola: p t^2 + q t + r.
+    let (p, q, r) = (-a + 3.0 * b - 3.0 * c + d, 2.0 * (a - 2.0 * b + c), b - a)
+    if std.f64.abs(p) < 1e-12 { return [if std.f64.abs(q) < 1e-12 { -1.0 } else { -r / q }, -1.0] }
+    let k = q * q - 4.0 * p * r
+    if k < 0.0 { return [-1.0, -1.0] }
+    let s = std.f64.sqrt(k)
+    [(-q + s) / (2.0 * p), (-q - s) / (2.0 * p)]
+}
+
+priv fn cubic_at(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let u = 1.0 - t
+    u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+}
+
+/// The smallest box around `path` after `v`.
+priv fn tight_box(path: svg.PathBuf, v: svg.Transform) -> svg.BBox {
+    let b = svg.bbox_empty()
+    let (from, start) = (svg.Pt { x: 0.0, y: 0.0 }, svg.Pt { x: 0.0, y: 0.0 })
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } => { from = v.apply(x, y); start = from; svg.bbox_include(mut b, from.x, from.y) }
+            .Line { x, y } => { from = v.apply(x, y); svg.bbox_include(mut b, from.x, from.y) }
+            .Quad { cx, cy, x, y } => {
+                let (q, e) = (v.apply(cx, cy), v.apply(x, y))
+                cubic_box(mut b, from, svg.Pt { x: from.x + (q.x - from.x) * 2.0 / 3.0, y: from.y + (q.y - from.y) * 2.0 / 3.0 }, svg.Pt { x: e.x + (q.x - e.x) * 2.0 / 3.0, y: e.y + (q.y - e.y) * 2.0 / 3.0 }, e)
+                from = e
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { let e = v.apply(x, y); cubic_box(mut b, from, v.apply(c1x, c1y), v.apply(c2x, c2y), e); from = e }
+            .Close => { from = start }
+        }
+    }
+    b
+}
+
+priv fn cubic_box(mut b: svg.BBox, p0: svg.Pt, p1: svg.Pt, p2: svg.Pt, p3: svg.Pt) {
+    svg.bbox_include(mut b, p3.x, p3.y)
+    for t in turns_of(p0.x, p1.x, p2.x, p3.x) { if t > 0.0 && t < 1.0 { svg.bbox_include(mut b, cubic_at(p0.x, p1.x, p2.x, p3.x, t), p3.y) } }
+    for t in turns_of(p0.y, p1.y, p2.y, p3.y) { if t > 0.0 && t < 1.0 { svg.bbox_include(mut b, p3.x, cubic_at(p0.y, p1.y, p2.y, p3.y, t)) } }
+}
+
+/// `path` after `v`, added to `out`.
+priv fn add_placed(path: svg.PathBuf, v: svg.Transform, mut out: svg.PathBuf) {
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } => { let q = v.apply(x, y); out.move_to(q.x, q.y) }
+            .Line { x, y } => { let q = v.apply(x, y); out.line_to(q.x, q.y) }
+            .Quad { cx, cy, x, y } => { let (c, q) = (v.apply(cx, cy), v.apply(x, y)); out.quad_to(c.x, c.y, q.x, q.y) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { let (c, e, q) = (v.apply(c1x, c1y), v.apply(c2x, c2y), v.apply(x, y)); out.cubic_to(c.x, c.y, e.x, e.y, q.x, q.y) }
+            .Close => out.close()
+        }
+    }
+}
+
+/// One stretch of a path as straight pieces.
+priv struct Strip { points: Vec<svg.Pt>, closed: bool }
+
+/// Cuts curves so finely that no piece strays more than `slack` from its curve.
+priv fn strips_of(path: svg.PathBuf, slack: f64) -> Vec<Strip> {
+    let out: Vec<Strip> = []
+    let points: Vec<svg.Pt> = []
+    let start = svg.Pt { x: 0.0, y: 0.0 }
+    for cmd in path.cmds {
+        if cmd is .Move { x, y } {
+            if points.len() > 0 { out.push(Strip { points: std.mem.replace(mut points, []), closed: false }) }
+            start = svg.Pt { x, y }
+            points.push(start)
+            continue
+        }
+        if cmd is .Close {
+            if points.len() > 0 { points.push(start); out.push(Strip { points: std.mem.replace(mut points, []), closed: true }) }
+            continue
+        }
+        // Drawing on after a close starts again from the same corner.
+        if points.len() == 0 { points.push(start) }
+        let a = points[points.len() - 1]
+        match cmd {
+            .Line { x, y } => { points.push(svg.Pt { x, y }) }
+            .Quad { cx, cy, x, y } => {
+                let n = pieces(std.f64.hypot(a.x - 2.0 * cx + x, a.y - 2.0 * cy + y) * 2.0, slack)
+                for i in 1..n + 1 {
+                    let t = i.to_f64() / n.to_f64()
+                    let u = 1.0 - t
+                    points.push(svg.Pt { x: u * u * a.x + 2.0 * u * t * cx + t * t * x, y: u * u * a.y + 2.0 * u * t * cy + t * t * y })
+                }
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let bend = std.f64.max(std.f64.hypot(a.x - 2.0 * c1x + c2x, a.y - 2.0 * c1y + c2y), std.f64.hypot(c1x - 2.0 * c2x + x, c1y - 2.0 * c2y + y))
+                let n = pieces(bend * 6.0, slack)
+                for i in 1..n + 1 {
+                    let t = i.to_f64() / n.to_f64()
+                    points.push(svg.Pt { x: cubic_at(a.x, c1x, c2x, x, t), y: cubic_at(a.y, c1y, c2y, y, t) })
+                }
+            }
+            _ => {}
+        }
+    }
+    if points.len() > 0 { out.push(Strip { points, closed: false }) }
+    out
+}
+
+/// How many equal steps keep a curve with second derivative `bend` within `slack`.
+priv fn pieces(bend: f64, slack: f64) -> u64 {
+    let n = std.f64.ceil(std.f64.sqrt(bend / (8.0 * slack)))
+    if n >= 1.0 { std.f64.min(n, 1000.0).to_u64() } else { 1 }
+}
+
+priv fn length_along(points: Vec<svg.Pt>) -> f64 {
+    let sum = 0.0
+    for i in 1..points.len() { sum += std.f64.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y) }
+    sum
+}
+
+/// Cuts `path` into dashes. `pattern` holds dash and gap lengths in turn, `shift` is where in it to start.
+priv fn dashed(path: svg.PathBuf, pattern: Vec<f64>, shift: f64, slack: f64, mut out: svg.PathBuf) {
+    let whole = 0.0
+    for d in pattern { whole += d }
+    // An odd list is used twice over, so dashes and gaps trade places.
+    let odd = pattern.len() % 2 == 1
+    if odd { whole = whole * 2.0 }
+    let count = if odd { pattern.len() * 2 } else { pattern.len() }
+    for strip in strips_of(path, slack) {
+        let length = length_along(strip.points)
+        // Dashes finer than anyone can see would only take time.
+        if length / whole * count.to_f64() > 200000.0 { add_strip(strip, mut out); continue }
+        let at: u64 = 0
+        let left = std.f64.rem_euclid(shift, whole)
+        while at < count && left >= pattern[at % pattern.len()] && left > 0.0 { left -= pattern[at % pattern.len()]; at += 1 }
+        if at == count { at = 0; left = 0.0 }
+        left = pattern[at % pattern.len()] - left
+        let on = at % 2 == 0
+        let dashes: Vec<Vec<svg.Pt>> = []
+        let now: Vec<svg.Pt> = []
+        let began_on = on
+        if on { now.push(strip.points[0]) }
+        for i in 1..strip.points.len() {
+            let (a, b) = (strip.points[i - 1], strip.points[i])
+            let size = std.f64.hypot(b.x - a.x, b.y - a.y)
+            let gone = 0.0
+            while size - gone > left {
+                gone += left
+                let q = svg.Pt { x: a.x + (b.x - a.x) * gone / size, y: a.y + (b.y - a.y) * gone / size }
+                if on { now.push(q); dashes.push(std.mem.replace(mut now, [])) } else { now.push(q) }
+                on = !on
+                at = (at + 1) % count
+                left = pattern[at % pattern.len()]
+            }
+            left -= size - gone
+            if on { now.push(b) }
+        }
+        // On a closed shape, a dash running through the starting corner is one dash.
+        if now.len() > 0 {
+            if strip.closed && began_on && dashes.len() > 0 { for i in 1..dashes[0].len() { now.push(dashes[0][i]) }; dashes[0] = now } else { dashes.push(now) }
+        }
+        for d in dashes { add_strip(Strip { points: d.clone(), closed: false }, mut out) }
+    }
+}
+
+priv fn add_strip(s: Strip, mut out: svg.PathBuf) {
+    for i in 0..s.points.len() { if i == 0 { out.move_to(s.points[0].x, s.points[0].y) } else { out.line_to(s.points[i].x, s.points[i].y) } }
+    if s.closed { out.close() }
+}
+
+/// The CSS shapes `clip-path` takes: inset, circle, ellipse, polygon and path, measured in `b`.
+priv fn css_shape(v: str, b: svg.BBox, em: f64, mut out: svg.PathBuf) -> bool {
+    let calls = calls_of(v)
+    if calls.len() == 0 { return false }
+    let args = [a.clone() for a in calls[0].1 if a != "evenodd" && a != "nonzero"]
+    let (w, h) = (b.max_x - b.min_x, b.max_y - b.min_y)
+    let at = args.len()
+    for i in 0..args.len() { if args[i] == "at" || args[i] == "round" { at = i } }
+    match calls[0].0 {
+        "inset" => {
+            if at == 0 { return false }
+            // One to four numbers go round the box as in CSS margins.
+            let top = length_of(args[0], h, em) ?? 0.0
+            let right = length_of(args[if at > 1 { 1 } else { 0 }], w, em) ?? 0.0
+            let bottom = length_of(args[if at > 2 { 2 } else { 0 }], h, em) ?? 0.0
+            let left = length_of(args[if at > 3 { 3 } else if at > 1 { 1 } else { 0 }], w, em) ?? 0.0
+            let round = if at + 1 < args.len() { args[at + 1].clone() } else { "0" }
+            svg.build_rect_path(mut out, b.min_x + left, b.min_y + top, w - left - right, h - top - bottom, length_of(round, w, em) ?? 0.0, length_of(round, h, em) ?? 0.0)
+        }
+        "circle" | "ellipse" => {
+            let cx = origin_part(if at + 1 < args.len() { args[at + 1] } else { "center" }, b.min_x, w, em)
+            let cy = origin_part(if at + 2 < args.len() { args[at + 2] } else { "center" }, b.min_y, h, em)
+            let (near_x, near_y) = (std.f64.min(cx - b.min_x, b.max_x - cx), std.f64.min(cy - b.min_y, b.max_y - cy))
+            if calls[0].0 == "circle" {
+                let r = if at > 0 { length_of(args[0], std.f64.sqrt((w * w + h * h) * 0.5), em) ?? std.f64.min(near_x, near_y) } else { std.f64.min(near_x, near_y) }
+                svg.build_ellipse_path(mut out, cx, cy, r, r)
+            } else {
+                svg.build_ellipse_path(mut out, cx, cy, if at > 0 { length_of(args[0], w, em) ?? near_x } else { near_x }, if at > 1 { length_of(args[1], h, em) ?? near_y } else { near_y })
+            }
+        }
+        "polygon" => {
+            let i: u64 = 0
+            while i + 1 < args.len() {
+                let (x, y) = (b.min_x + (length_of(args[i], w, em) ?? 0.0), b.min_y + (length_of(args[i + 1], h, em) ?? 0.0))
+                if i == 0 { out.move_to(x, y) } else { out.line_to(x, y) }
+                i += 2
+            }
+            out.close()
+        }
+        "path" => {
+            let d = std.bytes.of_str(inside(v).replace("\"", "").replace("'", ""))
+            let raw = svg.path_buf_new(16)
+            svg.parse_path_d(d.view_of(), whole(d), mut raw)
+            add_placed(raw, svg.tf_translate(b.min_x, b.min_y), mut out)
+        }
+        _ => { return false }
+    }
+    true
+}
+
+test "dashes cover the right share, and one through the start of a closed shape stays whole" {
+    let path = svg.path_buf_new(8)
+    svg.build_rect_path(mut path, 0.0, 0.0, 10.0, 10.0, 0.0, 0.0)
+    let out = svg.path_buf_new(8)
+    dashed(path, [4.0, 4.0], 2.0, 0.1, mut out)
+    let strips = strips_of(out, 0.1)
+    assert strips.len() == 5
+    let sum = 0.0
+    for s in strips { sum += length_along(s.points) }
+    assert std.f64.abs(sum - 20.0) < 1e-6
+    assert strips[0].points.len() == 3
+}
+
+test "a curve's box ends where it turns, not at its handles" {
+    let path = svg.path_buf_new(8)
+    path.move_to(0.0, 0.0)
+    path.cubic_to(0.0, 40.0, 100.0, 40.0, 100.0, 0.0)
+    let b = tight_box(path, svg.tf_identity())
+    assert std.f64.abs(b.max_y - 30.0) < 1e-9 && b.max_x == 100.0
+}

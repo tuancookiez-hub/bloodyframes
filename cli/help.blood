@@ -1,0 +1,120 @@
+/// The help texts.
+namespace bloodyframes
+
+priv const TIMES: str = """
+    Times: 120 (a frame), 3.2s, 500ms, 1:05, 50%, start, end, Intro (a scene), Intro@2s
+    Ranges: 1s..2s, 30.., ..50%, Intro, all
+
+    """
+
+priv fn help_text(command: str) -> str {
+    let own = match command {
+        "preview" => """
+            preview SCENE [TIME]    a window that shows the film and follows every save
+
+              --paused      start paused
+              --no-loop     stop at the end
+              --mute        no sound
+              --no-focus    open behind the other windows
+              --ffmpeg PATH the one that reads sound and video files
+              --web         in the browser instead, with an address of this computer only
+              --port N      for --web; otherwise a free one
+
+            Space plays and pauses. Left and Right step a frame, with Shift a second. Up and Down
+            change scene, Home and End jump. L loop, M sound, F full screen, S save a still, R load
+            again. The wheel zooms, dragging moves, 0 fits, 1 is actual size. H lists the keys.
+
+            """,
+        "render" => """
+            render SCENE [OUT]    make the film (NAME.mp4 when OUT is not given)
+
+              --range RANGE           only this part
+              --scale 0.5             smaller or larger than the scene
+              --draft                 half size
+              --codec auto            or h264, h265, av1, vp9, prores, ffv1
+              --alpha                 keep a transparent background (.webm, .mov, .mkv, .gif, .webp, .png)
+              --bitrate 8M
+              --crf 18                quality instead of a bitrate, with --preset slow and the like
+              --silent                without the scene's sound
+              --encoder auto          or nvenc (NVIDIA), x264
+              --draw auto             or card, processor
+              --jobs N                parts drawn at once
+              --ffmpeg PATH           otherwise FFMPEG, then the one on PATH
+
+            The ending of OUT chooses the kind of file: .mp4, .mov, .mkv, .webm, .gif, .webp, or .png
+            pictures. auto uses the graphics card when there is one with room, and the processor otherwise.
+
+            """,
+        "still" => """
+            still SCENE [TIME] [OUT.png]    one frame as a picture
+
+              --scale 2
+
+            """,
+        "strip" => """
+            strip SCENE [RANGE]    many frames on one labelled sheet
+
+              --count 12      how many
+              --columns 4
+              --width 480     of one frame
+              --out FILE
+
+            """,
+        "svg" => """
+            svg SCENE [TIME]    one frame as SVG text
+
+              --out FILE
+
+            """,
+        "timeline" => """
+            timeline SCENE    size, length and scenes
+
+              --json
+
+            """,
+        "inspect" => """
+            inspect SCENE [RANGE]    look for mistakes without drawing: script errors, missing pictures,
+                                     numbers that are not numbers, unknown colours, text cut by the edge
+
+              --every 250ms     how far apart the checked frames are
+              --every-frame
+              --json
+
+            The exit status is 2 when there is an error.
+
+            """,
+        "new" => """
+            new NAME    a folder with a small scene to change
+
+              --force     replace a scene that is already there
+
+            """,
+        "bench" => """
+            bench frame FONT N OUT.png    the speed tests
+            bench time | gputime | check FONT COUNT
+            bench export FONT FRAMES DIR FFMPEG nvenc|x264 gpu|cpu JOBS
+
+            """,
+        _ => { return MAIN_HELP.clone() }
+    }
+    match command { "preview" | "still" | "strip" | "svg" | "render" | "inspect" => { own.push("\n$TIMES") }, _ => {} }
+    own
+}
+
+priv const MAIN_HELP: str = """
+    bloodyframes makes videos from JSX files.
+
+      new NAME                start a project
+      preview SCENE [TIME]    watch it live while you change it
+      render SCENE [OUT]      make the film
+      still SCENE [TIME]      one frame as a picture
+      strip SCENE [RANGE]     many frames on one sheet
+      svg SCENE [TIME]        one frame as SVG text
+      timeline SCENE          size, length and scenes
+      inspect SCENE           look for mistakes
+      bench                   the speed tests
+      help COMMAND            the options of a command
+
+    SCENE is a .jsx file, or a folder with a scene.jsx in it.
+
+    """

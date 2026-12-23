@@ -1,0 +1,48 @@
+namespace bloodyframes
+
+test "kerning moves the second letter and its outline" {
+    let f = tiny_fonts(tiny_font("Tiny", 400, "abc", [tiny_kern()]))?
+    assert f.width(tiny_style("Tiny"), "ab") == 18.0
+    assert f.width(tiny_style("Tiny"), "ba") == 20.0
+    let path = svg.path_buf_new(16)
+    f.write(tiny_style("Tiny"), "ab", 100.0, 50.0, mut path)
+    let b = svg.path_bbox(path)
+    assert b.min_x == 100.0 && b.max_x == 113.0 && b.min_y == 43.0 && b.max_y == 50.0
+}
+
+test "a ligature is one glyph, and letter spacing turns it off" {
+    let f = tiny_fonts(tiny_font("Tiny", 400, "abc", [tiny_ligature()]))?
+    let joined = f.shape(tiny_style("Tiny"), "cab")
+    assert joined.len() == 2 && joined[1].id == 3 && joined[1].at == 1
+    let apart = f.shape(TextStyle { spacing: 2.0, ..tiny_style("Tiny") }, "ab")
+    assert apart.len() == 2 && apart[1].x == 12.0
+    // A zero width non-joiner keeps the letters apart and takes no room itself.
+    let split = f.shape(tiny_style("Tiny"), "a\u{200C}b")
+    assert split.len() == 2 && split[1].x == 10.0
+}
+
+test "right-to-left words run backwards, numbers inside them do not" {
+    let f = tiny_fonts(tiny_font("Tiny", 400, " 12abאב", []))?
+    let order: Vec<u64> = [g.at for g in f.shape(tiny_style("Tiny"), "a אב 12 b")]
+    // a, space, then the Hebrew stretch from its right end: 1 2, space, bet, alef; then space, b.
+    assert order == [0, 1, 7, 8, 6, 4, 2, 9, 10]
+}
+
+test "Arabic letters take their shape from their neighbours" {
+    let list: Vec<ShapedGlyph> = [ShapedGlyph { id: 0, cp: cp, at: 0 } for cp in [0x633u64, 0x644, 0x64E, 0x627, 0x645]]
+    join_letters(mut list)
+    // seen first, lam in the middle, an accent looked through, alef last, and meem alone because alef never joins on.
+    assert list[0].forms == 8 && list[1].forms == 4 && list[2].forms == 0 && list[3].forms == 2 && list[4].forms == 1
+}
+
+test "a damaged font is refused or drawn empty, never a crash" {
+    let good = tiny_font("Tiny", 400, "abc", [tiny_kern(), tiny_ligature()])
+    for i in 0..good.len() {
+        let bad = good.clone()
+        bad[i] = 255u8
+        let f: Option<Font> = font_or_none(move bad, 0)
+        if f is .Some(font) { let path = svg.path_buf_new(16); font.write("abcab", 10.0, 0.0, 0.0, mut path) }
+        let short: Option<Font> = font_or_none(good.slice(0, i), 0)
+        if short is .Some(font) { let path = svg.path_buf_new(16); font.write("abcab", 10.0, 0.0, 0.0, mut path) }
+    }
+}

@@ -1,0 +1,263 @@
+/// PostScript outlines, the usual kind in .otf files: the `CFF ` table and its Type 2 charstrings.
+namespace bloodyframes
+
+/// A list of byte strings: `ends + (count + 1) * width` is one before the first.
+@derive(Copy)
+priv struct CffIndex { count: u64, ends: u64, width: u64 }
+
+priv struct CffFont {
+    glyphs: CffIndex,
+    shared: CffIndex,
+    /// The private subroutines of each part of the font. Most fonts have one part.
+    own: Vec<CffIndex>,
+    /// Says which part a glyph belongs to, or 0.
+    select: u64,
+}
+
+priv fn big_endian(d: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = (v << 8) | (if at + i < d.len { d[at + i].to_u64() } else { 0 }) }
+    v
+}
+
+/// The list at `at`, and where it stops.
+priv fn cff_index(d: [u8], at: u64) -> (CffIndex, u64) {
+    let count = u16_at(d, at)
+    if count == 0 || at + 2 >= d.len { return (CffIndex { count: 0, ends: 0, width: 0 }, at + 2) }
+    let x = CffIndex { count, ends: at + 3, width: d[at + 2].to_u64() }
+    (x, x.item(d, count).0)
+}
+
+/// Where item `n` starts and stops.
+priv fn CffIndex.item(x: CffIndex, d: [u8], n: u64) -> (u64, u64) {
+    let base = x.ends + (x.count + 1) * x.width - 1
+    (base + big_endian(d, x.ends + n * x.width, x.width), base + big_endian(d, x.ends + (n + 1) * x.width, x.width))
+}
+
+/// The numbers before operator `want` (two-byte operators are 1200 and up) in the dictionary `from..to`.
+priv fn cff_entry(d: [u8], from: u64, to: u64, want: u64) -> Vec<f64> {
+    let nums: Vec<f64> = []
+    let at = from
+    while at < to && at < d.len {
+        let b = d[at].to_u64()
+        at += 1
+        if b <= 21 {
+            let op = if b == 12 && at < d.len { at += 1; 1200 + d[at - 1].to_u64() } else { b }
+            if op == want { return nums }
+            nums.clear()
+        } else if b == 28 { nums.push(i16_at(d, at).to_f64()); at += 2 }
+        else if b == 29 { nums.push(i32_at(d, at).to_f64()); at += 4 }
+        else if b == 30 {
+            // A decimal number, which only entries we do not need use.
+            while at < to && d[at] & 15u8 != 15u8 { at += 1 }
+            at += 1
+            nums.push(0.0)
+        }
+        else if b >= 32 && b <= 246 { nums.push(b.to_f64() - 139.0) }
+        else if b >= 247 && b <= 250 { nums.push((b.to_f64() - 247.0) * 256.0 + big_endian(d, at, 1).to_f64() + 108.0); at += 1 }
+        else if b >= 251 { nums.push(-(b.to_f64() - 251.0) * 256.0 - big_endian(d, at, 1).to_f64() - 108.0); at += 1 }
+    }
+    []
+}
+
+priv fn cff_offset(d: [u8], from: u64, to: u64, op: u64, which: u64) -> u64 {
+    let v = cff_entry(d, from, to, op)
+    if which < v.len() && v[which] > 0.0 { v[which].to_u64() } else { 0 }
+}
+
+priv fn cff_open(d: [u8], cff: u64) -> Option<CffFont> {
+    if cff + 4 > d.len { return .None }
+    let none = CffIndex { count: 0, ends: 0, width: 0 }
+    let (_names, tops) = cff_index(d, cff + d[cff + 2].to_u64())
+    let (top, strings) = cff_index(d, tops)
+    let (_strings, subrs) = cff_index(d, strings)
+    let (shared, _end) = cff_index(d, subrs)
+    if top.count == 0 { return .None }
+    let (from, to) = top.item(d, 0)
+    let chars = cff_offset(d, from, to, 17, 0)
+    if chars == 0 { return .None }
+    let own: Vec<CffIndex> = []
+    let dicts: Vec<(u64, u64)> = []
+    let parts = cff_offset(d, from, to, 1236, 0)
+    if parts == 0 { dicts.push((from, to)) } else {
+        let (list, _after) = cff_index(d, cff + parts)
+        for i in 0..list.count { dicts.push(list.item(d, i)) }
+    }
+    for dict in dicts {
+        let (size, start) = (cff_offset(d, dict.0, dict.1, 18, 0), cff_offset(d, dict.0, dict.1, 18, 1))
+        let subs = if start == 0 { 0 } else { cff_offset(d, cff + start, cff + start + size, 19, 0) }
+        own.push(if subs == 0 { none } else { cff_index(d, cff + start + subs).0 })
+    }
+    let select = cff_offset(d, from, to, 1237, 0)
+    .Some(CffFont { glyphs: cff_index(d, cff + chars).0, shared, own, select: if select == 0 { 0 } else { cff + select } })
+}
+
+priv fn cff_part(d: [u8], c: CffFont, glyph: u64) -> u64 {
+    if c.select == 0 || c.select >= d.len { return 0 }
+    if d[c.select] == 0u8 { return big_endian(d, c.select + 1 + glyph, 1) }
+    for i in 0..u16_at(d, c.select + 1) {
+        let at = c.select + 3 + i * 3
+        if glyph >= u16_at(d, at) && glyph < u16_at(d, at + 3) { return big_endian(d, at + 2, 1) }
+    }
+    0
+}
+
+/// The pen of a charstring being run.
+priv struct CffPen { stack: Vec<f64>, x: f64, y: f64, stems: u64, open: bool, sized: bool, done: bool, steps: u64 }
+
+priv fn cff_outline(d: [u8], c: CffFont, glyph: u64, p: Place, mut out: svg.PathBuf) {
+    if glyph >= c.glyphs.count { return }
+    let part = cff_part(d, c, glyph)
+    let own = if part < c.own.len() { c.own[part] } else { CffIndex { count: 0, ends: 0, width: 0 } }
+    let pen = CffPen { stack: [], x: 0.0, y: 0.0, stems: 0, open: false, sized: false, done: false, steps: 0 }
+    let (from, to) = c.glyphs.item(d, glyph)
+    cff_run(d, c.shared, own, from, to, p, 0, mut pen, mut out)
+    if pen.open { out.close() }
+}
+
+priv fn cff_move(mut pen: CffPen, dx: f64, dy: f64, p: Place, mut out: svg.PathBuf) {
+    if pen.open { out.close() }
+    pen.x += dx
+    pen.y += dy
+    pen.open = true
+    out.move_to(place_x(p, pen.x, pen.y), place_y(p, pen.x, pen.y))
+}
+
+priv fn cff_line(mut pen: CffPen, dx: f64, dy: f64, p: Place, mut out: svg.PathBuf) {
+    pen.x += dx
+    pen.y += dy
+    out.line_to(place_x(p, pen.x, pen.y), place_y(p, pen.x, pen.y))
+}
+
+/// A curve given as three steps, each from the point before it.
+priv fn cff_curve(mut pen: CffPen, s: [f64; 6], p: Place, mut out: svg.PathBuf) {
+    let (ax, ay) = (pen.x + s[0], pen.y + s[1])
+    let (bx, by) = (ax + s[2], ay + s[3])
+    pen.x = bx + s[4]
+    pen.y = by + s[5]
+    out.cubic_to(place_x(p, ax, ay), place_y(p, ax, ay), place_x(p, bx, by), place_y(p, bx, by), place_x(p, pen.x, pen.y), place_y(p, pen.x, pen.y))
+}
+
+/// The first stack-clearing operator may carry the glyph's width in front; `need` says how many numbers are its own.
+priv fn cff_drop_width(mut pen: CffPen, need: u64) {
+    if !pen.sized && pen.stack.len() > need { pen.stack = pen.stack.slice(pen.stack.len() - need, pen.stack.len()) }
+    pen.sized = true
+}
+
+priv fn cff_stems(mut pen: CffPen) {
+    pen.sized = true
+    pen.stems += pen.stack.len() / 2
+    pen.stack.clear()
+}
+
+priv fn cff_call(d: [u8], shared: CffIndex, own: CffIndex, subs: CffIndex, p: Place, depth: u64, mut pen: CffPen, mut out: svg.PathBuf) {
+    let bias = if subs.count < 1240 { 107.0 } else if subs.count < 33900 { 1131.0 } else { 32768.0 }
+    let n = (pen.stack.pop() ?? -100000.0) + bias
+    if n < 0.0 || n >= subs.count.to_f64() || depth > 10 { pen.done = true; return }
+    let (from, to) = subs.item(d, n.to_u64())
+    cff_run(d, shared, own, from, to, p, depth + 1, mut pen, mut out)
+}
+
+priv fn cff_run(d: [u8], shared: CffIndex, own: CffIndex, from: u64, to: u64, p: Place, depth: u64, mut pen: CffPen, mut out: svg.PathBuf) {
+    let at = from
+    while at < to && at < d.len && !pen.done {
+        pen.steps += 1
+        if pen.steps > 200000 || pen.stack.len() > 512 { pen.done = true; return }
+        let b = d[at].to_u64()
+        at += 1
+        if b == 28 { pen.stack.push(i16_at(d, at).to_f64()); at += 2; continue }
+        if b >= 32 {
+            if b <= 246 { pen.stack.push(b.to_f64() - 139.0) }
+            else if b <= 250 { pen.stack.push((b.to_f64() - 247.0) * 256.0 + big_endian(d, at, 1).to_f64() + 108.0); at += 1 }
+            else if b <= 254 { pen.stack.push(-(b.to_f64() - 251.0) * 256.0 - big_endian(d, at, 1).to_f64() - 108.0); at += 1 }
+            else { pen.stack.push(fixed_at(d, at)); at += 4 }
+            continue
+        }
+        match b {
+            1 | 3 | 18 | 23 => { cff_stems(mut pen) }
+            19 | 20 => { cff_stems(mut pen); at += (pen.stems + 7) / 8 }
+            21 => { cff_drop_width(mut pen, 2); if pen.stack.len() == 2 { cff_move(mut pen, pen.stack[0], pen.stack[1], p, mut out) }; pen.stack.clear() }
+            22 => { cff_drop_width(mut pen, 1); if pen.stack.len() == 1 { cff_move(mut pen, pen.stack[0], 0.0, p, mut out) }; pen.stack.clear() }
+            4 => { cff_drop_width(mut pen, 1); if pen.stack.len() == 1 { cff_move(mut pen, 0.0, pen.stack[0], p, mut out) }; pen.stack.clear() }
+            10 => { cff_call(d, shared, own, own, p, depth, mut pen, mut out) }
+            29 => { cff_call(d, shared, own, shared, p, depth, mut pen, mut out) }
+            11 => { return }
+            14 => { pen.done = true }
+            12 => {
+                let op = big_endian(d, at, 1)
+                at += 1
+                if op >= 34 && op <= 37 { cff_flex(mut pen, op, p, mut out) }
+                pen.stack.clear()
+            }
+            _ => { cff_draw(mut pen, b, p, mut out); pen.stack.clear() }
+        }
+    }
+}
+
+/// The line and curve operators. Each packs its numbers differently to save space.
+priv fn cff_draw(mut pen: CffPen, op: u64, p: Place, mut out: svg.PathBuf) {
+    let v = std.mem.take(mut pen.stack)
+    let n = v.len()
+    let i: u64 = 0
+    match op {
+        5 => { while i + 2 <= n { cff_line(mut pen, v[i], v[i + 1], p, mut out); i += 2 } }
+        6 | 7 => {
+            let flat = op == 6
+            while i < n { cff_line(mut pen, if flat { v[i] } else { 0.0 }, if flat { 0.0 } else { v[i] }, p, mut out); flat = !flat; i += 1 }
+        }
+        8 | 24 => {
+            while i + 6 <= n { cff_curve(mut pen, [v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5]], p, mut out); i += 6 }
+            if op == 24 && i + 2 <= n { cff_line(mut pen, v[i], v[i + 1], p, mut out) }
+        }
+        25 => {
+            while i + 8 <= n { cff_line(mut pen, v[i], v[i + 1], p, mut out); i += 2 }
+            if i + 6 <= n { cff_curve(mut pen, [v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5]], p, mut out) }
+        }
+        26 | 27 => {
+            let side = 0.0
+            if n % 4 == 1 { side = v[0]; i = 1 }
+            while i + 4 <= n {
+                cff_curve(mut pen, if op == 26 { [side, v[i], v[i + 1], v[i + 2], 0.0, v[i + 3]] } else { [v[i], side, v[i + 1], v[i + 2], v[i + 3], 0.0] }, p, mut out)
+                side = 0.0
+                i += 4
+            }
+        }
+        30 | 31 => {
+            let flat = op == 31
+            while i + 4 <= n {
+                let last = if n - i == 5 { v[i + 4] } else { 0.0 }
+                cff_curve(mut pen, if flat { [v[i], 0.0, v[i + 1], v[i + 2], last, v[i + 3]] } else { [0.0, v[i], v[i + 1], v[i + 2], v[i + 3], last] }, p, mut out)
+                flat = !flat
+                i += 4
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Two shallow curves in one operator.
+priv fn cff_flex(mut pen: CffPen, op: u64, p: Place, mut out: svg.PathBuf) {
+    let v = std.mem.take(mut pen.stack)
+    let need: u64 = match op { 34 => 7, 35 => 12, 36 => 9, _ => 11 }
+    if v.len() < need { return }
+    match op {
+        34 => {
+            cff_curve(mut pen, [v[0], 0.0, v[1], v[2], v[3], 0.0], p, mut out)
+            cff_curve(mut pen, [v[4], 0.0, v[5], -v[2], v[6], 0.0], p, mut out)
+        }
+        35 => {
+            cff_curve(mut pen, [v[0], v[1], v[2], v[3], v[4], v[5]], p, mut out)
+            cff_curve(mut pen, [v[6], v[7], v[8], v[9], v[10], v[11]], p, mut out)
+        }
+        36 => {
+            cff_curve(mut pen, [v[0], v[1], v[2], v[3], v[4], 0.0], p, mut out)
+            cff_curve(mut pen, [v[5], 0.0, v[6], v[7], v[8], -(v[1] + v[3] + v[7])], p, mut out)
+        }
+        _ => {
+            let (dx, dy) = (v[0] + v[2] + v[4] + v[6] + v[8], v[1] + v[3] + v[5] + v[7] + v[9])
+            let (wide, tall) = (if dx < 0.0 { -dx } else { dx }, if dy < 0.0 { -dy } else { dy })
+            cff_curve(mut pen, [v[0], v[1], v[2], v[3], v[4], v[5]], p, mut out)
+            cff_curve(mut pen, [v[6], v[7], v[8], v[9], if wide > tall { v[10] } else { -dx }, if wide > tall { -dy } else { v[10] }], p, mut out)
+        }
+    }
+}

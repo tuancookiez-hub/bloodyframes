@@ -1,0 +1,22 @@
+namespace bloodyframes
+
+test "a tone lights up its own frequency" {
+    // 1500 Hz is bin 8 of 256 at 48 kHz.
+    let s = Sound { rate: 48000, left: tone(1500.0, 1.0, 48000, 1.0), right: [] }
+    let plain = spectrum(s, 3, 30, 256, 0, .None)
+    assert plain.len() == 128
+    assert near(plain[8], 128.0, 0.01) && plain[7] < 0.01 && plain[9] < 0.01
+    let hann = spectrum(s, 3, 30, 256, 0, .Hann)
+    assert near(hann[8], 64.0, 0.01) && near(hann[7], 32.0, 0.01)
+}
+
+test "smoothing averages the frames around, and the end is silent" {
+    let left = Vec.filled<f32>(48000, 0.0f32)
+    // Constant 1 during frame 10 only.
+    for i in 16000..17600 { left[i] = 1.0f32 }
+    let s = Sound { rate: 48000, left: move left, right: [] }
+    assert near(spectrum(s, 10, 30, 256, 0, .None)[0], 256.0, 0.001)
+    assert near(spectrum(s, 11, 30, 256, 2, .None)[0], 64.0, 0.001)
+    assert spectrum(s, 13, 30, 256, 2, .None)[0] == 0.0
+    assert spectrum(s, 40, 30, 256, 0, .None)[0] == 0.0
+}

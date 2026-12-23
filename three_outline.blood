@@ -1,0 +1,260 @@
+/// Flat outlines made thick: SVG paths, polygons and letters. After fframes' extrude_shape and fill_nonzero (MIT).
+namespace bloodyframes
+
+@derive(Copy)
+priv struct V2 { x: f64, y: f64 }
+priv fn v2(x: f64, y: f64) -> V2 { V2 { x, y } }
+priv fn v2_far(a: V2, b: V2) -> f64 { std.f64.hypot(a.x - b.x, a.y - b.y) }
+/// The unit direction 90 degrees to the left of going from `a` to `b`.
+priv fn v2_left(a: V2, b: V2) -> V2 {
+    let l = v2_far(a, b)
+    if l > 1e-14 { v2((a.y - b.y) / l, (b.x - a.x) / l) } else { v2(0.0, 0.0) }
+}
+
+priv fn signed_area(c: Vec<V2>) -> f64 {
+    let sum = 0.0
+    for i in 0..c.len() { let (a, b) = (c[i], c[(i + 1) % c.len()]); sum += a.x * b.y - a.y * b.x }
+    sum * 0.5
+}
+
+/// The closed lines of a path, curves cut into short pieces. SVG counts y downwards, so it is turned over.
+priv fn outlines_of(path: svg.PathBuf) -> Vec<Vec<V2>> {
+    let out: Vec<Vec<V2>> = []
+    let line: Vec<V2> = []
+    let (last, start) = (v2(0.0, 0.0), v2(0.0, 0.0))
+    for c in path.cmds {
+        match c {
+            .Move { x, y } => { if line.len() > 2 { out.push(line.clone()) }; line.clear(); last = v2(x, -y); start = last; line.push(last) }
+            .Line { x, y } => { if line.len() == 0 { line.push(last) }; last = v2(x, -y); line.push(last) }
+            .Quad { cx, cy, x, y } => {
+                if line.len() == 0 { line.push(last) }
+                for i in 1u64..=8 {
+                    let t = i.to_f64() / 8.0
+                    let (a, b, d) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t)
+                    line.push(v2(last.x * a + cx * b + x * d, last.y * a - cy * b - y * d))
+                }
+                last = v2(x, -y)
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                if line.len() == 0 { line.push(last) }
+                for i in 1u64..=12 {
+                    let t = i.to_f64() / 12.0
+                    let u = 1.0 - t
+                    let (a, b, d, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+                    line.push(v2(last.x * a + c1x * b + c2x * d + x * e, last.y * a - c1y * b - c2y * d - y * e))
+                }
+                last = v2(x, -y)
+            }
+            .Close => { if line.len() > 2 { out.push(line.clone()) }; line.clear(); last = start }
+        }
+    }
+    if line.len() > 2 { out.push(line.clone()) }
+    out
+}
+
+priv fn holds_point(c: Vec<V2>, p: V2) -> bool {
+    let inside = false
+    for i in 0..c.len() {
+        let (a, b) = (c[i], c[if i == 0 { c.len() - 1 } else { i - 1 }])
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside = !inside }
+    }
+    inside
+}
+
+/// Sorts outlines into shapes, each an outer line and its holes. The largest line shows which way round the outer ones go.
+priv fn shapes_in(lines: Vec<Vec<V2>>) -> Vec<Vec<Vec<V2>>> {
+    let out: Vec<Vec<Vec<V2>>> = []
+    let areas = [signed_area(c) for c in lines]
+    let most = 0.0
+    for a in areas { if std.f64.abs(a) > std.f64.abs(most) { most = a } }
+    let sizes: Vec<f64> = []
+    for i in 0..lines.len() { if areas[i] != 0.0 && (areas[i] > 0.0) == (most > 0.0) { out.push([lines[i].clone()]); sizes.push(std.f64.abs(areas[i])) } }
+    for i in 0..lines.len() {
+        if areas[i] == 0.0 || (areas[i] > 0.0) == (most > 0.0) { continue }
+        let owner = out.len()
+        for k in 0..out.len() { if holds_point(out[k][0], lines[i][0]) && (owner == out.len() || sizes[k] < sizes[owner]) { owner = k } }
+        if owner < out.len() { out[owner].push(lines[i].clone()) }
+    }
+    out
+}
+
+/// The line without points that repeat, going round to the left or to the right.
+priv fn clean_line(c: Vec<V2>, left: bool) -> Vec<V2> {
+    let out: Vec<V2> = []
+    for p in c { if out.len() == 0 || v2_far(out[out.len() - 1], p) > 1e-6 { out.push(p) } }
+    while out.len() > 1 && v2_far(out[0], out[out.len() - 1]) <= 1e-6 { out.truncate(out.len() - 1) }
+    if (signed_area(out) > 0.0) != left { out.reverse() }
+    out
+}
+
+/// Point `i` moved into the solid by `amount`, along the middle of its two edges.
+priv fn drawn_in(c: Vec<V2>, i: u64, amount: f64) -> V2 {
+    if amount == 0.0 { return c[i] }
+    let n = c.len()
+    let (a, b) = (v2_left(c[(i + n - 1) % n], c[i]), v2_left(c[i], c[(i + 1) % n]))
+    let l = std.f64.hypot(a.x + b.x, a.y + b.y)
+    let m = if l > 1e-9 { v2((a.x + b.x) / l, (a.y + b.y) / l) } else { b }
+    // The limit keeps sharp corners from going too far.
+    let k = amount / std.f64.max(m.x * b.x + m.y * b.y, 0.25)
+    v2(c[i].x + m.x * k, c[i].y + m.y * k)
+}
+
+@derive(Copy)
+priv struct Side3 { a: V2, b: V2 }
+@derive(Copy)
+priv struct Cross3 { middle: f64, low: f64, high: f64, wind: i64 }
+
+/// Where two edges cross, if they do between their ends.
+priv fn crossing(p: Side3, q: Side3) -> Option<f64> {
+    let (r, s) = (v2(p.b.x - p.a.x, p.b.y - p.a.y), v2(q.b.x - q.a.x, q.b.y - q.a.y))
+    let d = r.x * s.y - r.y * s.x
+    if std.f64.abs(d) < 1e-14 { return .None }
+    let (x, y) = (q.a.x - p.a.x, q.a.y - p.a.y)
+    let (t, u) = ((x * s.y - y * s.x) / d, (x * r.y - y * r.x) / d)
+    if t > 1e-6 && t < 1.0 - 1e-6 && u > 1e-6 && u < 1.0 - 1e-6 { .Some(p.a.y + r.y * t) } else { .None }
+}
+
+/// Triangles that fill the outlines where they wind around a point at all, so that overlapping ones make no holes. The area is cut
+/// into bands between the heights where something begins, ends or crosses.
+priv fn filled(lines: Vec<Vec<V2>>) -> Vec<V2> {
+    let sides: Vec<Side3> = []
+    for c in lines { for i in 0..c.len() { let s = Side3 { a: c[i], b: c[(i + 1) % c.len()] }; if std.f64.abs(s.a.y - s.b.y) > 1e-11 { sides.push(s) } } }
+    let ys: Vec<f64> = []
+    for s in sides { ys.push(s.a.y); ys.push(s.b.y) }
+    for i in 0..sides.len() {
+        let p = sides[i]
+        let (left, right, low, high) = (std.f64.min(p.a.x, p.b.x), std.f64.max(p.a.x, p.b.x), std.f64.min(p.a.y, p.b.y), std.f64.max(p.a.y, p.b.y))
+        for j in i + 1..sides.len() {
+            let q = sides[j]
+            if (q.a.y < low && q.b.y < low) || (q.a.y > high && q.b.y > high) || (q.a.x < left && q.b.x < left) || (q.a.x > right && q.b.x > right) { continue }
+            if crossing(p, q) is .Some(y) { ys.push(y) }
+        }
+    }
+    ys.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let out: Vec<V2> = []
+    if ys.len() == 0 { return out }
+    let near = (ys[ys.len() - 1] - ys[0]) * 1e-9
+    let y0 = ys[0]
+    let across: Vec<Cross3> = []
+    for y1 in ys {
+        if y1 - y0 <= near { continue }
+        let ym = (y0 + y1) * 0.5
+        across.clear()
+        for s in sides {
+            if std.f64.min(s.a.y, s.b.y) > ym || std.f64.max(s.a.y, s.b.y) <= ym { continue }
+            let k = (s.b.x - s.a.x) / (s.b.y - s.a.y)
+            across.push(Cross3 { middle: s.a.x + (ym - s.a.y) * k, low: s.a.x + (y0 - s.a.y) * k, high: s.a.x + (y1 - s.a.y) * k, wind: if s.b.y > s.a.y { 1 } else { -1 } })
+        }
+        across.sort_by { a, b => if a.middle < b.middle { .Less } else if a.middle > b.middle { .Greater } else { .Equal } }
+        let wind: i64 = 0
+        let (l0, l1): (f64, f64) = (0.0, 0.0)
+        for c in across {
+            let before = wind
+            wind += c.wind
+            if before == 0 { l0 = c.low; l1 = c.high }
+            if wind != 0 { continue }
+            if c.low - l0 > 1e-11 { out.push(v2(l0, y0)); out.push(v2(c.low, y0)); out.push(v2(c.high, y1)) }
+            if c.high - l1 > 1e-11 { out.push(v2(l0, y0)); out.push(v2(c.high, y1)); out.push(v2(l1, y1)) }
+        }
+        y0 = y1
+    }
+    out
+}
+
+/// Adds a shape with holes, `depth` thick around z = 0, its front and back edges rounded by `bevel`.
+priv fn thicken(mut s: Solid, shape: Vec<Vec<V2>>, depth: f64, bevel_wanted: f64, steps_wanted: u64) {
+    // The solid is always at the left of its lines: outer ones go round to the left and holes to the right.
+    let lines: Vec<Vec<V2>> = []
+    for i in 0..shape.len() {
+        let c = clean_line(shape[i], i == 0)
+        if c.len() > 2 { lines.push(c) } else if i == 0 { return }
+    }
+    let half = std.f64.abs(depth) * 0.5
+    let bevel = std.f64.max(0.0, std.f64.min(bevel_wanted, half))
+    let steps = if bevel > 0.0 { steps_wanted } else { 0 }
+    // Rings from the front to the back: how far in, z, and how much of the normal looks sideways and forwards.
+    let rings: Vec<(f64, f64, f64, f64)> = []
+    for k in 0..=steps {
+        let a = if steps == 0 { TURN / 4.0 } else { k.to_f64() / steps.to_f64() * TURN / 4.0 }
+        rings.push((bevel * (1.0 - std.f64.sin(a)), half - bevel + bevel * std.f64.cos(a), std.f64.sin(a), std.f64.cos(a)))
+    }
+    for k in 0..=steps { let (inset, z, out, front) = rings[steps - k]; rings.push((inset, -z, out, -front)) }
+    for c in lines {
+        let n = c.len()
+        let round = 1e-9
+        for i in 0..n { round += v2_far(c[i], c[(i + 1) % n]) }
+        let along = 0.0
+        for i in 0..n {
+            let j = (i + 1) % n
+            let own = v2_left(c[j], c[i])
+            // Curves are made of short edges: where they bend little, neighbours share a normal.
+            let (from, to) = (soften(own, v2_left(c[i], c[(i + n - 1) % n])), soften(own, v2_left(c[(j + 1) % n], c[j])))
+            let length = v2_far(c[i], c[j])
+            let base = s.points()
+            for r in 0..rings.len() {
+                let (inset, z, out, front) = rings[r]
+                let (p, q) = (drawn_in(c, i, inset), drawn_in(c, j, inset))
+                let v = r.to_f64() / (rings.len() - 1).to_f64()
+                corner(mut s, v3(p.x, p.y, z), v3(from.x * out, from.y * out, front), along / round, v)
+                corner(mut s, v3(q.x, q.y, z), v3(to.x * out, to.y * out, front), (along + length) / round, v)
+            }
+            along += length
+            for r in 0..rings.len() - 1 { let a = base + r * 2; quad(mut s, a + 2, a + 3, a + 1, a) }
+        }
+    }
+    let insets: Vec<Vec<V2>> = [[drawn_in(c, i, bevel) for i in 0..c.len()] for c in lines]
+    let (low, high) = (insets[0][0], insets[0][0])
+    for c in insets { for p in c { low = v2(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y)); high = v2(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y)) } }
+    let (w, h) = (std.f64.max(high.x - low.x, 1e-9), std.f64.max(high.y - low.y, 1e-9))
+    let fill = filled(insets)
+    for front in [true, false] {
+        for i in 0..fill.len() / 3 {
+            let base = s.points()
+            for k in 0..3 { let p = fill[i * 3 + k]; corner(mut s, v3(p.x, p.y, if front { half } else { -half }), v3(0.0, 0.0, if front { 1.0 } else { -1.0 }), (p.x - low.x) / w, 1.0 - (p.y - low.y) / h) }
+            if front { tri(mut s, base, base + 1, base + 2) } else { tri(mut s, base, base + 2, base + 1) }
+        }
+    }
+}
+
+/// The normal halfway between two edges that bend less than 35 degrees, else that of the edge itself.
+priv fn soften(own: V2, other: V2) -> V2 {
+    if own.x * other.x + own.y * other.y < 0.819 { return own }
+    let l = std.f64.hypot(own.x + other.x, own.y + other.y)
+    v2((own.x + other.x) / l, (own.y + other.y) / l)
+}
+
+priv fn scaled_line(c: Vec<V2>, k: f64, x: f64, y: f64) -> Vec<V2> { [v2(p.x * k + x, p.y * k + y) for p in c] }
+
+/// An SVG path made thick, its middle at 0, 0, 0.
+pub fn solid_path(d: str, depth: f64, bevel: f64, steps: u64, scale: f64) -> Option<Solid> {
+    let path = svg.path_buf_new(64)
+    let bytes = std.bytes.of_str(d)
+    svg.parse_path_d(bytes.view_of(), svg.Span { start: 0, end: bytes.len() }, mut path)
+    let lines = outlines_of(path)
+    if lines.len() == 0 { return .None }
+    let (low, high) = (lines[0][0], lines[0][0])
+    for c in lines { for p in c { low = v2(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y)); high = v2(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y)) } }
+    let (x, y) = (-(low.x + high.x) * 0.5 * scale, -(low.y + high.y) * 0.5 * scale)
+    let s = Solid {}
+    for shape in shapes_in([scaled_line(c, scale, x, y) for c in lines]) { thicken(mut s, shape, depth, bevel, steps) }
+    .Some(s)
+}
+
+/// `room` is 0 for text that starts at x = 0, 0.5 for centred and 1 for text that ends there. Fails with the first letter the
+/// font lacks.
+priv fn solid_text(font: Font, words: str, size: f64, depth: f64, bevel: f64, spacing: f64, room: f64) -> Solid fails { SceneError } {
+    let s = Solid {}
+    let pen = 0.0
+    let lines: Vec<Vec<Vec<V2>>> = []
+    for c in words.chars() {
+        let glyph = font.glyph(c.to_u64())
+        if glyph == 0 { let letter = std.text.from_scalar(c); fail SceneError { message: "The font has no letter \"$letter\"" } }
+        let path = svg.path_buf_new(32)
+        font.outline(glyph, size, pen, 0.0, mut path)
+        lines.push(outlines_of(path))
+        pen += font.advance(glyph) * size + spacing
+    }
+    let x = -(pen - spacing) * room
+    for letter in lines { for shape in shapes_in([scaled_line(c, 1.0, x, 0.0) for c in letter]) { thicken(mut s, shape, depth, bevel, 2) } }
+    s
+}

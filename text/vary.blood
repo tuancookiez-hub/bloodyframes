@@ -1,0 +1,231 @@
+/// Variable fonts: one file holding every weight between two ends. Reads `fvar`, `avar`, `gvar` and `HVAR`.
+namespace bloodyframes
+
+/// Places a style on the font's axes, each from -1 to 1, or nothing when it is the design in the file.
+priv fn axes_for(f: Font, st: TextStyle) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if f.at.fvar == 0 { return out }
+    let d = f.data.view_of()
+    let list = f.at.fvar + u16_at(d, f.at.fvar + 4)
+    let moved = false
+    for i in 0..u16_at(d, f.at.fvar + 8) {
+        let at = list + i * u16_at(d, f.at.fvar + 10)
+        let (low, usual, high) = (fixed_at(d, at + 4), fixed_at(d, at + 8), fixed_at(d, at + 12))
+        let want = match u32_at(d, at) {
+            0x7767_6874 => st.weight.to_f64()
+            0x7764_7468 => st.stretch
+            0x6F70_737A => st.size
+            0x6974_616C => if st.italic { 1.0 } else { 0.0 }
+            0x736C_6E74 => if st.italic { -12.0 } else { 0.0 }
+            _ => usual
+        }
+        let v = std.f64.min(std.f64.max(want, low), high)
+        let n = if v < usual { (v - usual) / (usual - low) } else if v > usual { (v - usual) / (high - usual) } else { 0.0 }
+        if n != 0.0 { moved = true }
+        out.push(n)
+    }
+    if !moved { out.clear(); return out }
+    bend_axes(d, f.at.avar, mut out)
+    out
+}
+
+priv fn fixed_at(d: [u8], at: u64) -> f64 { i32_at(d, at).to_f64() / 65536.0 }
+
+/// `avar` bends each axis so that even steps look even.
+priv fn bend_axes(d: [u8], avar: u64, mut axes: Vec<f64>) {
+    if avar == 0 || u16_at(d, avar + 6) != axes.len() { return }
+    let at = avar + 8
+    for i in 0..axes.len() {
+        let n = u16_at(d, at)
+        at += 2
+        for k in 1..n {
+            let (a, b) = (f2dot14(d, at + (k - 1) * 4), f2dot14(d, at + k * 4))
+            if axes[i] < a || axes[i] > b || b <= a { continue }
+            let (from, to) = (f2dot14(d, at + (k - 1) * 4 + 2), f2dot14(d, at + k * 4 + 2))
+            axes[i] = from + (axes[i] - a) / (b - a) * (to - from)
+            break
+        }
+        at += n * 4
+    }
+}
+
+/// How much of a change that starts at `low`, is whole at `peak` and ends at `high` applies at `v`.
+priv fn axis_share(v: f64, low: f64, peak: f64, high: f64) -> f64 {
+    if peak == 0.0 || v == peak || low > peak || peak > high || (low < 0.0 && high > 0.0) { return 1.0 }
+    if v <= low || v >= high { return 0.0 }
+    if v < peak { (v - low) / (peak - low) } else { (high - v) / (high - peak) }
+}
+
+/// A change from an item variation store, which `HVAR` and `GDEF` share.
+priv fn store_change(d: [u8], store: u64, outer: u64, inner: u64, axes: [f64]) -> f64 {
+    if outer >= u16_at(d, store + 6) || axes.len == 0 { return 0.0 }
+    let regions = store + u32_at(d, store + 2)
+    let block = store + u32_at(d, store + 8 + outer * 4)
+    let (shorts, count) = (u16_at(d, block + 2), u16_at(d, block + 4))
+    if inner >= u16_at(d, block) { return 0.0 }
+    let (big, words) = (shorts & 0x8000 != 0, shorts & 0x7FFF)
+    let (wide, narrow): (u64, u64) = if big { (4, 2) } else { (2, 1) }
+    if words > count { return 0.0 }
+    let at = block + 6 + count * 2 + inner * (words * wide + (count - words) * narrow)
+    let sum = 0.0
+    for r in 0..count {
+        let step = if r < words { if big { i32_at(d, at) } else { i16_at(d, at) } } else if big { i16_at(d, at) } else { i8_at(d, at) }
+        at += if r < words { wide } else { narrow }
+        if step == 0 { continue }
+        let zone = regions + 4 + u16_at(d, block + 6 + r * 2) * axes.len * 6
+        let share = 1.0
+        for a in 0..axes.len { share = share * axis_share(axes[a], f2dot14(d, zone + a * 6), f2dot14(d, zone + a * 6 + 2), f2dot14(d, zone + a * 6 + 4)) }
+        sum += share * step.to_f64()
+    }
+    sum
+}
+
+/// How much wider `glyph` is at `axes` than as designed, in font units.
+priv fn advance_change(f: Font, glyph: u64, axes: [f64]) -> f64 {
+    let d = f.data.view_of()
+    if f.at.hvar != 0 {
+        let (outer, inner): (u64, u64) = (0, glyph)
+        let map = u32_at(d, f.at.hvar + 8)
+        if map != 0 {
+            let at = f.at.hvar + map
+            let long = at < d.len && d[at] == 1u8
+            let format = if at + 1 < d.len { d[at + 1].to_u64() } else { 0 }
+            let (count, list) = if long { (u32_at(d, at + 2), at + 6) } else { (u16_at(d, at + 2), at + 4) }
+            let (size, bits) = (((format >> 4) & 3) + 1, (format & 15) + 1)
+            if count == 0 { return 0.0 }
+            let entry = list + (if glyph < count { glyph } else { count - 1 }) * size
+            let v: u64 = 0
+            for i in 0..size { if entry + i < d.len { v = (v << 8) | d[entry + i].to_u64() } }
+            outer = v >> bits
+            inner = v & ((1u64 << bits) - 1)
+        }
+        return store_change(d, f.at.hvar + u32_at(d, f.at.hvar + 4), outer, inner, axes)
+    }
+    // Without HVAR the change is in the glyph itself, on two points after the last real one.
+    let .Some(g) = glyph_data(f, glyph) else { return 0.0 }
+    let pts = if i16_at(d, g) < 0 { GlyphPoints { on: [], xs: [], ys: [], ends: [] } } else { simple_points(d, g) }
+    if i16_at(d, g) < 0 { for part in parts_at(d, g + 10) { pts.on.push(true); pts.xs.push(part.place.dx); pts.ys.push(part.place.dy) } }
+    vary_points(f, glyph, axes, mut pts)
+}
+
+/// Moves the points of `glyph` to `axes`. Returns the change of its advance.
+priv fn vary_points(f: Font, glyph: u64, axes: [f64], mut pts: GlyphPoints) -> f64 {
+    let d = f.data.view_of()
+    let gvar = f.at.gvar
+    if gvar == 0 || u16_at(d, gvar + 4) != axes.len || glyph >= u16_at(d, gvar + 12) { return 0.0 }
+    let (from, to) = if u16_at(d, gvar + 14) & 1 != 0 { (u32_at(d, gvar + 20 + glyph * 4), u32_at(d, gvar + 24 + glyph * 4)) } else { (u16_at(d, gvar + 20 + glyph * 2) * 2, u16_at(d, gvar + 22 + glyph * 2) * 2) }
+    if to <= from { return 0.0 }
+    let start = gvar + u32_at(d, gvar + 16) + from
+    let shared_peaks = gvar + u32_at(d, gvar + 8)
+    let real = pts.xs.len()
+    let (count, tuples) = (real + 4, u16_at(d, start))
+    let (old_x, old_y) = (pts.xs.clone(), pts.ys.clone())
+    let head = start + 4
+    let body = start + u16_at(d, start + 2)
+    let shared: Option<Vec<u64>> = .None
+    if tuples & 0x8000 != 0 { shared = packed_points(d, mut body) }
+    let wider = 0.0
+    for _t in 0..tuples & 0xFFF {
+        let (size, kind) = (u16_at(d, head), u16_at(d, head + 2))
+        head += 4
+        let peak = shared_peaks + (kind & 0xFFF) * axes.len * 2
+        if kind & 0x8000 != 0 { peak = head; head += axes.len * 2 }
+        let middle = head
+        if kind & 0x4000 != 0 { head += axes.len * 4 }
+        let share = 1.0
+        for a in 0..axes.len {
+            let top = f2dot14(d, peak + a * 2)
+            let (low, high) = if kind & 0x4000 != 0 { (f2dot14(d, middle + a * 2), f2dot14(d, middle + (axes.len + a) * 2)) } else { (std.f64.min(top, 0.0), std.f64.max(top, 0.0)) }
+            share = share * axis_share(axes[a], low, top, high)
+        }
+        let at = body
+        body += size
+        if share == 0.0 { continue }
+        let own: Option<Vec<u64>> = .None
+        if kind & 0x2000 != 0 { own = packed_points(d, mut at) }
+        let which: Option<Vec<u64>> = if kind & 0x2000 != 0 { own.clone() } else { shared.clone() }
+        let n = if which is .Some(w) { w.len() } else { count }
+        let dx = packed_steps(d, mut at, n)
+        let dy = packed_steps(d, mut at, n)
+        if which is .Some(w) {
+            let (all_x, all_y) = (Vec.filled<f64>(count, 0.0), Vec.filled<f64>(count, 0.0))
+            let known = Vec.filled<bool>(count, false)
+            for i in 0..n { if w[i] < count { all_x[w[i]] = dx[i]; all_y[w[i]] = dy[i]; known[w[i]] = true } }
+            let first: u64 = 0
+            for last in pts.ends {
+                if last < real && last >= first {
+                    spread_steps(old_x.view_of(), known.view_of(), first, last, mut all_x)
+                    spread_steps(old_y.view_of(), known.view_of(), first, last, mut all_y)
+                }
+                first = last + 1
+            }
+            for i in 0..real { pts.xs[i] += all_x[i] * share; pts.ys[i] += all_y[i] * share }
+            wider += (all_x[real + 1] - all_x[real]) * share
+        } else {
+            for i in 0..real { pts.xs[i] += dx[i] * share; pts.ys[i] += dy[i] * share }
+            wider += (dx[real + 1] - dx[real]) * share
+        }
+    }
+    wider
+}
+
+/// Point numbers, or `None` for every point.
+priv fn packed_points(d: [u8], mut at: u64) -> Option<Vec<u64>> {
+    if at >= d.len { return .None }
+    let n = d[at].to_u64()
+    at += 1
+    if n == 0 { return .None }
+    if n & 0x80 != 0 && at < d.len { n = ((n & 0x7F) << 8) | d[at].to_u64(); at += 1 }
+    let out = Vec.with_capacity<u64>(n)
+    let v: u64 = 0
+    while out.len() < n && at < d.len {
+        let run = d[at].to_u64()
+        at += 1
+        for _i in 0..(run & 0x7F) + 1 {
+            if out.len() == n || at >= d.len { break }
+            if run & 0x80 != 0 { v += u16_at(d, at); at += 2 } else { v += d[at].to_u64(); at += 1 }
+            out.push(v)
+        }
+    }
+    .Some(out)
+}
+
+priv fn packed_steps(d: [u8], mut at: u64, n: u64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(n)
+    while out.len() < n && at < d.len {
+        let run = d[at].to_u64()
+        at += 1
+        for _i in 0..(run & 0x3F) + 1 {
+            if out.len() == n { break }
+            if run & 0x80 != 0 { out.push(0.0) }
+            else if run & 0x40 != 0 { out.push(i16_at(d, at).to_f64()); at += 2 }
+            else { out.push(i8_at(d, at).to_f64()); at += 1 }
+        }
+    }
+    while out.len() < n { out.push(0.0) }
+    out
+}
+
+/// Points the font left out follow their neighbours on the same contour, `first..=last`.
+priv fn spread_steps(old: [f64], known: [bool], first: u64, last: u64, mut steps: Vec<f64>) {
+    let n = last - first + 1
+    let start = first
+    while start <= last && !known[start] { start += 1 }
+    if start > last { return }
+    let a = start
+    for _round in 0..n {
+        let b = if a == last { first } else { a + 1 }
+        while !known[b] { b = if b == last { first } else { b + 1 } }
+        let i = if a == last { first } else { a + 1 }
+        while i != b {
+            let (low, high) = if old[a] <= old[b] { (a, b) } else { (b, a) }
+            steps[i] = if old[a] == old[b] { if steps[a] == steps[b] { steps[a] } else { 0.0 } }
+                else if old[i] <= old[low] { steps[low] }
+                else if old[i] >= old[high] { steps[high] }
+                else { steps[low] + (old[i] - old[low]) / (old[high] - old[low]) * (steps[high] - steps[low]) }
+            i = if i == last { first } else { i + 1 }
+        }
+        a = b
+        if a == start { return }
+    }
+}

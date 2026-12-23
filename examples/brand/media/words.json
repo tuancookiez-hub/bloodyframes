@@ -1,0 +1,10 @@
+{ "cues": [{ "start": 0, "end": 4, "words": [
+  { "text": "every", "start": 0.3, "end": 0.7 },
+  { "text": "word", "start": 0.7, "end": 1.1 },
+  { "text": "lights", "start": 1.1, "end": 1.6 },
+  { "text": "up", "start": 1.6, "end": 2.0 },
+  { "text": "when", "start": 2.2, "end": 2.5 },
+  { "text": "it", "start": 2.5, "end": 2.7 },
+  { "text": "is", "start": 2.7, "end": 2.9 },
+  { "text": "said", "start": 2.9, "end": 3.6 }
+] }] }

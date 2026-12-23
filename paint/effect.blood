@@ -1,0 +1,572 @@
+/// SVG filters on the processor. Every step reads and writes whole sheets of premultiplied pixels.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+priv enum Input { Source, SourceAlpha, Before(u64), Nothing }
+
+@derive(Copy, Eq)
+priv enum Mixing { Over, In, Out, Atop, Xor, Lighter }
+
+@derive(Copy)
+priv enum Lamp {
+    Far { x: f64, y: f64, z: f64 },
+    Point { x: f64, y: f64, z: f64 },
+    Spot { x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, focus: f64, edge: f64 },
+}
+
+priv enum StepKind {
+    Blur { x: f64, y: f64 },
+    Move { x: f64, y: f64 },
+    Flood { color: u32 },
+    Blend { mode: Blend },
+    Composite { how: Mixing },
+    Arithmetic { k1: f64, k2: f64, k3: f64, k4: f64 },
+    Merge { inputs: Vec<Input> },
+    Shadow { x: f64, y: f64, across: f64, down: f64, color: u32 },
+    /// Twenty numbers: four rows of red, green, blue, alpha and a constant.
+    Matrix { m: Vec<f64> },
+    /// Four tables of 256: red, green, blue, alpha.
+    Curves { table: Vec<u8> },
+    Grow { x: u64, y: u64, thin: bool },
+    Tile { from: Area },
+    Noise { grid: Noise, inv: svg.Transform, fx: f64, fy: f64, octaves: u64, fractal: bool, stitch: Option<svg.BBox> },
+    Convolve { cols: u64, rows: u64, kernel: Vec<f64>, bias: f64, tx: u64, ty: u64, edge: u64, keep_alpha: bool },
+    Displace { x: f64, y: f64, across: u32, down: u32 },
+    Light { lamp: Lamp, surface: f64, strength: f64, shine: Option<f64>, color: u32 },
+    /// Runs of `nested`, for feImage.
+    Drawn { from: u64, to: u64 },
+}
+
+/// `linear_b` is the space the second input is read in, which only displacement keeps apart.
+priv struct Step { kind: StepKind, a: Input, b: Input, area: Area, linear: bool, linear_b: bool }
+
+priv struct Effect {
+    bounds: Area,
+    steps: Vec<Step>,
+    /// How far a pixel can be moved or smeared, and whether that can't be bounded.
+    reach_x: i64, reach_y: i64, far: bool,
+}
+
+/// One step's result. `linear` pixels are linearRGB, the others sRGB.
+priv struct Pixels { data: Vec<u8>, linear: bool }
+
+priv fn to_linear(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) } }
+priv fn to_srgb(v: f64) -> f64 { if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055 } }
+
+priv fn curve(linear: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..256 { let v = i.to_f64() / 255.0; out.push(byte_of(if linear { to_linear(v) } else { to_srgb(v) })) }
+    out
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn straight(px: u32) -> (u32, u32, u32, u32) {
+    let a = px >> 24u32
+    let (r, g, b) = (px & 255u32, (px >> 8u32) & 255u32, (px >> 16u32) & 255u32)
+    if a == 255u32 || a == 0u32 { return (r, g, b, a) }
+    let half = a / 2u32
+    (std.num.min((r * 255u32 + half) / a, 255u32), std.num.min((g * 255u32 + half) / a, 255u32), std.num.min((b * 255u32 + half) / a, 255u32), a)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn joined(r: u32, g: u32, b: u32, a: u32) -> u32 {
+    let px = r | (g << 8u32) | (b << 16u32)
+    if a == 255u32 { px | 0xFF00_0000u32 } else { (faded(px, a) & 0x00FF_FFFFu32) | (a << 24u32) }
+}
+
+/// Premultiplied channels to a pixel; no colour may exceed its alpha.
+@overflow(wrap)
+priv fn packed(v: [u32; 4]) -> u32 { std.num.min(v[0], v[3]) | (std.num.min(v[1], v[3]) << 8u32) | (std.num.min(v[2], v[3]) << 16u32) | (v[3] << 24u32) }
+
+/// The pixel at (`x`, `y`), which may lie outside: clear there, the nearest, or wrapped, for `edge` 0, 1, 2.
+priv fn peek(src: [u8], w: u64, h: u64, x: i64, y: i64, edge: u64) -> u32 {
+    let (wide, high) = (w.to_i64(), h.to_i64())
+    if edge == 0 && (x < 0 || y < 0 || x >= wide || y >= high) { return 0u32 }
+    std.bytes.load_u32_le(src, (held(y, high, edge == 2) * w + held(x, wide, edge == 2)) * 4)
+}
+
+/// Runs every pixel through four tables, colours unmultiplied.
+@overflow(wrap)
+priv fn through(mut d: [u8], red: [u8], green: [u8], blue: [u8], alpha: [u8]) {
+    let i: u64 = 0
+    while i + 4 <= d.len {
+        let (r, g, b, a) = straight(std.bytes.load_u32_le(d, i))
+        let out = joined(red[r.to_u64()].to_u32(), green[g.to_u64()].to_u32(), blue[b.to_u64()].to_u32(), alpha[a.to_u64()].to_u32())
+        std.bytes.store_u32_le_slice(mut d, i, out)
+        i += 4
+    }
+}
+
+priv fn recolor(mut d: Vec<u8>, linear: bool) {
+    let c = curve(linear)
+    let same = Vec.from_fn(256) { i => i.to_u8() }
+    through(mut d.slice_mut(0, d.len()), c, c, c, same)
+}
+
+/// Clears what lies outside `keep`.
+priv fn keep_inside(mut d: Vec<u8>, here: Area, keep: Area) {
+    let k = keep.meet(here)
+    if k == here { return }
+    let wide = here.width() * 4
+    for y in here.y0..here.y1 {
+        let row = (y - here.y0).to_u64() * wide
+        if k.is_empty() || y < k.y0 || y >= k.y1 { fill_pixels(mut d.slice_mut(row, row + wide), 0u32); continue }
+        fill_pixels(mut d.slice_mut(row, row + (k.x0 - here.x0).to_u64() * 4), 0u32)
+        fill_pixels(mut d.slice_mut(row + (k.x1 - here.x0).to_u64() * 4, row + wide), 0u32)
+    }
+}
+
+/// A copy of what `from` names, in the colour space asked for.
+priv fn read_input(source: Pixels, done: Vec<Pixels>, from: Input, linear: bool) -> Vec<u8> {
+    match from {
+        .Nothing => { Vec.filled<u8>(source.data.len(), 0u8) }
+        .SourceAlpha => {
+            let out = source.data.clone()
+            only_alpha(mut out)
+            out
+        }
+        .Source => tinted(source, linear),
+        .Before(n) => tinted(done[n], linear),
+    }
+}
+
+@overflow(wrap)
+priv fn only_alpha(mut d: Vec<u8>) {
+    let n = d.len()
+    let s = d.slice_mut(0, n)
+    let i: u64 = 0
+    while i + 4 <= n { std.bytes.store_u32_le_slice(mut s, i, std.bytes.load_u32_le(s, i) & 0xFF00_0000u32); i += 4 }
+}
+
+priv fn tinted(from: Pixels, linear: bool) -> Vec<u8> {
+    let out = from.data.clone()
+    if from.linear != linear { recolor(mut out, linear) }
+    out
+}
+
+/// Draws a layer's body with room around it and runs it through its filters. The result covers `area`.
+priv fn paint_effects(mut p: Painter, l: Layer, area: Area) -> Sheet {
+    let here = area
+    for i in l.effects_from..l.effects_to {
+        let e = p.effects[i]
+        // A step that needs everything gets it, within reason.
+        here = if e.far { here.join(e.bounds.meet(area.grow(4096, 4096))) } else { here.grow(e.reach_x, e.reach_y) }
+    }
+    let drawn = paint_nested(mut p, l.from, l.to, here)
+    let now = Pixels { data: move drawn.canvas.pixels, linear: false }
+    for i in l.effects_from..l.effects_to {
+        // Out of the painter while it runs, since a step may draw.
+        let e = std.mem.replace(mut p.effects[i], Effect { bounds: NO_AREA, steps: [], reach_x: 0, reach_y: 0, far: false })
+        keep_inside(mut now.data, here, e.bounds)
+        let done: Vec<Pixels> = []
+        for st in e.steps {
+            let out = run_step(mut p, st, now, done, here)
+            keep_inside(mut out, here, st.area.meet(e.bounds))
+            done.push(Pixels { data: out, linear: st.linear })
+        }
+        if done.try_pop() is .Some(last) {
+            now = last
+            if now.linear { recolor(mut now.data, false); now.linear = false }
+        }
+        p.effects[i] = e
+    }
+    let s = Sheet { canvas: svg.Canvas { width: here.width(), height: here.height(), pixels: move now.data }, x: here.x0, y: here.y0 }
+    if here == area { return s }
+    let out = take_sheet(mut p, area)
+    let wide = area.width() * 4
+    for y in area.y0..area.y1 {
+        let (to, from) = (out.offset(area, y), s.offset(area, y))
+        copy_pixels(mut out.canvas.pixels.slice_mut(to, to + wide), 0, s.canvas.pixels, from, wide)
+    }
+    give_back(mut p, move s)
+    out
+}
+
+priv fn run_step(mut p: Painter, st: Step, source: Pixels, done: Vec<Pixels>, here: Area) -> Vec<u8> {
+    let (w, h) = (here.width(), here.height())
+    match st.kind {
+        .Blur { x, y } => {
+            let out = read_input(source, done, st.a, st.linear)
+            blur(mut out, w, h, x, y)
+            out
+        }
+        .Move { x, y } => moved(read_input(source, done, st.a, st.linear), w, h, x, y),
+        .Flood { color } => {
+            let out = Vec.filled<u8>(w * h * 4, 0u8)
+            fill_pixels(mut out.slice_mut(0, w * h * 4), color)
+            out
+        }
+        .Blend { mode } => {
+            let out = read_input(source, done, st.b, st.linear)
+            let top = read_input(source, done, st.a, st.linear)
+            if mode is .Normal { lay_row(mut out.slice_mut(0, out.len()), top, 255u32) } else { mix_row(mut out.slice_mut(0, out.len()), top, 255u32, mode) }
+            out
+        }
+        .Composite { how } => {
+            let out = read_input(source, done, st.b, st.linear)
+            compose(mut out.slice_mut(0, out.len()), read_input(source, done, st.a, st.linear), how)
+            out
+        }
+        .Arithmetic { k1, k2, k3, k4 } => {
+            let out = read_input(source, done, st.b, st.linear)
+            let top = read_input(source, done, st.a, st.linear)
+            for i in 0..w * h {
+                let (a, b) = (std.bytes.load_u32_le(top, i * 4), std.bytes.load_u32_le(out, i * 4))
+                let v = [0u32; 4]
+                for n in 0..4 {
+                    let shift = n.to_u32() * 8u32
+                    let (x, y) = (((a >> shift) & 255u32).to_f64() / 255.0, ((b >> shift) & 255u32).to_f64() / 255.0)
+                    v[n] = byte_of(k1 * x * y + k2 * x + k3 * y + k4).to_u32()
+                }
+                out.put_u32_le(i * 4, packed(v))
+            }
+            out
+        }
+        .Merge { inputs } => {
+            let out = Vec.filled<u8>(w * h * 4, 0u8)
+            for one in inputs { lay_row(mut out.slice_mut(0, out.len()), read_input(source, done, one, st.linear), 255u32) }
+            out
+        }
+        .Shadow { x, y, across, down, color } => {
+            let top = read_input(source, done, st.a, st.linear)
+            let out = moved(top.clone(), w, h, x, y)
+            blur(mut out, w, h, across, down)
+            let n = out.len()
+            for i in 0..w * h { out.put_u32_le(i * 4, faded(color, std.bytes.load_u32_le(out, i * 4) >> 24u32)) }
+            lay_row(mut out.slice_mut(0, n), top, 255u32)
+            out
+        }
+        .Matrix { m } => {
+            let out = read_input(source, done, st.a, st.linear)
+            matrixed(mut out.slice_mut(0, out.len()), m)
+            out
+        }
+        .Curves { table } => {
+            let out = read_input(source, done, st.a, st.linear)
+            let t = table.view_of()
+            through(mut out.slice_mut(0, out.len()), t[0..256], t[256..512], t[512..768], t[768..1024])
+            out
+        }
+        .Grow { x, y, thin } => {
+            let out = read_input(source, done, st.a, st.linear)
+            widen(mut out, w, h, x, y, thin)
+            out
+        }
+        .Tile { from } => tiled(read_input(source, done, st.a, st.linear), here, from.meet(here)),
+        .Noise { grid, inv, fx, fy, octaves, fractal, stitch } => {
+            let out = Vec.filled<u8>(w * h * 4, 0u8)
+            let live = st.area.meet(here)
+            for y in live.y0..live.y1 {
+                for x in live.x0..live.x1 {
+                    // Browsers sample at the pixel's centre and then half a unit further.
+                    let q = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+                    out.put_u32_le(((y - here.y0).to_u64() * w + (x - here.x0).to_u64()) * 4, grid.color(q.x + 0.5, q.y + 0.5, fx, fy, octaves, fractal, stitch))
+                }
+            }
+            out
+        }
+        .Convolve { cols, rows, kernel, bias, tx, ty, edge, keep_alpha } => {
+            let src = read_input(source, done, st.a, st.linear)
+            let out = Vec.filled<u8>(w * h * 4, 0u8)
+            for y in 0..h {
+                for x in 0..w {
+                    let sum = [0.0f64; 4]
+                    for j in 0..rows {
+                        for i in 0..cols {
+                            let k = kernel[(rows - 1 - j) * cols + (cols - 1 - i)]
+                            if k == 0.0 { continue }
+                            let c = peek(src, w, h, x.to_i64() - tx.to_i64() + i.to_i64(), y.to_i64() - ty.to_i64() + j.to_i64(), edge)
+                            if keep_alpha {
+                                let (r, g, b, _) = straight(c)
+                                sum[0] += r.to_f64() * k; sum[1] += g.to_f64() * k; sum[2] += b.to_f64() * k
+                            } else { for n in 0..4 { sum[n] += ((c >> (n.to_u32() * 8u32)) & 255u32).to_f64() * k } }
+                        }
+                    }
+                    let v = [0u32; 4]
+                    for n in 0..4 { v[n] = byte_of(sum[n] / 255.0 + bias).to_u32() }
+                    let px = if keep_alpha { joined(v[0], v[1], v[2], src[(y * w + x) * 4 + 3].to_u32()) } else { packed(v) }
+                    out.put_u32_le((y * w + x) * 4, px)
+                }
+            }
+            out
+        }
+        .Displace { x, y, across, down } => {
+            let src = read_input(source, done, st.a, st.linear)
+            let map = read_input(source, done, st.b, st.linear_b)
+            let out = Vec.filled<u8>(w * h * 4, 0u8)
+            for py in 0..h {
+                for px in 0..w {
+                    let (r, g, b, a) = straight(std.bytes.load_u32_le(map, (py * w + px) * 4))
+                    let pick = [r, g, b, a]
+                    let sx = std.f64.floor(px.to_f64() + 0.5 + x * (pick[across.to_u64()].to_f64() / 255.0 - 0.5)).to_i64()
+                    let sy = std.f64.floor(py.to_f64() + 0.5 + y * (pick[down.to_u64()].to_f64() / 255.0 - 0.5)).to_i64()
+                    if sx >= 0 && sy >= 0 && sx < w.to_i64() && sy < h.to_i64() { out.put_u32_le((py * w + px) * 4, std.bytes.load_u32_le(src, (sy.to_u64() * w + sx.to_u64()) * 4)) }
+                }
+            }
+            out
+        }
+        .Light { lamp, surface, strength, shine, color } => lit(read_input(source, done, st.a, st.linear), here, st.area, lamp, surface, strength, shine, color, st.linear),
+        .Drawn { from, to } => {
+            let s = paint_nested(mut p, from, to, here)
+            if st.linear { recolor(mut s.canvas.pixels, true) }
+            move s.canvas.pixels
+        }
+    }
+}
+
+/// Slides a picture; a shift between pixels blends neighbours.
+priv fn moved(move src: Vec<u8>, w: u64, h: u64, x: f64, y: f64) -> Vec<u8> {
+    if x == 0.0 && y == 0.0 { return src }
+    // A clear border, so what slides in from outside is clear and not the edge pixel again.
+    let pad = Picture { width: w + 2, height: h + 2, pixels: Vec.filled<u8>((w + 2) * (h + 2) * 4, 0u8) }
+    for row in 0..h { copy_pixels(mut pad.pixels.slice_mut(0, pad.pixels.len()), ((row + 1) * (w + 2) + 1) * 4, src, row * w * 4, w * 4) }
+    let lie = Lie { inv: svg.tf_translate(1.0 - x, 1.0 - y), smooth: true, wrap: false }
+    for row in 0..h { picture_row(pad, lie, 0, row.to_i64(), mut src.slice_mut(row * w * 4, (row + 1) * w * 4)) }
+    src
+}
+
+@overflow(wrap)
+priv fn compose(mut out: [u8], top: [u8], how: Mixing) {
+    let i: u64 = 0
+    while i + 4 <= out.len {
+        let (a, b) = (std.bytes.load_u32_le(top, i), std.bytes.load_u32_le(out, i))
+        let (ka, kb) = (a >> 24u32, b >> 24u32)
+        let px = match how {
+            .Over => over(b, a),
+            .In => faded(a, kb),
+            .Out => faded(a, 255u32 - kb),
+            .Atop => faded(a, kb) + faded(b, 255u32 - ka),
+            .Xor => faded(a, 255u32 - kb) + faded(b, 255u32 - ka),
+            .Lighter => blend_px(.PlusLighter, b, a),
+        }
+        std.bytes.store_u32_le_slice(mut out, i, px)
+        i += 4
+    }
+}
+
+@overflow(wrap)
+priv fn matrixed(mut d: [u8], m: [f64]) {
+    let i: u64 = 0
+    let (last, answer) = (0u32, byte_px(m, 0u32))
+    while i + 4 <= d.len {
+        let px = std.bytes.load_u32_le(d, i)
+        if px != last { last = px; answer = byte_px(m, px) }
+        std.bytes.store_u32_le_slice(mut d, i, answer)
+        i += 4
+    }
+}
+
+priv fn byte_px(m: [f64], px: u32) -> u32 {
+    let (r, g, b, a) = straight(px)
+    let (x, y, z, w) = (r.to_f64() / 255.0, g.to_f64() / 255.0, b.to_f64() / 255.0, a.to_f64() / 255.0)
+    let v = [0u32; 4]
+    for n in 0..4 { v[n] = byte_of(m[n * 5] * x + m[n * 5 + 1] * y + m[n * 5 + 2] * z + m[n * 5 + 3] * w + m[n * 5 + 4]).to_u32() }
+    joined(v[0], v[1], v[2], v[3])
+}
+
+/// Keeps the larger (or with `thin` the smaller) of each byte and the one `step` later; past the end is 0.
+priv fn widen_once(mut d: [u8], step: u64, thin: bool) {
+    let n = d.len
+    let i: u64 = 0
+    while i + step + 32 <= n {
+        let (a, b) = (std.simd.u8x32.load(d, i), std.simd.u8x32.load(d, i + step))
+        std.simd.u8x32.store(if thin { std.simd.u8x32.min(a, b) } else { std.simd.u8x32.max(a, b) }, mut d, i)
+        i += 32
+    }
+    while i < n {
+        let b = if i + step < n { d[i + step] } else { 0u8 }
+        if (b > d[i]) != thin { d[i] = b }
+        i += 1
+    }
+}
+
+/// feMorphology: the largest or smallest value within `x` and `y` pixels. Windows double in size, so
+/// the radius hardly matters to the time.
+priv fn widen(mut d: Vec<u8>, w: u64, h: u64, x: u64, y: u64, thin: bool) {
+    if x == 0 && y == 0 { return }
+    // Room on every side, so windows never reach into the next row.
+    let (pw, ph) = (w + 2 * x, h + 2 * y)
+    let big = Vec.filled<u8>(pw * ph * 4, 0u8)
+    for r in 0..h { copy_pixels(mut big.slice_mut(0, big.len()), ((r + y) * pw + x) * 4, d, r * w * 4, w * 4) }
+    for r in y..y + h {
+        let row = big.slice_mut(r * pw * 4, (r + 1) * pw * 4)
+        let have: u64 = 1
+        while have < 2 * x + 1 { let step = std.num.min(have, 2 * x + 1 - have); widen_once(mut row, step * 4, thin); have += step }
+    }
+    let have: u64 = 1
+    while have < 2 * y + 1 { let step = std.num.min(have, 2 * y + 1 - have); widen_once(mut big.slice_mut(0, big.len()), step * pw * 4, thin); have += step }
+    for r in 0..h { copy_pixels(mut d.slice_mut(0, d.len()), r * w * 4, big, r * pw * 4, w * 4) }
+}
+
+priv fn tiled(src: Vec<u8>, here: Area, from: Area) -> Vec<u8> {
+    let out = Vec.filled<u8>(src.len(), 0u8)
+    if from.is_empty() { return out }
+    let (w, tw, th) = (here.width(), from.width().to_i64(), from.height().to_i64())
+    for y in here.y0..here.y1 {
+        let sy = (from.y0 - here.y0).to_u64() + held(y - from.y0, th, true)
+        for x in here.x0..here.x1 {
+            let sx = (from.x0 - here.x0).to_u64() + held(x - from.x0, tw, true)
+            out.put_u32_le(((y - here.y0).to_u64() * w + (x - here.x0).to_u64()) * 4, std.bytes.load_u32_le(src, (sy * w + sx) * 4))
+        }
+    }
+    out
+}
+
+/// The relief at (`x`, `y`). Past the edge it carries on level, as the spec's edge kernels do.
+priv fn height_at(src: [u8], w: u64, h: u64, x: i64, y: i64) -> f64 { src[(held(y, h.to_i64(), false) * w + held(x, w.to_i64(), false)) * 4 + 3].to_f64() / 255.0 }
+
+priv fn light_part(color: u32, shift: u32, linear: bool) -> f64 {
+    let v = ((color >> shift) & 255u32).to_f64() / 255.0
+    if linear { to_linear(v) } else { v }
+}
+
+/// How steep the relief is, by the spec's Sobel kernels.
+priv fn slope_at(src: [u8], w: u64, h: u64, x: i64, y: i64) -> (f64, f64) {
+    let (gx, gy): (f64, f64) = (0.0, 0.0)
+    for i in [-1i64, 0i64, 1i64] {
+        let k = if i == 0 { 0.5 } else { 0.25 }
+        gx += k * (height_at(src, w, h, x + 1, y + i) - height_at(src, w, h, x - 1, y + i))
+        gy += k * (height_at(src, w, h, x + i, y + 1) - height_at(src, w, h, x + i, y - 1))
+    }
+    (gx, gy)
+}
+
+/// feDiffuseLighting, or with `shine` feSpecularLighting: the input's alpha is a relief lit by `lamp`.
+priv fn lit(src: Vec<u8>, here: Area, live: Area, lamp: Lamp, surface: f64, strength: f64, shine: Option<f64>, color: u32, linear: bool) -> Vec<u8> {
+    let out = Vec.filled<u8>(src.len(), 0u8)
+    let (w, h) = (here.width(), here.height())
+    let (red, green, blue) = (light_part(color, 0u32, linear), light_part(color, 8u32, linear), light_part(color, 16u32, linear))
+    let a = live.meet(here)
+    for py in a.y0..a.y1 {
+        for px in a.x0..a.x1 {
+            let (x, y) = (px - here.x0, py - here.y0)
+            let (gx, gy) = slope_at(src, w, h, x, y)
+            let (nx, ny) = (-surface * gx, -surface * gy)
+            let nn = std.f64.sqrt(nx * nx + ny * ny + 1.0)
+            let (cx, cy, cz) = (px.to_f64() + 0.5, py.to_f64() + 0.5, surface * height_at(src, w, h, x, y))
+            let (lx, ly, lz): (f64, f64, f64) = match lamp {
+                .Far { x, y, z } => (x, y, z),
+                .Point { x, y, z } => (x - cx, y - cy, z - cz),
+                .Spot { x, y, z, .. } => (x - cx, y - cy, z - cz),
+            }
+            let ln = std.f64.sqrt(lx * lx + ly * ly + lz * lz)
+            if ln > 0.0 { lx = lx / ln; ly = ly / ln; lz = lz / ln }
+            let power = 1.0
+            if lamp is .Spot { dx, dy, dz, focus, edge, .. } {
+                let c = -(lx * dx + ly * dy + lz * dz)
+                power = if c <= 0.0 || c < edge { 0.0 } else { std.f64.pow(c, focus) }
+            }
+            let amount = if shine is .Some(e) {
+                let (hx, hy, hz) = (lx, ly, lz + 1.0)
+                let hn = std.f64.sqrt(hx * hx + hy * hy + hz * hz)
+                let c = if hn > 0.0 { (nx * hx + ny * hy + hz) / (nn * hn) } else { 0.0 }
+                strength * std.f64.pow(std.f64.max(c, 0.0), e) * power
+            } else { strength * std.f64.max((nx * lx + ny * ly + lz) / nn, 0.0) * power }
+            let (r, g, b) = (byte_of(amount * red).to_u32(), byte_of(amount * green).to_u32(), byte_of(amount * blue).to_u32())
+            let top = if shine.is_some() { std.num.max(r, std.num.max(g, b)) } else { 255u32 }
+            out.put_u32_le((y.to_u64() * w + x.to_u64()) * 4, r | (g << 8u32) | (b << 16u32) | (top << 24u32))
+        }
+    }
+    out
+}
+
+/// The lattice of feTurbulence, built exactly as the spec's sample code does, so a seed looks the
+/// same here as in a browser.
+pub struct Noise { lattice: Vec<u64>, slopes: Vec<f64> }
+
+priv const NOISE: u64 = 256
+
+priv fn next_seed(v: i64) -> i64 {
+    let r = 16807 * (v % 127773) - 2836 * (v / 127773)
+    if r <= 0 { r + 2147483647 } else { r }
+}
+
+pub fn Noise.new(seed: f64) -> Noise {
+    let s = std.f64.trunc(std.f64.clamp(seed, -2147483648.0, 2147483647.0)).to_i64()
+    if s <= 0 { s = -(s % 2147483646) + 1 }
+    if s > 2147483646 { s = 2147483646 }
+    let slopes: Vec<f64> = []
+    let lattice: Vec<u64> = []
+    for _k in 0..4 {
+        for _i in 0..NOISE {
+            s = next_seed(s)
+            let x = ((s % 512) - 256).to_f64() / 256.0
+            s = next_seed(s)
+            let y = ((s % 512) - 256).to_f64() / 256.0
+            let n = std.f64.sqrt(x * x + y * y)
+            slopes.push(if n > 0.0 { x / n } else { 0.0 })
+            slopes.push(if n > 0.0 { y / n } else { 0.0 })
+        }
+    }
+    for i in 0..NOISE { lattice.push(i) }
+    let i = NOISE - 1
+    while i > 0 {
+        s = next_seed(s)
+        lattice.swap(i, (s % 256).to_u64())
+        i -= 1
+    }
+    for i in 0..NOISE + 2 { lattice.push(lattice[i]) }
+    Noise { lattice, slopes }
+}
+
+/// Where tiles wrap when stitching.
+@derive(Copy)
+priv struct Seam { w: i64, h: i64, x: i64, y: i64 }
+
+priv fn low(v: i64) -> u64 { (v & 255).to_u64() }
+
+priv fn Noise.slope(n: Noise, channel: u64, cell: u64, x: f64, y: f64) -> f64 {
+    let k = (channel * NOISE + n.lattice[cell]) * 2
+    x * n.slopes[k] + y * n.slopes[k + 1]
+}
+
+/// The closest frequency to `f` that fits whole cells into `size`.
+priv fn fitting_layer(f: f64, size: f64) -> f64 {
+    if f == 0.0 || size <= 0.0 { return f }
+    let (lo, hi) = (std.f64.floor(size * f) / size, std.f64.ceil(size * f) / size)
+    if lo > 0.0 && f / lo < hi / f { lo } else { hi }
+}
+
+priv fn Noise.at(n: Noise, channel: u64, px: f64, py: f64, seam: Option<Seam>) -> f64 {
+    let (tx, ty) = (px + 4096.0, py + 4096.0)
+    let (bx, by) = (std.f64.floor(tx).to_i64(), std.f64.floor(ty).to_i64())
+    let (rx, ry) = (tx - bx.to_f64(), ty - by.to_f64())
+    let (bx1, by1) = (bx + 1, by + 1)
+    if seam is .Some(e) {
+        if bx >= e.x { bx -= e.w }
+        if bx1 >= e.x { bx1 -= e.w }
+        if by >= e.y { by -= e.h }
+        if by1 >= e.y { by1 -= e.h }
+    }
+    let (i, j) = (n.lattice[low(bx)], n.lattice[low(bx1)])
+    let (sx, sy) = (rx * rx * (3.0 - 2.0 * rx), ry * ry * (3.0 - 2.0 * ry))
+    let a = std.f64.lerp(n.slope(channel, i + low(by), rx, ry), n.slope(channel, j + low(by), rx - 1.0, ry), sx)
+    let b = std.f64.lerp(n.slope(channel, i + low(by1), rx, ry - 1.0), n.slope(channel, j + low(by1), rx - 1.0, ry - 1.0), sx)
+    std.f64.lerp(a, b, sy)
+}
+
+priv fn Noise.color(n: Noise, x: f64, y: f64, fx: f64, fy: f64, octaves: u64, fractal: bool, stitch: Option<svg.BBox>) -> u32 {
+    let v = [0.0f64; 4]
+    let (ax, ay) = (fx, fy)
+    let seam: Option<Seam> = .None
+    if stitch is .Some(b) {
+        ax = fitting_layer(fx, b.max_x - b.min_x)
+        ay = fitting_layer(fy, b.max_y - b.min_y)
+        let (w, h) = (((b.max_x - b.min_x) * ax + 0.5).to_i64(), ((b.max_y - b.min_y) * ay + 0.5).to_i64())
+        seam = .Some(Seam { w, h, x: 4096 + w, y: 4096 + h })
+    }
+    for c in 0..4 {
+        let (px, py, ratio, sum): (f64, f64, f64, f64) = (x * ax, y * ay, 1.0, 0.0)
+        let edge = seam
+        for _o in 0..octaves {
+            let k = n.at(c, px, py, edge)
+            sum += (if fractal { k } else { std.f64.abs(k) }) / ratio
+            px = px * 2.0; py = py * 2.0; ratio = ratio * 2.0
+            if edge is .Some(e) { edge = .Some(Seam { w: e.w * 2, h: e.h * 2, x: e.x * 2 - 4096, y: e.y * 2 - 4096 }) }
+        }
+        v[c] = if fractal { (sum + 1.0) * 0.5 } else { sum }
+    }
+    joined(byte_of(v[0]).to_u32(), byte_of(v[1]).to_u32(), byte_of(v[2]).to_u32(), byte_of(v[3]).to_u32())
+}

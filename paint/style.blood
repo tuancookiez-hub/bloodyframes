@@ -1,0 +1,222 @@
+/// What elements inherit from their parents, and what they ask for themselves.
+namespace bloodyframes
+
+/// The document being drawn, and its fonts.
+@derive(Copy)
+priv struct Doc { t: view Tree, fonts: view Fonts }
+
+/// What a shape is painted with. `Server` is a gradient or pattern element.
+@derive(Copy)
+priv enum Source { Nothing, Color(svg.Rgba8), Server(u64), OuterFill, OuterStroke }
+
+/// Clip: only outlines count, in white. Measure: outlines too, to find a box.
+@derive(Copy, Eq)
+priv enum Mode { Draw, Clip, Measure }
+
+@derive(Copy, Eq)
+priv enum Anchor { Start, Middle, End }
+
+priv struct Style {
+    view: svg.Transform,
+    mode: Mode = .Draw,
+    /// The size percentages refer to.
+    wide: f64, high: f64,
+    /// Steps through `use`, patterns, masks and markers, which could go round in circles.
+    hops: u64 = 0,
+    color: svg.Rgba8,
+    fill: Source, stroke: Source,
+    fill_opacity: f64 = 1.0, stroke_opacity: f64 = 1.0,
+    fill_rule: svg.FillRule = .NonZero, clip_rule: svg.FillRule = .NonZero,
+    line: svg.StrokeStyle,
+    dashes: Vec<f64> = [], dash_shift: f64 = 0.0,
+    /// The stroke goes under the fill, and markers last or first: the three in order, as in `fsm`.
+    order: str = "fsm",
+    marker_start: u64 = NOWHERE, marker_mid: u64 = NOWHERE, marker_end: u64 = NOWHERE,
+    outer_fill: Source = .Nothing, outer_stroke: Source = .Nothing,
+    hidden: bool = false, crisp: bool = false, smooth: bool = true,
+    look: TextStyle,
+    word_gap: f64 = 0.0,
+    anchor: Anchor = .Start,
+    baseline: str = "", lift: f64 = 0.0,
+    lines: str = "",
+    keep_spaces: bool = false,
+}
+
+/// What an element does not pass on.
+priv struct Own {
+    gone: bool = false,
+    transform: str = "", origin: str = "", box: str = "",
+    opacity: f64 = 1.0,
+    clip: str = "", mask: str = "", filter: str = "",
+    blend: Blend = .Normal,
+    alone: bool = false,
+    /// The stroke keeps its width whatever the scale.
+    fixed: bool = false,
+}
+
+/// Needs a group of its own.
+priv fn is_special(o: Own) -> bool { o.opacity < 1.0 || o.clip != "" || o.mask != "" || o.filter != "" || !(o.blend is .Normal) || o.alone }
+
+priv fn first_style(wide: f64, high: f64) -> Style {
+    Style {
+        view: svg.tf_identity(), wide, high, color: svg.rgba_black(), fill: .Color(svg.rgba_black()), stroke: .Nothing,
+        line: svg.StrokeStyle { width: 1.0, cap: .Butt, join: .Miter, miter_limit: 4.0 },
+        look: TextStyle { family: "", size: 16.0 },
+    }
+}
+
+/// The length all other percentages refer to.
+priv fn diagonal(s: Style) -> f64 { std.f64.sqrt((s.wide * s.wide + s.high * s.high) * 0.5) }
+
+priv fn size_across(n: Node, s: Style, name: str, fallback: f64) -> f64 { if n.attr(name) is .Some(v) { length_of(v, s.wide, s.look.size) ?? fallback } else { fallback } }
+priv fn size_down(n: Node, s: Style, name: str, fallback: f64) -> f64 { if n.attr(name) is .Some(v) { length_of(v, s.high, s.look.size) ?? fallback } else { fallback } }
+priv fn size_any(n: Node, s: Style, name: str, fallback: f64) -> f64 { if n.attr(name) is .Some(v) { length_of(v, diagonal(s), s.look.size) ?? fallback } else { fallback } }
+
+/// The element `v` points at with `url(#id)`.
+priv fn target_of(d: Doc, v: str) -> u64 {
+    let .Some(name) = url_of(v) else { return NOWHERE }
+    d.t.ids.lookup(name) ?? NOWHERE
+}
+
+priv fn source_of(d: Doc, v: str, color: svg.Rgba8) -> Source {
+    let t = v.trim()
+    match t {
+        "none" => { return .Nothing }
+        "currentColor" | "currentcolor" => { return .Color(color) }
+        "context-fill" => { return .OuterFill }
+        "context-stroke" => { return .OuterStroke }
+        _ => {}
+    }
+    if t.starts_with("url(") {
+        let at = target_of(d, t)
+        if at != NOWHERE { return .Server(at) }
+        // `url(#gone) red` falls back to red.
+        let close = t.find(")") ?? { return .Nothing }
+        return if close + 1 < t.len() { source_of(d, t[close + 1..t.len()], color) } else { .Nothing }
+    }
+    if color_of(t) is .Some(c) { .Color(c) } else { .Nothing }
+}
+
+priv fn weight_from(v: str, from: u64) -> u64 {
+    match v {
+        "normal" => 400, "bold" => 700,
+        "bolder" => if from < 350 { 400 } else if from < 550 { 700 } else { 900 },
+        "lighter" => if from < 550 { 100 } else if from < 750 { 400 } else { 700 },
+        _ => { let n = std.num.parse_u64(v) ?? from; if n >= 1 && n <= 1000 { n } else { from } }
+    }
+}
+
+priv fn font_size_of(v: str, from: f64) -> f64 {
+    match v {
+        "xx-small" => 9.0, "x-small" => 10.0, "small" => 13.0, "medium" => 16.0, "large" => 18.0, "x-large" => 24.0, "xx-large" => 32.0,
+        "smaller" => from / 1.2, "larger" => from * 1.2,
+        _ => length_of(v, from, from) ?? from,
+    }
+}
+
+/// The style of `n` inside `from`, without its transform, and what it asks for itself.
+priv fn styled(d: Doc, n: Node, from: Style) -> (Style, Own) {
+    let s = from.clone()
+    let own = Own {}
+    s.lines = from.lines.clone()
+    // Others on the same element refer to these two, wherever they are written.
+    for a in n.attrs {
+        if a.name == "color" { if color_of(a.value) is .Some(c) { s.color = c } }
+        if a.name == "font-size" { s.look.size = font_size_of(a.value, from.look.size) }
+    }
+    for a in n.attrs {
+        let v = a.value
+        if v == "inherit" { continue }
+        match a.name {
+            "fill" => { s.fill = source_of(d, v, s.color) }
+            "stroke" => { s.stroke = source_of(d, v, s.color) }
+            "stroke-width" => { s.line.width = length_of(v, diagonal(s), s.look.size) ?? s.line.width }
+            "stroke-linecap" => { s.line.cap = match v { "round" => .Round, "square" => .Square, _ => .Butt } }
+            "stroke-linejoin" => { s.line.join = match v { "round" => .Round, "bevel" => .Bevel, _ => .Miter } }
+            "stroke-miterlimit" => { s.line.miter_limit = std.f64.max(number_of(v, 4.0), 1.0) }
+            "stroke-dasharray" => {
+                s.dashes = []
+                let sum: f64 = 0.0
+                let bad = false
+                for one in v.replace(",", " ").split(" ") {
+                    if one.trim() == "" { continue }
+                    let x: f64 = length_of(one, diagonal(s), s.look.size) ?? -1.0
+                    if x < 0.0 { bad = true }
+                    s.dashes.push(x)
+                    sum += x
+                }
+                if bad || sum <= 0.0 { s.dashes = [] }
+            }
+            "stroke-dashoffset" => { s.dash_shift = length_of(v, diagonal(s), s.look.size) ?? 0.0 }
+            "fill-opacity" => { s.fill_opacity = portion_of(v, 1.0) }
+            "stroke-opacity" => { s.stroke_opacity = portion_of(v, 1.0) }
+            "fill-rule" => { s.fill_rule = if v == "evenodd" { .EvenOdd } else { .NonZero } }
+            "clip-rule" => { s.clip_rule = if v == "evenodd" { .EvenOdd } else { .NonZero } }
+            "paint-order" => { s.order = order_of(v) }
+            "marker-start" => { s.marker_start = target_of(d, v) }
+            "marker-mid" => { s.marker_mid = target_of(d, v) }
+            "marker-end" => { s.marker_end = target_of(d, v) }
+            "visibility" => { s.hidden = v != "visible" }
+            "shape-rendering" => { s.crisp = v == "crispEdges" || v == "optimizeSpeed" }
+            "image-rendering" => { s.smooth = !(v == "pixelated" || v == "optimizeSpeed" || v == "crisp-edges") }
+            "font-family" => { s.look.family = v.clone() }
+            "font-weight" => { s.look.weight = weight_from(v, from.look.weight) }
+            "font-style" => { s.look.italic = v.starts_with("italic") || v.starts_with("oblique") }
+            "letter-spacing" => { s.look.spacing = if v == "normal" { 0.0 } else { length_of(v, s.look.size, s.look.size) ?? 0.0 } }
+            "word-spacing" => { s.word_gap = if v == "normal" { 0.0 } else { length_of(v, s.look.size, s.look.size) ?? 0.0 } }
+            "text-anchor" => { s.anchor = match v { "middle" => .Middle, "end" => .End, _ => .Start } }
+            "dominant-baseline" | "alignment-baseline" => { s.baseline = v.clone() }
+            "baseline-shift" => { s.lift = from.lift + (match v { "sub" => -from.look.size * 0.2, "super" => from.look.size * 0.4, "baseline" => 0.0, _ => length_of(v, from.look.size, from.look.size) ?? 0.0 }) }
+            // Lines go through everything inside, and an inner element can only add more.
+            "text-decoration" | "text-decoration-line" => { s.lines = if v == "none" { from.lines.clone() } else { "${from.lines} $v" } }
+            "xml:space" => { s.keep_spaces = v == "preserve" }
+            "white-space" => { s.keep_spaces = v == "pre" || v == "pre-wrap" || v == "break-spaces" }
+
+            "display" => { own.gone = v == "none" }
+            "transform" => { own.transform = v.clone() }
+            "transform-origin" => { own.origin = v.clone() }
+            "transform-box" => { own.box = v.clone() }
+            "opacity" => { own.opacity = portion_of(v, 1.0) }
+            "clip-path" => { own.clip = if v == "none" { "" } else { v.clone() } }
+            "mask" => { own.mask = if v == "none" { "" } else { v.clone() } }
+            "filter" => { own.filter = if v == "none" { "" } else { v.clone() } }
+            "mix-blend-mode" => { own.blend = blend_of(v) }
+            "isolation" => { own.alone = v == "isolate" }
+            "vector-effect" => { own.fixed = v == "non-scaling-stroke" }
+            _ => {}
+        }
+    }
+    (s, own)
+}
+
+priv fn order_of(v: str) -> str {
+    let out = ""
+    for w in v.split(" ") {
+        match w { "fill" => out.push("f"), "stroke" => out.push("s"), "markers" => out.push("m"), _ => {} }
+    }
+    for k in ["f", "s", "m"] { if !out.contains(k) { out.push(k) } }
+    out
+}
+
+priv fn origin_part(v: str, from: f64, size: f64, em: f64) -> f64 {
+    match v {
+        "left" | "top" => from,
+        "center" => from + size * 0.5,
+        "right" | "bottom" => from + size,
+        _ => from + (length_of(v, size, em) ?? 0.0),
+    }
+}
+
+/// `transform` about `transform-origin`, which is measured in `b`.
+priv fn turned_about(own: Own, b: svg.BBox, em: f64) -> svg.Transform {
+    let t = transform_of(own.transform)
+    if own.origin == "" { return t }
+    let parts = [w.clone() for w in own.origin.split(" ") if w != ""]
+    if parts.len() == 0 { return t }
+    let first = parts[0].clone()
+    let second = if parts.len() > 1 { parts[1].clone() } else { "center" }
+    // Words may come in either order: `top left`.
+    if first == "top" || first == "bottom" || second == "left" || second == "right" { let k = first; first = second; second = k }
+    let (x, y) = (origin_part(first, b.min_x, b.max_x - b.min_x, em), origin_part(second, b.min_y, b.max_y - b.min_y, em))
+    svg.tf_mul(svg.tf_mul(svg.tf_translate(x, y), t), svg.tf_translate(-x, -y))
+}

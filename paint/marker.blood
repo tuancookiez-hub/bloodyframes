@@ -1,0 +1,146 @@
+/// Markers: small drawings at the corners of a path.
+namespace bloodyframes
+
+/// A corner of a path, and the direction to draw a marker in, in degrees.
+@derive(Copy)
+priv struct Corner { x: f64, y: f64, turn: f64 }
+
+priv fn has_markers(s: Style) -> bool { s.marker_start != NOWHERE || s.marker_mid != NOWHERE || s.marker_end != NOWHERE }
+
+/// One corner while its two sides are being found; a zero vector means none. `inner` joints lie inside
+/// an arc, which is several curves but one command.
+@derive(Copy)
+priv struct Knot { x: f64, y: f64, ix: f64, iy: f64, ox: f64, oy: f64, inner: bool = false }
+
+/// Which drawing commands, counted from 1, end inside an arc.
+priv fn inside_arcs(d: str) -> Vec<u64> {
+    let b: [u8] = d
+    let out: Vec<u64> = []
+    let part = svg.path_buf_new(64)
+    let (letter, before): (u8, u64) = (0u8, 0)
+    for i in 0..b.len + 1 {
+        if i < b.len && (!is_letter(b[i]) || b[i] | 32u8 == 'e') { continue }
+        if letter | 32u8 == 'a' {
+            svg.parse_path_d(b, svg.Span { start: 0, end: i }, mut part)
+            for k in before + 1..part.cmds.len() { out.push(k) }
+        }
+        if i < b.len {
+            letter = b[i]
+            if letter | 32u8 == 'a' { svg.parse_path_d(b, svg.Span { start: 0, end: i }, mut part); before = part.cmds.len() }
+        }
+    }
+    out
+}
+
+/// Every corner of `path`, the drawing commands of element `n`.
+priv fn corners_of(n: Node, path: svg.PathBuf) -> Vec<Corner> {
+    let d = if n.tag == "path" { n.attr("d") ?? "" } else { "" }
+    let arcs = if d.contains("a") || d.contains("A") { inside_arcs(d) } else { [] }
+    let knots: Vec<Knot> = []
+    let first: u64 = 0
+    let done: u64 = 0
+    for cmd in path.cmds {
+        done += 1
+        if cmd is .Move { x, y } {
+            first = knots.len()
+            knots.push(Knot { x, y, ix: 0.0, iy: 0.0, ox: 0.0, oy: 0.0 })
+            continue
+        }
+        if knots.len() == 0 { continue }
+        let last = knots.len() - 1
+        let a = knots[last]
+        // Directions at both ends; a handle on top of its corner has none, so look further along.
+        let (sx, sy, ex, ey, x, y): (f64, f64, f64, f64, f64, f64) = match cmd {
+            .Line { x, y } => (x - a.x, y - a.y, x - a.x, y - a.y, x, y),
+            .Quad { cx, cy, x, y } => {
+                let (o, i) = (away(cx - a.x, cy - a.y, x - a.x, y - a.y), away(x - cx, y - cy, x - a.x, y - a.y))
+                (o.0, o.1, i.0, i.1, x, y)
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let o1 = away(c2x - a.x, c2y - a.y, x - a.x, y - a.y)
+                let i1 = away(x - c1x, y - c1y, x - a.x, y - a.y)
+                let (o, i) = (away(c1x - a.x, c1y - a.y, o1.0, o1.1), away(x - c2x, y - c2y, i1.0, i1.1))
+                (o.0, o.1, i.0, i.1, x, y)
+            }
+            _ => { let f = knots[first]; (f.x - a.x, f.y - a.y, f.x - a.x, f.y - a.y, f.x, f.y) }
+        }
+        knots[last].ox = sx
+        knots[last].oy = sy
+        if cmd is .Close {
+            // The closing corner looks into the first side, and the first corner back along the last.
+            let f = knots[first]
+            if ex == 0.0 && ey == 0.0 { ex = a.ix; ey = a.iy; knots[last].ox = f.ox; knots[last].oy = f.oy }
+            knots[first].ix = ex
+            knots[first].iy = ey
+            knots.push(Knot { x, y, ix: ex, iy: ey, ox: f.ox, oy: f.oy })
+        } else { knots.push(Knot { x, y, ix: ex, iy: ey, ox: 0.0, oy: 0.0, inner: arcs.contains(done) }) }
+    }
+    [Corner { x: k.x, y: k.y, turn: marker_heading(k) } for k in knots if !k.inner]
+}
+
+priv fn away(x: f64, y: f64, else_x: f64, else_y: f64) -> (f64, f64) { if x == 0.0 && y == 0.0 { (else_x, else_y) } else { (x, y) } }
+
+/// Halfway between the way in and the way out.
+priv fn marker_heading(k: Knot) -> f64 {
+    let (i, o) = (std.f64.hypot(k.ix, k.iy), std.f64.hypot(k.ox, k.oy))
+    if i == 0.0 && o == 0.0 { return 0.0 }
+    let (x, y) = if i == 0.0 { (k.ox, k.oy) } else if o == 0.0 { (k.ix, k.iy) } else { (k.ix / i + k.ox / o, k.iy / i + k.oy / o) }
+    // Straight back on itself: a quarter turn from the way in.
+    if std.f64.abs(x) < 1e-9 && std.f64.abs(y) < 1e-9 && i > 0.0 { return std.f64.atan2(k.ix, -k.iy) * 180.0 / std.f64.PI }
+    std.f64.atan2(y, x) * 180.0 / std.f64.PI
+}
+
+priv fn draw_markers(mut p: Painter, d: Doc, s: Style, marks: Vec<Corner>) {
+    for i in 0..marks.len() {
+        if i == 0 { draw_marker(mut p, d, s.marker_start, s, marks[0], true) }
+        if i > 0 && i + 1 < marks.len() { draw_marker(mut p, d, s.marker_mid, s, marks[i], false) }
+        if i + 1 == marks.len() { draw_marker(mut p, d, s.marker_end, s, marks[i], false) }
+    }
+}
+
+priv fn draw_marker(mut p: Painter, d: Doc, at: u64, s: Style, c: Corner, start: bool) {
+    if at == NOWHERE || s.hops > 24 { return }
+    let n = d.t.nodes[at]
+    if n.tag != "marker" { return }
+    let base = first_style(s.wide, s.high)
+    let (inner, _) = styled(d, n, base)
+    let (w, h) = (size_across(n, s, "markerWidth", 3.0), size_down(n, s, "markerHeight", 3.0))
+    if w <= 0.0 || h <= 0.0 { return }
+    let turn = match n.attr("orient") ?? "0" {
+        "auto" => c.turn,
+        "auto-start-reverse" => if start { c.turn + 180.0 } else { c.turn },
+        v => degrees_of(v) ?? 0.0,
+    }
+    let k = if n.attr("markerUnits") == .Some("userSpaceOnUse") { 1.0 } else { s.line.width }
+    let here = svg.tf_mul(svg.tf_mul(s.view, svg.tf_translate(c.x, c.y)), svg.tf_mul(svg.tf_rotate_deg(turn), svg.tf_scale(k, k)))
+    let box = numbers_of(n.attr("viewBox") ?? "")
+    if box.len() != 4 { box = [0.0, 0.0, w, h] }
+    if box[2] <= 0.0 || box[3] <= 0.0 { return }
+    let fit = fitted(box, n.attr("preserveAspectRatio") ?? "", 0.0, 0.0, w, h)
+    let (rx, ry) = (ref_of(n.attr("refX") ?? "0", box[0], box[2]), ref_of(n.attr("refY") ?? "0", box[1], box[3]))
+    let held = fit.apply(rx, ry)
+    inner.view = svg.tf_mul(here, svg.tf_mul(svg.tf_translate(-held.x, -held.y), fit))
+    inner.wide = box[2]
+    inner.high = box[3]
+    inner.hops = s.hops + 1
+    inner.outer_fill = s.fill
+    inner.outer_stroke = s.stroke
+    let m = start_group(mut p)
+    for one in n.children { draw_node(mut p, d, one, inner) }
+    let look = Look {}
+    if (n.attr("overflow") ?? "hidden") == "hidden" { clip_to(mut p, box[0], box[1], box[2], box[3], inner.view, mut look) }
+    end_group(mut p, m, look)
+}
+
+priv fn ref_of(v: str, from: f64, size: f64) -> f64 {
+    match v { "left" | "top" => from, "center" => from + size * 0.5, "right" | "bottom" => from + size, _ => length_of(v, size, 16.0) ?? 0.0 }
+}
+
+test "an arc has corners only at its ends, and they look along it" {
+    let t = Tree.parse("<path d=\"M0 0 A10 10 0 0 1 20 0 L30 0\"/>")?
+    let path = svg.path_buf_new(8)
+    shape_path(t.nodes[0], first_style(100.0, 100.0), mut path)
+    let c = corners_of(t.nodes[0], path)
+    assert c.len() == 3 && std.f64.abs(c[1].x - 20.0) < 1e-9
+    assert std.f64.abs(c[0].turn + 90.0) < 0.01 && std.f64.abs(c[1].turn - 45.0) < 0.01 && std.f64.abs(c[2].turn) < 0.01
+}

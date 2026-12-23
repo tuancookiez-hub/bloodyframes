@@ -1,0 +1,43 @@
+namespace bloodyframes
+
+priv fn ask_of(head: str) -> Ask { read_ask("$head\r\n\r\n") ?? Ask { method: "", path: "", query: "", host: "", origin: "", page: false, keep: false } }
+
+test "only pages of this program are answered" {
+    let own = ask_of("GET /frame?n=12&w=640 HTTP/1.1\r\nHost: 127.0.0.1:4000")
+    assert own.path == "/frame"
+    assert ask_number(own, "n", 0) == 12
+    assert ask_number(own, "w", 0) == 640
+    assert ask_number(own, "missing", 7) == 7
+    assert welcome(own, 4000u16)
+    assert !welcome(own, 4001u16)
+    assert !welcome(ask_of("GET / HTTP/1.1"), 4000u16)
+    assert !welcome(ask_of("GET / HTTP/1.1\r\nHost: evil.example:4000"), 4000u16)
+    assert !welcome(ask_of("GET / HTTP/1.1\r\nHost: 127.0.0.1:4000.evil.example"), 4000u16)
+    assert !welcome(ask_of("POST /still HTTP/1.1\r\nHost: localhost:4000\r\nOrigin: http://evil.example\r\nX-Bloodyframes: 1"), 4000u16)
+    assert !welcome(ask_of("POST /still HTTP/1.1\r\nHost: localhost:4000"), 4000u16)
+    assert welcome(ask_of("POST /still HTTP/1.1\r\nHost: localhost:4000\r\nOrigin: http://localhost:4000\r\nX-Bloodyframes: 1"), 4000u16)
+}
+
+test "a request that could be read in two ways is refused" {
+    assert read_ask("GET / HTTP/1.1\r\nHost: localhost:1\r\nHost: evil.example\r\n\r\n") is .None
+    assert read_ask("POST /still HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 5\r\n\r\n") is .None
+    assert read_ask("GET http://evil.example/ HTTP/1.1\r\n\r\n") is .None
+    assert read_ask("\r\n\r\n") is .None
+}
+
+test "sound becomes 16-bit samples, clipped, silence exactly zero" {
+    let samples: Vec<f32> = [0.0, 1.0, -1.0, 3.0]
+    let b = wav_of(samples, 48000)
+    assert b.len() == 52
+    assert std.bytes.load_u32_le(b.view_of(), 40) == 8u32
+    assert std.bytes.load_u16_le(b.view_of(), 44) == 0u16
+    assert std.bytes.load_u16_le(b.view_of(), 46) == 32767u16
+    assert std.bytes.load_u16_le(b.view_of(), 48) == 32769u16
+    assert std.bytes.load_u16_le(b.view_of(), 50) == 32767u16
+}
+
+test "progress is found in what render says" {
+    assert last_percent("") == 0
+    assert last_percent("10% done, about 9 s left\n40% done, about 5 s left\n") == 40
+    assert unprogressed("40% done, about 5 s left\nscene.jsx, line 3: oops\n") == "scene.jsx, line 3: oops"
+}

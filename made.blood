@@ -1,0 +1,21 @@
+/// Pictures computed while a frame is drawn. A scene shows one as an `<image>` whose address starts with
+/// `bf-shader:` or `bf-3d:`; the rest of the address says what to draw.
+namespace bloodyframes
+
+/// The picture `name` stands for, or nothing when it is an ordinary file.
+priv fn made_picture(name: str, m: Media, mut clips: Clips, mut p: Painter) -> Option<Picture> needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    if name.starts_with("bf-shader:") { return .Some(shader_layer(name[10..name.len()].clone(), m, mut clips, mut p)?) }
+    if name.starts_with("bf-3d:") { return .Some(three_film(name[6..name.len()].clone(), m, mut clips)?) }
+    .None
+}
+
+/// Runs the C side and gives the finished picture. `kind` is 0 for a shader and 1 for a 3D scene.
+priv fn made_by(kind: i32, spec: [u8], w: u64, h: u64) -> Picture needs { ScriptSys } fails { SceneError } {
+    let pixels = Vec.filled<u8>(w * h * 4, 0u8)
+    if ScriptSys.made(kind, spec, mut pixels.slice_mut(0, pixels.len()), w.to_u32(), h.to_u32()) != 0i32 {
+        let words = Vec.filled<u8>(4096, 0u8)
+        let n = ScriptSys.made_text(mut words.slice_mut(0, 4096))
+        fail SceneError { message: std.text.from_utf8_slice(words.view_of()[0..std.num.min<u64>(n, 4096)]) ?? "The picture could not be drawn" }
+    }
+    Picture { width: w, height: h, pixels }
+}

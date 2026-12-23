@@ -1,0 +1,56 @@
+/// Sound files through ffmpeg: any format, any rate, one or two channels.
+namespace bloodyframes
+
+/// ffmpeg writing to a pipe, with nothing on its own input.
+priv fn ffmpeg_reader(ffmpeg: str, args: Vec<str>) -> std.sys.ReadPipeChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(ffmpeg)))
+    for a in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a))) }
+    std.sys.spawn_stdout_raw(std.sys.RawCommand.new(move argv), std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true })?
+}
+
+/// Reads a WAV of 32-bit floats as ffmpeg streams it, where the lengths in the header mean nothing.
+priv fn sound_of_wav(d: [u8]) -> Option<Sound> {
+    let at: u64 = 12
+    let (channels, rate): (u64, u64) = (0, 0)
+    while at + 8 <= d.len {
+        let size = std.bytes.load_u32_le(d, at + 4).to_u64()
+        if d[at] == 'd' && d[at + 1] == 'a' && d[at + 2] == 't' && d[at + 3] == 'a' {
+            if channels == 0 || channels > 2 { return .None }
+            let n = (d.len - at - 8) / (4 * channels)
+            let out = Sound { rate, left: Vec.with_capacity<f32>(n), right: if channels == 2 { Vec.with_capacity<f32>(n) } else { [] } }
+            for i in 0..n {
+                let p = at + 8 + i * 4 * channels
+                out.left.push(std.f32.from_bits(std.bytes.load_u32_le(d, p)))
+                if channels == 2 { out.right.push(std.f32.from_bits(std.bytes.load_u32_le(d, p + 4))) }
+            }
+            return .Some(out)
+        }
+        if d[at] == 'f' && at + 16 <= d.len {
+            channels = std.bytes.load_u16_le(d, at + 10).to_u64()
+            rate = std.bytes.load_u32_le(d, at + 12).to_u64()
+        }
+        at += 8 + size + size % 2
+    }
+    .None
+}
+
+/// Decodes the first sound of `path`. A sound that starts late in its file, as recordings next to a
+/// video often do, gets that silence in front, so second 1 of the sound is second 1 of the picture.
+pub fn decode_sound(ffmpeg: str, path: str) -> Sound needs { std.sys.Process } fails { SceneError } {
+    // Ogg Vorbis is left alone: ffmpeg reports its start 128 samples late, and it has no pictures beside it.
+    let filter = if path.ends_with(".ogg") { "aformat=channel_layouts=mono|stereo" } else { "aformat=channel_layouts=mono|stereo,aresample=first_pts=0" }
+    let bytes = std.bytes.Bytes.with_capacity(1 << 20)
+    let ok = false
+    try {
+        let child = ffmpeg_reader(ffmpeg, ["-nostdin", "-loglevel", "error", "-i", path.clone(), "-map", "0:a:0", "-af", filter.clone(), "-c:a", "pcm_f32le", "-f", "wav", "-"])?
+        while true {
+            let n = std.sys.ReadPipeChild.read_some(mut child, mut bytes) catch { _ => { break } }
+            if n == 0 { break }
+        }
+        std.sys.ReadPipeChild.close(move child)?
+        ok = true
+    } catch { _ => { ok = false } }
+    if ok { if sound_of_wav(bytes.view_of()) is .Some(s) { return move s } }
+    fail SceneError { message: "Cannot read sound from $path" }
+}

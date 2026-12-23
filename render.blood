@@ -1,23 +1,50 @@
-/// Scene files to pictures and films.
+/// A loaded scene to a recorded frame: the script, its questions, its fonts, pictures and clips.
 namespace bloodyframes
 
-/// Everything one worker needs to draw frames of a scene.
-priv fn draw_scene(id: u64, info: SceneInfo, fonts: Fonts, mut p: Painter, index: u64) needs { ScriptSys } fails { SceneError } {
-    let doc = script_frame(id, index)?
+/// Answers what a scene asks while it runs: sizes of text, and what is in its sound and video files.
+priv fn scene_answer(mut fonts: Fonts, m: Media, kind: str, args: str) -> Result<str, str> needs { ScriptSys, std.sys.Fs, std.sys.Process } {
+    match kind {
+        "text" => .Ok(fonts.answer(args)),
+        "media" => try { .Ok(m.ask(args)?) } catch { SceneError { message } => .Err(message) },
+        "three" => try { .Ok(three_answer(args, m.dir)?) } catch { SceneError { message } => .Err(message) },
+        _ => .Err("Nothing here can answer $kind"),
+    }
+}
+
+/// Loads the scene file at `path` into engine `id`.
+pub fn scene_load(id: u64, path: str, mut fonts: Fonts, m: Media) -> SceneInfo needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    script_load_with(id, path, { kind, args => scene_answer(mut fonts, m, kind, args) })?
+}
+
+/// The tracks of a loaded scene as JSON, or nothing when it is silent.
+pub fn scene_sound(id: u64, mut fonts: Fonts, m: Media) -> str needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let tracks = script_audio_with(id, { kind, args => scene_answer(mut fonts, m, kind, args) })?
+    if tracks == "[]" { "" } else { tracks }
+}
+
+/// The markup of frame `index`. The system fonts it needs are open afterwards.
+pub fn scene_markup(id: u64, index: u64, mut fonts: Fonts, m: Media) -> str needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let doc = script_frame_with(id, index, { kind, args => scene_answer(mut fonts, m, kind, args) })?
+    fonts.prepare(doc)
+    doc
+}
+
+/// Records frame `index` of a loaded scene, over the whole canvas of the painter whatever its size.
+pub fn record_frame(id: u64, info: SceneInfo, index: u64, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter) needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    record_markup(scene_markup(id, index, mut fonts, m)?, info, index, fonts, mut clips, m, mut p)?
+}
+
+/// Records a frame from its markup.
+priv fn record_markup(markup: str, info: SceneInfo, index: u64, fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter) needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let doc = sized(markup, info, p.canvas.width, p.canvas.height)
     let tree = Tree.parse(doc) catch { _ => { fail SceneError { message: "Frame $index is not valid SVG" } } }
+    while p.album.spare.len() > 0 { clips.reuse(p.album.spare.try_pop() ?? []) }
+    for name in tree.pictures() {
+        if made_picture(name, m, mut clips, mut p)? is .Some(pic) { p.lend_picture(name, move pic); continue }
+        if clips.picture(m, name)? is .Some(f) { p.lend_picture(name, Picture { width: f.width, height: f.height, pixels: move f.pixels }) }
+    }
+    load_pictures(tree, m.dir, mut p)
     p.view = svg.tf_identity()
     p.clear(svg.pack_premul(color_of(info.background) ?? svg.rgba_black(), 1.0))
     draw_tree(mut p, tree, fonts)
-}
-
-/// Draws frame `index` of the scene at `path` as a PNG file.
-pub fn render_still(path: str, index: u64, fonts: Fonts, out: str) needs { ScriptSys, std.sys.Fs } fails { SceneError, svg.Error, image.Error, std.sys.IoError } {
-    let id = script_open()?
-    let info = script_load(id, path)?
-    let p = Painter.new(info.width, info.height)?
-    draw_scene(id, info, fonts, mut p, index)?
-    p.flush()
-    script_close(id)
-    let s = svg.canvas_into_surface(move p.canvas)
-    std.sys.Fs.write(out, image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels })?)?
 }

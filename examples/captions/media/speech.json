@@ -1,0 +1,24 @@
+{
+  "cues": [
+    {
+      "start": 0.2, "end": 2.4,
+      "words": [
+        { "text": "We", "start": 0.3, "end": 0.5 },
+        { "text": "choose", "start": 0.5, "end": 1.0 },
+        { "text": "the", "start": 1.0, "end": 1.2 },
+        { "text": "Moon", "start": 1.2, "end": 1.9, "metadata": { "effect": "sunset" } },
+        { "text": ",", "start": 1.9, "end": 2.0, "space_before": false }
+      ]
+    },
+    {
+      "start": 2.6, "end": 4.8,
+      "words": [
+        { "text": "not", "start": 2.7, "end": 3.0 },
+        { "text": "because", "start": 3.0, "end": 3.5 },
+        { "text": "it", "start": 3.5, "end": 3.7 },
+        { "text": "is", "start": 3.7, "end": 3.9 },
+        { "text": "easy.", "start": 3.9, "end": 4.6 }
+      ]
+    }
+  ]
+}

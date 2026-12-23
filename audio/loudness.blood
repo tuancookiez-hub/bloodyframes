@@ -1,0 +1,199 @@
+/// Loudness (ITU-R BS.1770, EBU R128), true peak and silence of a finished mix.
+/// The formulas follow fframes' audio_analysis.rs, which takes the filters from libebur128.
+namespace bloodyframes
+
+/// A second-order filter, transposed direct form II.
+@derive(Copy)
+priv struct Biquad { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, z1: f64 = 0.0, z2: f64 = 0.0 }
+
+priv fn biquad(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Biquad {
+    Biquad { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
+}
+
+@inline
+priv fn filtered(mut f: Biquad, x: f64) -> f64 {
+    let y = f.b0 * x + f.z1
+    f.z1 = f.b1 * x - f.a1 * y + f.z2
+    f.z2 = f.b2 * x - f.a2 * y
+    y
+}
+
+priv fn k_shelf(rate: f64) -> Biquad {
+    let (q, vh): (f64, f64) = (0.7071752369554196, std.f64.pow(10.0, 3.999843853973347 / 20.0))
+    let k = std.f64.tan(std.f64.PI * 1681.974450955533 / rate)
+    let vb = std.f64.pow(vh, 0.4996667741545416)
+    biquad(vh + vb * k / q + k * k, 2.0 * (k * k - vh), vh - vb * k / q + k * k, 1.0 + k / q + k * k, 2.0 * (k * k - 1.0), 1.0 - k / q + k * k)
+}
+
+priv fn k_highpass(rate: f64) -> Biquad {
+    let q = 0.5003270373238773
+    let k = std.f64.tan(std.f64.PI * 38.13547087602444 / rate)
+    let a0 = 1.0 + k / q + k * k
+    // The numerator is not divided by a0, as in libebur128.
+    Biquad { b0: 1.0, b1: -2.0, b2: 1.0, a1: 2.0 * (k * k - 1.0) / a0, a2: (1.0 - k / q + k * k) / a0 }
+}
+
+/// The K-weighted energy of a stereo signal in steps of 100 ms.
+pub struct Loudness { priv rate: u64, priv hop: u64, priv hops: Vec<f64> }
+
+pub fn Loudness.measure(left: Vec<f32>, right: Vec<f32>, rate: u64) -> Loudness {
+    let hop = if rate >= 10 { rate / 10 } else { 1 }
+    let hops = Vec.filled<f64>(left.len() / hop, 0.0)
+    add_energy(mut hops, left, rate, hop)
+    add_energy(mut hops, right, rate, hop)
+    Loudness { rate, hop, hops }
+}
+
+priv fn add_energy(mut hops: Vec<f64>, side: Vec<f32>, rate: u64, hop: u64) {
+    let (shelf, high) = (k_shelf(rate.to_f64()), k_highpass(rate.to_f64()))
+    for h in 0..hops.len() {
+        let sum = 0.0
+        for i in h * hop..(h + 1) * hop {
+            let y = filtered(mut high, filtered(mut shelf, side[i].to_f64()))
+            sum += y * y
+        }
+        hops[h] += sum
+    }
+}
+
+/// Mean energy of every window of `size` hops inside hops `from..to`.
+priv fn Loudness.windows(l: Loudness, from: u64, to: u64, size: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if to < from + size { return out }
+    for at in from..to - size + 1 {
+        let sum = 0.0
+        for i in at..at + size { sum += l.hops[i] }
+        out.push(sum / (size * l.hop).to_f64())
+    }
+    out
+}
+
+/// Minus infinity for silence.
+priv fn lufs_of(energy: f64) -> f64 { if energy > 0.0 { 10.0 * std.f64.log10(energy) - 0.691 } else { std.f64.NEG_INFINITY } }
+
+priv const GATE: f64 = 1.1724653045822964e-7
+
+priv fn mean_from(xs: Vec<f64>, low: f64) -> f64 {
+    let (sum, n): (f64, f64) = (0.0, 0.0)
+    for x in xs { if x >= low { sum += x; n += 1.0 } }
+    if n > 0.0 { sum / n } else { 0.0 }
+}
+
+/// Integrated loudness in LUFS of samples `from..to`.
+pub fn Loudness.integrated(l: Loudness, from: u64, to: u64) -> f64 {
+    let n = l.hops.len()
+    let blocks = l.windows(std.num.min<u64>(from / l.hop, n), std.num.min<u64>(to / l.hop, n), 4)
+    let loud = mean_from(blocks, GATE)
+    if loud == 0.0 { return std.f64.NEG_INFINITY }
+    lufs_of(mean_from(blocks, std.f64.max(GATE, loud * 0.1)))
+}
+
+priv fn sort_numbers(mut xs: Vec<f64>) { xs.sort_by { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } } }
+
+/// Loudness range in LU (EBU Tech 3342), 0 for anything shorter than 3 seconds.
+pub fn Loudness.range(l: Loudness) -> f64 {
+    let blocks = l.windows(0, l.hops.len(), 30)
+    let low = std.f64.max(GATE, mean_from(blocks, GATE) * 0.01)
+    let kept: Vec<f64> = []
+    for x in blocks { if x >= low { kept.push(lufs_of(x)) } }
+    if kept.len() == 0 { return 0.0 }
+    sort_numbers(mut kept)
+    let last = (kept.len() - 1).to_f64()
+    kept[std.f64.round(last * 0.95).to_u64()] - kept[std.f64.round(last * 0.10).to_u64()]
+}
+
+/// The loudest 400 ms (`hops` 4) or 3 s (`hops` 30), in LUFS.
+priv fn Loudness.loudest(l: Loudness, hops: u64) -> f64 {
+    let top = 0.0
+    for x in l.windows(0, l.hops.len(), hops) { top = std.f64.max(top, x) }
+    lufs_of(top)
+}
+
+/// Stretches of at least a second quieter than -60 LUFS, as start and end in seconds.
+pub fn Loudness.silences(l: Loudness) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let step = l.hop.to_f64() / l.rate.to_f64()
+    let blocks = l.windows(0, l.hops.len(), 4)
+    let from: Option<u64> = .None
+    for i in 0..blocks.len() + 1 {
+        let quiet = i < blocks.len() && lufs_of(blocks[i]) < -60.0
+        match from {
+            .None => { if quiet { from = .Some(i) } }
+            .Some(s) => {
+                if quiet { continue }
+                // A block spans four hops; the silence ends where the first loud block's last hop starts.
+                if i + 3 >= s + 10 { out.push((s.to_f64() * step, (i + 3).to_f64() * step)) }
+                from = .None
+            }
+        }
+    }
+    out
+}
+
+// BS.1770 annex 2: three of the four phases; the fourth is the first one reversed, and the third the second.
+priv const PHASE_A: [f64; 12] = [0.001708984375, 0.010986328125, -0.0196533203125, 0.033203125, -0.0594482421875, 0.1373291015625, 0.97216796875, -0.102294921875, 0.047607421875, -0.026611328125, 0.014892578125, -0.00830078125]
+priv const PHASE_B: [f64; 12] = [-0.0291748046875, 0.029296875, -0.0517578125, 0.089111328125, -0.16650390625, 0.465087890625, 0.77978515625, -0.2003173828125, 0.1015625, -0.0582275390625, 0.0330810546875, -0.0189208984375]
+
+/// The highest level text_between and at the samples `from..to`, 1.0 being full scale.
+pub fn true_peak(side: Vec<f32>, from: u64, to: u64) -> f64 {
+    let top = 0.0
+    for n in from..to {
+        top = std.f64.max(top, std.f64.abs(side[n].to_f64()))
+        let (a, b, c, d): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+        for k in 0u64..12 {
+            if n < from + k { break }
+            let x = side[n - k].to_f64()
+            a += PHASE_A[k] * x
+            b += PHASE_B[k] * x
+            c += PHASE_B[11 - k] * x
+            d += PHASE_A[11 - k] * x
+        }
+        for v in [a, b, c, d] { top = std.f64.max(top, std.f64.abs(v)) }
+    }
+    top
+}
+
+priv fn db_of(level: f64) -> f64 { if level > 0.0 { 20.0 * std.f64.log10(level) } else { std.f64.NEG_INFINITY } }
+
+/// JSON has no infinity: silence is null.
+priv fn json_number(x: f64) -> str { if std.f64.is_finite(x) { "${std.f64.round(x * 100.0) / 100.0}" } else { "null" } }
+
+/// A named stretch of the film, in samples.
+pub struct Section { pub name: str, pub from: u64, pub to: u64 }
+
+/// Everything measured about a mix, as JSON with the names fframes' `audio analyze` uses.
+pub fn audio_report(mix: Sound, sections: Vec<Section>) -> str {
+    let n = mix.left.len()
+    let loud = Loudness.measure(mix.left, mix.right, mix.rate)
+    let (peak, clipped): (f64, u64) = (0.0, 0)
+    for i in 0..n {
+        for v in [mix.left[i], mix.right[i]] {
+            let a = std.f64.abs(v.to_f64())
+            peak = std.f64.max(peak, a)
+            if a > 1.0 { clipped += 1 }
+        }
+    }
+    let rate = mix.rate.to_f64()
+    let out = "{\"durationSeconds\":${json_number(n.to_f64() / rate)},\"sampleRate\":${mix.rate}"
+    out.push(",\"integratedLufs\":${json_number(loud.integrated(0, n))},\"loudnessRangeLu\":${json_number(loud.range())}")
+    out.push(",\"maxMomentaryLufs\":${json_number(loud.loudest(4))},\"maxShortTermLufs\":${json_number(loud.loudest(30))}")
+    out.push(",\"samplePeakDbfs\":${json_number(db_of(peak))},\"truePeakDbtp\":${json_number(db_of(std.f64.max(true_peak(mix.left, 0, n), true_peak(mix.right, 0, n))))}")
+    out.push(",\"clippedSamples\":$clipped,\"silentRanges\":[")
+    let first = true
+    for s in loud.silences() {
+        if !first { out.push(",") }
+        first = false
+        out.push("[${json_number(s.0)},${json_number(s.1)}]")
+    }
+    out.push("],\"sections\":[")
+    first = true
+    for s in sections {
+        if !first { out.push(",") }
+        first = false
+        let (from, to) = (std.num.min<u64>(s.from, n), std.num.min<u64>(s.to, n))
+        out.push("{\"name\":${std.json.encode<str>(s.name)},\"startSeconds\":${json_number(from.to_f64() / rate)},\"endSeconds\":${json_number(to.to_f64() / rate)}")
+        out.push(",\"integratedLufs\":${json_number(loud.integrated(from, to))},\"truePeakDbtp\":${json_number(db_of(std.f64.max(true_peak(mix.left, from, to), true_peak(mix.right, from, to))))}}")
+    }
+    out.push("]}")
+    out
+}

@@ -1,0 +1,98 @@
+/// What every command shares: opening a scene file and drawing one of its frames at any size.
+namespace bloodyframes
+
+/// An open scene. Give `id` back to `script_close`.
+priv struct Reel { id: u64, info: SceneInfo, times: SceneTimeline, files: Vec<str> }
+
+/// The folder a scene file is in, with a slash at the end, or nothing for the current one.
+priv fn folder_of(scene: str) -> str {
+    let path = scene.replace("\\", "/")
+    let cut = path.rfind("/") ?? std.u64.MAX
+    if cut == std.u64.MAX { return "" }
+    path[0..cut + 1].clone()
+}
+
+/// A scene's fonts, pictures and sounds live in `media` beside the scene file.
+priv fn media_of(scene: str) -> str { "${folder_of(scene)}media" }
+
+/// A name for files made from a scene: `intro.jsx` gives `intro`, `hello/scene.jsx` gives `hello`.
+priv fn name_of(scene: str) -> str {
+    let path = scene.replace("\\", "/")
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1].clone()
+    let dot = file.rfind(".") ?? file.len()
+    let name = file[0..dot].clone()
+    if (name == "scene" || name == "index") && parts.len() > 1 {
+        let above = parts[parts.len() - 2].clone()
+        if above != "" && above != "." && above != ".." { return above }
+    }
+    name
+}
+
+/// A folder's name works in place of the `scene.jsx` inside it.
+priv fn scene_path(a: Args, how: str) -> str needs { std.sys.Fs } fails { SceneError } {
+    if a.words.len() == 0 { fail SceneError { message: "Which scene? $how" } }
+    let given = a.words[0].replace("\\", "/")
+    let inside = if given.ends_with("/") { "${given}scene.jsx" } else { "$given/scene.jsx" }
+    if std.sys.Fs.exists(inside) ?? false { return inside }
+    if !(std.sys.Fs.exists(given) ?? false) { fail SceneError { message: "There is no file $given" } }
+    given
+}
+
+/// Loads the scene into engine `id`. On failure `script_files` still tells what was read.
+priv fn load_reel(id: u64, path: str, mut fonts: Fonts, m: Media) -> Reel needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let info = scene_load(id, path, mut fonts, m)?
+    let times = script_timeline(id)?
+    Reel { id, info, times, files: script_files(id) }
+}
+
+/// Opens a scene for a command: a mistake comes back as readable text.
+priv fn open_reel(path: str, mut fonts: Fonts, m: Media) -> Reel needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let id = script_open()?
+    load_reel(id, path, mut fonts, m) catch {
+        SceneError { message } => {
+            let why = explain(message, script_files(id), path)
+            script_close(id)
+            fail SceneError { message: told(why) }
+        }
+    }
+}
+
+/// The scene's markup as a document `w` pixels wide and `h` high.
+priv fn sized(doc: str, info: SceneInfo, w: u64, h: u64) -> str {
+    if w == info.width && h == info.height { return doc.clone() }
+    let open = (doc.find(">") ?? 0) + 1
+    let close = doc.rfind("</svg>") ?? 0
+    if close < open { return doc.clone() }
+    let (kx, ky) = (w.to_f64() / info.width.to_f64(), h.to_f64() / info.height.to_f64())
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\"><g transform=\"scale($kx $ky)\">"
+    out.push(doc[open..close])
+    out.push("</g></svg>")
+    out
+}
+
+/// Draws frame `index` onto all of `p`, whatever its size.
+priv fn paint_frame(r: Reel, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter, index: u64) needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    record_frame(r.id, r.info, index, mut fonts, mut clips, m, mut p)?
+    p.flush()
+}
+
+/// The ffmpeg that reads sound and video files. Scenes without any do not need it, so none is not a mistake yet.
+priv fn reading_ffmpeg(a: Args) -> str needs { std.sys.Env, std.sys.Fs } { find_ffmpeg(a.get("ffmpeg", "")) catch { _ => "ffmpeg" } }
+
+priv fn save_png(move p: Painter, out: str) needs { std.sys.Fs } fails { svg.Error, image.Error, std.sys.IoError } {
+    let s = svg.canvas_into_surface(move p.canvas)
+    std.sys.Fs.write(out, image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels })?)?
+}
+
+/// `n` scaled to the nearest even number, at least 2: video needs even sizes.
+priv fn even(n: u64, k: f64) -> u64 {
+    let half = (n.to_f64() * k / 2.0 + 0.5).to_u64()
+    if half < 1 { 2 } else { half * 2 }
+}
+
+/// Seconds with two decimals.
+priv fn seconds_text(s: f64) -> str {
+    let c = (s * 100.0 + 0.5).to_u64()
+    "${c / 100}.${c / 10 % 10}${c % 10}s"
+}

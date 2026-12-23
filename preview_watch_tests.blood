@@ -1,0 +1,27 @@
+namespace bloodyframes
+
+test "a change to the scene, an import or anything in media is seen" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/media/deep")?
+        std.sys.write_text("/p/scene.jsx", "a")?
+        let files: Vec<str> = ["/p/scene.jsx".clone(), "/p/missing.jsx".clone()]
+        let before = look(files, "/p/media")
+        assert look(files, "/p/media") == before
+        std.sys.write_text("/p/scene.jsx", "ab")?
+        let edited = look(files, "/p/media")
+        assert edited != before
+        std.sys.write_text("/p/missing.jsx", "now here")?
+        let found = look(files, "/p/media")
+        assert found != edited
+        std.sys.write_text("/p/media/deep/logo.png", "x")?
+        assert look(files, "/p/media") != found
+    }
+}
+
+test "markup is scaled to the size asked for and left alone at its own" {
+    let info = SceneInfo { width: 200, height: 100, fps: 30, frames: 1, background: "#000" }
+    let doc = "<svg viewBox=\"0 0 200 100\"><rect width=\"200\"/></svg>"
+    assert sized(doc, info, 200, 100) == doc
+    let small = sized(doc, info, 100, 50)
+    assert small.contains("width=\"100\" height=\"50\"><g transform=\"scale(0.5 0.5)\"><rect width=\"200\"/></g></svg>")
+}

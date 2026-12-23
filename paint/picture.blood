@@ -1,0 +1,349 @@
+/// Pictures a frame can show, by name, and reading them at any size.
+namespace bloodyframes
+
+/// Premultiplied RGBA, rows top to bottom.
+pub struct Picture {
+    pub width: u64,
+    pub height: u64,
+    pub pixels: Vec<u8>,
+    /// Halved again and again, for drawing the picture small. Filled when first needed.
+    priv smaller: Vec<Picture> = [],
+}
+
+/// Takes ordinary RGBA, where colours are not multiplied by their alpha.
+@overflow(wrap)
+pub fn Picture.from_straight(width: u64, height: u64, move pixels: Vec<u8>) -> Picture {
+    let n = pixels.len()
+    let d = pixels.slice_mut(0, n)
+    let i: u64 = 0
+    while i + 4 <= n {
+        let c = std.bytes.load_u32_le(d, i)
+        let a = c >> 24u32
+        if a != 255u32 { std.bytes.store_u32_le_slice(mut d, i, (faded(c, a) & 0x00FF_FFFFu32) | (a << 24u32)) }
+        i += 4
+    }
+    Picture { width, height, pixels }
+}
+
+priv enum Shown { Pixels(Picture), Drawing(Tree) }
+
+/// What the frame's pictures are, by the name scenes give them.
+pub struct Album {
+    list: Vec<Picture>,
+    lent: Vec<bool>,
+    names: Map<str, u64>,
+    /// SVG files, drawn again at whatever size they are shown.
+    drawings: Map<str, Tree>,
+    /// Memory of pictures that were lent, for the next ones.
+    spare: Vec<Vec<u8>>,
+}
+
+pub fn Album.new() -> Album { Album { list: [], lent: [], names: Map.new(), drawings: Map.new(), spare: [] } }
+
+pub fn Album.drop_lent(mut a: Album) {
+    if !a.lent.contains(true) { return }
+    let old = std.mem.replace(mut a.list, [])
+    let stays = std.mem.replace(mut a.lent, [])
+    let moved: Vec<u64> = []
+    let i: u64 = 0
+    for pic in move old {
+        if stays[i] { moved.push(NOWHERE); if a.spare.len() < 4 { a.spare.push(move pic.pixels) } } else { moved.push(a.list.len()); a.list.push(move pic); a.lent.push(false) }
+        i += 1
+    }
+    let names: Map<str, u64> = Map.new()
+    a.names.for_each { k, v => if moved[v] != NOWHERE { names.insert(k.clone(), moved[v]) } }
+    a.names = names
+}
+
+pub fn Album.add(mut a: Album, move pic: Picture, lent: bool) -> u64 {
+    a.list.push(move pic)
+    a.lent.push(lent)
+    a.list.len() - 1
+}
+
+pub fn Painter.has_picture(p: Painter, name: str) -> bool { p.album.names.contains(name) || p.album.drawings.contains(name) }
+
+/// Adds a picture for every frame from now on.
+pub fn Painter.keep_picture(mut p: Painter, name: str, move pic: Picture) {
+    let at = p.album.add(move pic, false)
+    p.album.names.insert(name.clone(), at)
+}
+
+/// Adds a picture for this frame only, such as a frame of a video clip.
+pub fn Painter.lend_picture(mut p: Painter, name: str, move pic: Picture) {
+    let at = p.album.add(move pic, true)
+    p.album.names.insert(name.clone(), at)
+}
+
+/// Every picture the drawing shows, each name once.
+pub fn Tree.pictures(t: Tree) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in t.nodes {
+        if n.tag != "image" && n.tag != "feImage" { continue }
+        if n.link() is .Some(name) { if !name.starts_with("#") && !out.contains(name) { out.push(name.clone()) } }
+    }
+    out
+}
+
+priv fn hex(b: u8) -> Option<u8> {
+    if is_digit(b) { return .Some(b - '0') }
+    let low = b | 32u8
+    if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10u8) } else { .None }
+}
+
+/// Undoes `%20` and its kind.
+priv fn plain_bytes(v: str) -> Vec<u8> {
+    let d: [u8] = v
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < d.len {
+        if d[i] == '%' && i + 2 < d.len {
+            if hex(d[i + 1]) is .Some(a) { if hex(d[i + 2]) is .Some(b) { out.push(a * 16u8 + b); i += 3; continue } }
+        }
+        out.push(d[i])
+        i += 1
+    }
+    out
+}
+
+/// The bytes inside a `data:` address.
+priv fn data_bytes(v: str) -> Option<Vec<u8>> {
+    let comma = v.find(",") ?? { return .None }
+    let body = plain_bytes(v[comma + 1..v.len()])
+    if !v[..comma].contains(";base64") { return .Some(body) }
+    let tight = body.filter { b => !is_gap(b) && b != '=' }
+    let out: Option<Vec<u8>> = try std.enc.base64_decode_vec(tight, .StandardNoPad)
+    out
+}
+
+priv fn is_drawing(d: [u8]) -> bool {
+    let head = d[0..std.num.min(d.len, 512)]
+    std.bytes.find(head, 0, head.len, "<svg") < head.len || std.bytes.find(head, 0, head.len, "<?xml") < head.len
+}
+
+/// Decodes a picture file and keeps it as `name`. False when it is not a picture.
+priv fn keep_file(mut p: Painter, name: str, data: Vec<u8>) -> bool {
+    if is_drawing(data) {
+        let text = std.text.from_utf8_slice(data) ?? { return false }
+        let tree: Option<Tree> = try Tree.parse(text)
+        match move tree {
+            .Some(t) => { p.album.drawings.insert(name.clone(), t); return true }
+            .None => { return false }
+        }
+    }
+    let got: Option<image.Image> = try image.decode(data, image.Caps { max_pixels: 100_000_000 })
+    match move got {
+        .Some(im) => { p.keep_picture(name, Picture.from_straight(im.w.to_u64(), im.h.to_u64(), move im.pixels)); true }
+        .None => false,
+    }
+}
+
+/// Loads every picture `t` shows and `p` lacks, from `dir` or from the address itself. One that can't
+/// be read is remembered as empty, so it is tried only once.
+priv fn load_pictures(t: Tree, dir: str, mut p: Painter) needs { std.sys.Fs } {
+    for name in t.pictures() {
+        if p.has_picture(name) { continue }
+        let data: Option<Vec<u8>> = if name.starts_with("data:") { data_bytes(name) } else {
+            let file = std.text.from_utf8_slice(plain_bytes(name)) ?? ""
+            try std.sys.Fs.read("$dir/$file")
+        }
+        let ok = if data is .Some(d) { keep_file(mut p, name, d) } else { false }
+        if !ok { p.keep_picture(name, Picture { width: 0, height: 0, pixels: [] }) }
+    }
+}
+
+/// Half the size, each pixel the mean of four.
+@overflow(wrap)
+priv fn halved(of: Picture) -> Picture {
+    let (w, h) = (std.num.max(of.width / 2, 1), std.num.max(of.height / 2, 1))
+    let out = Vec.filled<u8>(w * h * 4, 0u8)
+    let d = out.slice_mut(0, w * h * 4)
+    let src: [u8] = of.pixels.view_of()
+    let across = if of.width > 1 { 4u64 } else { 0 }
+    let down = if of.height > 1 { of.width * 4 } else { 0 }
+    let low = 0x00FF_00FFu32
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * 2 * of.width + x * 2) * 4
+            let (a, b) = (std.bytes.load_u32_le(src, at), std.bytes.load_u32_le(src, at + across))
+            let (c, e) = (std.bytes.load_u32_le(src, at + down), std.bytes.load_u32_le(src, at + down + across))
+            let rb = (a & low) + (b & low) + (c & low) + (e & low) + 0x0002_0002u32
+            let ag = ((a >> 8u32) & low) + ((b >> 8u32) & low) + ((c >> 8u32) & low) + ((e >> 8u32) & low) + 0x0002_0002u32
+            std.bytes.store_u32_le_slice(mut d, (y * w + x) * 4, ((rb >> 2u32) & low) | (((ag >> 2u32) & low) << 8u32))
+        }
+    }
+    Picture { width: w, height: h, pixels: out }
+}
+
+/// Which of the halved copies suits steps of `step` picture pixels per device pixel; 0 is the picture.
+/// Makes the copies it needs.
+priv fn level_for(mut pic: Picture, step: f64) -> u64 {
+    let (want, s): (u64, f64) = (0, step)
+    while s >= 1.99 && want < 14 { want += 1; s = s * 0.5 }
+    while pic.smaller.len() < want {
+        let n = pic.smaller.len()
+        let next = if n == 0 { halved(pic) } else { halved(pic.smaller[n - 1]) }
+        let done = next.width == 1 && next.height == 1
+        pic.smaller.push(next)
+        if done { break }
+    }
+    std.num.min(want, pic.smaller.len())
+}
+
+/// A blend of two colours, `k` out of 256 of the second.
+@inline(always)
+@overflow(wrap)
+priv fn between(a: u32, b: u32, k: u32) -> u32 {
+    let low = 0x00FF_00FFu32
+    let rb = (a & low) * (256u32 - k) + (b & low) * k + 0x0080_0080u32
+    let ag = ((a >> 8u32) & low) * (256u32 - k) + ((b >> 8u32) & low) * k + 0x0080_0080u32
+    ((rb >> 8u32) & low) | (ag & 0xFF00_FF00u32)
+}
+
+/// How a picture lies on the device: `inv` takes device points to its pixels. `fine` looks four times
+/// per device pixel, for a picture shrunk by less than half.
+@derive(Copy)
+priv struct Lie { inv: svg.Transform, smooth: bool, wrap: bool, fine: bool = false }
+
+@inline(always)
+priv fn held(v: i64, n: i64, wrap: bool) -> u64 {
+    if v >= 0 && v < n { return v.to_u64() }
+    if wrap { let r = v % n; return (if r < 0 { r + n } else { r }).to_u64() }
+    if v < 0 { 0 } else { (n - 1).to_u64() }
+}
+
+/// The colour at a place given in 65536ths of a pixel, mixed from the four pixels around it.
+@inline(always)
+@overflow(wrap)
+priv fn soft_at(src: [u8], w: i64, h: i64, u: i64, v: i64, wrap: bool) -> u32 {
+    let (iu, iv) = (u >> 16, v >> 16)
+    let (ku, kv) = (((u >> 8) & 255).to_u32(), ((v >> 8) & 255).to_u32())
+    let (left, right) = (held(iu, w, wrap), held(iu + 1, w, wrap))
+    let (top, bottom) = (held(iv, h, wrap) * w.to_u64(), held(iv + 1, h, wrap) * w.to_u64())
+    between(
+        between(std.bytes.load_u32_le(src, (top + left) * 4), std.bytes.load_u32_le(src, (top + right) * 4), ku),
+        between(std.bytes.load_u32_le(src, (bottom + left) * 4), std.bytes.load_u32_le(src, (bottom + right) * 4), ku), kv)
+}
+
+/// A picture stretched without turning, row by row. Each of its rows is stretched sideways once and
+/// serves all device rows that need it; the result is the same as from `picture_row`.
+priv struct Stretch { places: Vec<u32>, upper: Vec<u8>, lower: Vec<u8>, upper_at: u64, lower_at: u64 }
+
+priv fn can_stretch(lie: Lie) -> bool { lie.smooth && !lie.wrap && !lie.fine && lie.inv.b == 0.0 && lie.inv.c == 0.0 && lie.inv.a > 0.0 && lie.inv.a < 4.0 && (lie.inv.a != 1.0 || lie.inv.d != 1.0) }
+
+/// Three numbers for each device pixel from `x` on: the pixels left and right of it, and how much of the right one.
+@overflow(wrap)
+priv fn new_stretch(pic: Picture, lie: Lie, x: i64, n: u64) -> Stretch {
+    let limit = 1.0e12
+    let fu = std.f64.clamp(std.f64.floor((lie.inv.apply(x.to_f64() + 0.5, 0.0).x - 0.5) * 65536.0), -limit, limit).to_i64()
+    let du = (lie.inv.a * 65536.0).to_i64()
+    let places = Vec.with_capacity<u32>(n * 3)
+    let w = pic.width.to_i64()
+    for _i in 0..n {
+        places.push(held(fu >> 16, w, false).to_u32())
+        places.push(held((fu >> 16) + 1, w, false).to_u32())
+        places.push(((fu >> 8) & 255).to_u32())
+        fu += du
+    }
+    Stretch { places, upper: Vec.filled<u8>(n * 4, 0u8), lower: Vec.filled<u8>(n * 4, 0u8), upper_at: NOWHERE, lower_at: NOWHERE }
+}
+
+@overflow(wrap)
+priv fn stretch_line(row: [u8], places: [u32], mut out: [u8]) {
+    for i in 0..out.len / 4 {
+        let at = i * 3
+        std.bytes.store_u32_le_slice(mut out, i * 4, between(std.bytes.load_u32_le(row, places[at].to_u64() * 4), std.bytes.load_u32_le(row, places[at + 1].to_u64() * 4), places[at + 2]))
+    }
+}
+
+/// Eight pixels at a time: `k` out of 256 of `b`.
+@overflow(wrap)
+priv fn blend_lines(a: [u8], b: [u8], k: u32, mut out: [u8]) {
+    let i: u64 = 0
+    let low = std.simd.u32x8.splat(0x00FF_00FFu32)
+    let half = std.simd.u32x8.splat(0x0080_0080u32)
+    let (ka, kb) = (std.simd.u32x8.splat(256u32 - k), std.simd.u32x8.splat(k))
+    while i + 32 <= out.len {
+        let (p, q) = (std.simd.u32x8.load(a, i), std.simd.u32x8.load(b, i))
+        let rb = (p & low) * ka + (q & low) * kb + half
+        let ag = ((p >> 8u32) & low) * ka + ((q >> 8u32) & low) * kb + half
+        std.simd.u32x8.store(((rb >> 8u32) & low) | (ag & std.simd.u32x8.splat(0xFF00_FF00u32)), mut out, i)
+        i += 32
+    }
+    while i + 4 <= out.len { std.bytes.store_u32_le_slice(mut out, i, between(std.bytes.load_u32_le(a, i), std.bytes.load_u32_le(b, i), k)); i += 4 }
+}
+
+priv fn stretch_row(mut s: Stretch, pic: Picture, lie: Lie, x: i64, y: i64, mut out: [u8]) {
+    let limit = 1.0e12
+    let fv = std.f64.clamp(std.f64.floor((lie.inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5).y - 0.5) * 65536.0), -limit, limit).to_i64()
+    let h = pic.height.to_i64()
+    let (top, bottom) = (held(fv >> 16, h, false), held((fv >> 16) + 1, h, false))
+    let (n, stride) = (out.len, pic.width * 4)
+    let src: [u8] = pic.pixels.view_of()
+    if s.upper_at != top && s.lower_at == top {
+        let spare = std.mem.replace(mut s.upper, [])
+        s.upper = std.mem.replace(mut s.lower, move spare)
+        s.upper_at = top
+        s.lower_at = NOWHERE
+    }
+    if s.upper_at != top { stretch_line(src[top * stride..(top + 1) * stride], s.places, mut s.upper.slice_mut(0, n)); s.upper_at = top }
+    if s.lower_at != bottom { stretch_line(src[bottom * stride..(bottom + 1) * stride], s.places, mut s.lower.slice_mut(0, n)); s.lower_at = bottom }
+    blend_lines(s.upper, s.lower, ((fv >> 8) & 255).to_u32(), mut out)
+}
+
+/// Writes the colours of the device pixels from (`x`, `y`) rightwards.
+@overflow(wrap)
+priv fn picture_row(pic: Picture, lie: Lie, x: i64, y: i64, mut out: [u8]) {
+    if pic.width == 0 || pic.height == 0 { fill_pixels(mut out, 0u32); return }
+    let t = lie.inv
+    let (w, h) = (pic.width.to_i64(), pic.height.to_i64())
+    let src: [u8] = pic.pixels.view_of()
+    let n = out.len / 4
+    let start = t.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let shift = if lie.smooth { 0.5 } else { 0.0 }
+    let (u, v) = (start.x - shift, start.y - shift)
+    // Shown at its own size on whole pixels, as finished sheets and full-size stills are.
+    if t.a == 1.0 && t.d == 1.0 && t.b == 0.0 && t.c == 0.0 && std.f64.abs(u - std.f64.round(u)) < 0.002 && std.f64.abs(v - std.f64.round(v)) < 0.002 {
+        let (u0, row) = (whole_pixel(std.f64.round(u)), held(whole_pixel(std.f64.round(v)), h, lie.wrap) * pic.width)
+        if u0 >= 0 && u0 + n.to_i64() <= w {
+            let from = (row + u0.to_u64()) * 4
+            copy_pixels(mut out, 0, src, from, n * 4)
+            return
+        }
+        for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, std.bytes.load_u32_le(src, (row + held(u0 + i.to_i64(), w, lie.wrap)) * 4)) }
+        return
+    }
+    // 16 bits of fraction, so a step is one addition.
+    let limit = 1.0e12
+    let (fu, fv) = (std.f64.clamp(std.f64.floor(u * 65536.0), -limit, limit).to_i64(), std.f64.clamp(std.f64.floor(v * 65536.0), -limit, limit).to_i64())
+    let (du, dv) = (std.f64.clamp(t.a * 65536.0, -limit, limit).to_i64(), std.f64.clamp(t.b * 65536.0, -limit, limit).to_i64())
+    let (au, av, bu, bv) = (du / 4, dv / 4, (t.c * 16384.0).to_i64(), (t.d * 16384.0).to_i64())
+    for i in 0..n {
+        let c = if !lie.smooth {
+            std.bytes.load_u32_le(src, (held(fv >> 16, h, lie.wrap) * pic.width + held(fu >> 16, w, lie.wrap)) * 4)
+        } else if lie.fine {
+            let top = between(soft_at(src, w, h, fu - au - bu, fv - av - bv, lie.wrap), soft_at(src, w, h, fu + au - bu, fv + av - bv, lie.wrap), 128u32)
+            let bottom = between(soft_at(src, w, h, fu - au + bu, fv - av + bv, lie.wrap), soft_at(src, w, h, fu + au + bu, fv + av + bv, lie.wrap), 128u32)
+            between(top, bottom, 128u32)
+        } else { soft_at(src, w, h, fu, fv, lie.wrap) }
+        std.bytes.store_u32_le_slice(mut out, i * 4, c)
+        fu += du
+        fv += dv
+    }
+}
+
+test "stretching by rows gives the same pixels as going pixel by pixel" {
+    let pixels: Vec<u8> = []
+    for i in 0u64..1073 { pixels.push((i * 7 % 256).to_u8()); pixels.push((i * 31 % 256).to_u8()); pixels.push((i * i % 256).to_u8()); pixels.push(255u8) }
+    let pic = Picture { width: 37, height: 29, pixels }
+    for (a, d, e, f) in [(0.7f64, 0.7f64, 3.3f64, 2.2f64), (0.31, 1.7, -6.0, -4.5), (1.0, 0.5, 0.25, 40.0), (1.9, 1.2, 0.0, 0.0)] {
+        let lie = Lie { inv: svg.Transform { a, b: 0.0, c: 0.0, d, e, f }, smooth: true, wrap: false }
+        let s = new_stretch(pic, lie, -5, 83)
+        for y in 0..60 {
+            let (one, two) = (Vec.filled<u8>(332, 0u8), Vec.filled<u8>(332, 0u8))
+            picture_row(pic, lie, -5, y.to_i64() - 7, mut one.slice_mut(0, 332))
+            stretch_row(mut s, pic, lie, -5, y.to_i64() - 7, mut two.slice_mut(0, 332))
+            assert one == two
+        }
+    }
+}

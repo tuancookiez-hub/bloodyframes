@@ -1,0 +1,153 @@
+/// Clips against videos whose frames carry their own number: 16 columns, one per bit, bright for 1.
+/// ffmpeg makes them. Without ffmpeg on the PATH these tests check nothing and say so.
+namespace bloodyframes
+
+priv const NUMBERED: str = "format=yuv420p,geq=lum='if(mod(floor(N/pow(2,floor(X/16))),2),235,16)':cb=128:cr=128"
+
+priv fn frame_number(px: Vec<u8>, width: u64) -> u64 {
+    let n: u64 = 0
+    for bit in 0u64..16 { if px[(width * 8 + bit * width / 16 + width / 32) * 4] > 128u8 { n += 1u64 << bit } }
+    n
+}
+
+priv fn run_ffmpeg(args: Vec<str>) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("ffmpeg")
+    for a in ["-nostdin", "-y", "-loglevel", "error"] { c.args.push(a.clone()) }
+    for a in args { c.args.push(a.clone()) }
+    let out: Option<std.sys.Output> = try std.sys.Process.run(c)
+    out.is_some()
+}
+
+priv fn have_ffmpeg() -> bool needs { std.sys.Process, std.sys.Stdio } {
+    if run_ffmpeg(["-version"]) { return true }
+    std.sys.Stdio.eprintln("NOT CHECKED: ffmpeg is not on the PATH")
+    false
+}
+
+priv fn make_numbered(path: str, rate: str, frames: u64, more: Vec<str>) -> bool needs { std.sys.Process } {
+    let args: Vec<str> = ["-f", "lavfi", "-i", "color=black:s=256x32:r=$rate,$NUMBERED", "-frames:v", "$frames"]
+    for a in more { args.push(a.clone()) }
+    args.push(path.clone())
+    run_ffmpeg(args)
+}
+
+/// Asks for frames in a mixed order and says which came out wrong. `late` is how many frames after 0 the file starts.
+priv fn wrong_frames(m: Media, file: str, rate: f64, late: u64, order: Vec<u64>, width: u64) -> str needs { std.sys.Process } fails { SceneError } {
+    let clips = Clips.new()
+    defer clips.close()
+    let wrong = ""
+    for n in order {
+        let got = try { clips.picture(m, "$file#t=${(n + late).to_f64() / rate}&w=$width")? } catch { SceneError { message } => { wrong.push(message); .None } }
+        match got {
+            .Some(f) => { let seen = frame_number(f.pixels, f.width); if seen != n { wrong.push(" $n was $seen;") } }
+            .None => { wrong.push(" $n missing;") }
+        }
+    }
+    wrong
+}
+
+test "every seek lands on the numbered frame, in every kind of file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            // In order, a jump on, jumps back, backwards, repeats, and another worker's stretch.
+            let order: Vec<u64> = [0, 1, 2, 3, 40, 41, 100, 99, 98, 97, 96, 60, 59, 7, 7, 8, 149, 120, 121, 125, 130, 0]
+            assert make_numbered("$at/b.mp4", "30", 150, ["-c:v", "libx264", "-g", "60", "-bf", "3", "-qp", "5"])
+            assert wrong_frames(m, "b.mp4", 30.0, 0, order, 256)? == ""
+            assert make_numbered("$at/open.mkv", "25", 150, ["-c:v", "libx264", "-x264-params", "open-gop=1:keyint=40", "-bf", "3", "-qp", "5"])
+            assert wrong_frames(m, "open.mkv", 25.0, 0, order, 256)? == ""
+            assert make_numbered("$at/old.avi", "30", 150, ["-c:v", "mpeg4", "-bf", "2", "-q:v", "2"])
+            // AVI cannot say that B-frames come late, so ffmpeg starts such a file one frame after 0.
+            assert wrong_frames(m, "old.avi", 30.0, 1, order, 256)? == ""
+            assert make_numbered("$at/cam.ts", "30", 150, ["-c:v", "libx264", "-g", "30", "-bf", "2", "-qp", "5"])
+            assert wrong_frames(m, "cam.ts", 30.0, 0, order, 128)? == ""
+        }
+    }
+}
+
+test "a file cut without re-encoding starts at its cut" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            assert make_numbered("$at/b.mp4", "30", 150, ["-c:v", "libx264", "-g", "60", "-bf", "3", "-qp", "5"])
+            // The file still holds the 31 frames before its start.
+            assert run_ffmpeg(["-ss", "1.03", "-i", "$at/b.mp4", "-c", "copy", "$at/cut.mp4"])
+            let index = m.clip("cut.mp4")?
+            assert index.frames() == 119
+            let clips = Clips.new()
+            defer clips.close()
+            for n in [0u64, 50, 20, 118] {
+                let .Some(f) = clips.picture(m, "cut.mp4#t=${n.to_f64() / 30.0}")? else { assert false; continue }
+                assert frame_number(f.pixels, 256) == n + 31
+            }
+        }
+    }
+}
+
+test "uneven frame rates, ends and loops follow the times in the file" {
+    let c = ClipIndex { path: "", width: 2, height: 2, seconds: 0.5, times: [0, 100, 150, 400], unit_num: 1, unit_den: 1000, end: 500, sample_rate: 0, channels: 0, matrix: "", decoder: "", opaque: true, seekable: true, plain: .None }
+    assert c.frame_at(0.0, .None) == .Some(0u64) && c.frame_at(0.1, .None) == .Some(1u64)
+    // Between two frames the next one shows, as in fframes; after the last one starts, it stays.
+    assert c.frame_at(0.12, .None) == .Some(2u64) && c.frame_at(0.45, .None) == .Some(3u64)
+    assert c.frame_at(0.5, .None) == .None
+    assert c.frame_at(0.6, .Some(0.1)) == .Some(3u64) && c.frame_at(0.5, .Some(0.1)) == .Some(1u64)
+}
+
+test "colours and transparency arrive as they were" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            let clips = Clips.new()
+            defer clips.close()
+            assert run_ffmpeg(["-f", "lavfi", "-i", "color=0xC04020:s=1280x720:r=30,format=rgb24", "-frames:v", "2", "-vf", "scale=out_color_matrix=bt709,format=yuv444p", "-c:v", "libx264", "-qp", "0", "$at/hd.mp4"])
+            let .Some(hd) = clips.picture(m, "hd.mp4#t=0&w=16")? else { assert false; return }
+            assert near(hd.pixels[0].to_f64(), 192.0, 2.0) && near(hd.pixels[1].to_f64(), 64.0, 2.0) && near(hd.pixels[2].to_f64(), 32.0, 2.0)
+            assert run_ffmpeg(["-f", "lavfi", "-i", "color=white:s=64x64:r=30,format=yuva420p,geq=lum=235:cb=128:cr=128:a=128", "-frames:v", "2", "-c:v", "libvpx-vp9", "-lossless", "1", "$at/glass.webm"])
+            let .Some(glass) = clips.picture(m, "glass.webm#t=0")? else { assert false; return }
+            for c in 0u64..4 { assert near(glass.pixels[c].to_f64(), 128.0, 1.0) }
+        }
+    }
+}
+
+test "a sound keeps its place beside the picture" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            // One click at 0.5 s, stored a quarter of a second late.
+            assert run_ffmpeg(["-f", "lavfi", "-i", "aevalsrc='if(eq(n,24000),0.9,0)|0':s=48000:d=1", "$at/click.wav"])
+            for kind in ["mp3", "m4a", "flac", "ogg"] {
+                assert run_ffmpeg(["-i", "$at/click.wav", "$at/click.$kind"])
+                assert click_in(m.sound("click.$kind")?) == 24000
+            }
+            assert run_ffmpeg(["-f", "lavfi", "-i", "color=black:s=64x64:r=30:d=2", "-itsoffset", "0.25", "-i", "$at/click.wav", "-c:v", "libx264", "-c:a", "aac", "$at/late.mp4"])
+            // Some ffmpeg versions round a late start in an MP4 to a millisecond.
+            assert near(click_in(m.sound("late.mp4")?).to_f64(), 36000.0, 48.0)
+            assert m.ask("{\"about\":\"late.mp4\"}")? == "{\"seconds\":2.0,\"width\":64,\"height\":64,\"fps\":30.0,\"sampleRate\":48000,\"channels\":2}"
+            assert m.ask("{\"about\":\"click.wav\"}")? == "{\"seconds\":1.0,\"width\":0,\"height\":0,\"fps\":0,\"sampleRate\":48000,\"channels\":2}"
+            let said = try { m.ask("{\"about\":\"none.mp4\"}")? } catch { SceneError { message } => message }
+            assert said.starts_with("Cannot read sound from") && said.ends_with("none.mp4")
+        }
+    }
+}
+
+priv fn click_in(s: Sound) -> u64 {
+    let at: u64 = 0
+    for i in 0..s.left.len() { if std.f32.abs(s.left[i]) > std.f32.abs(s.left[at]) { at = i } }
+    at
+}

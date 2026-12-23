@@ -1,0 +1,130 @@
+namespace bloodyframes
+
+priv fn scene_file(dir: std.r#test.TempDir, name: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = dir.join(name)?.replace("\\", "/")
+    std.sys.write_text(path, text)?
+    path
+}
+
+/// Answers `length` with the length of the text and refuses everything else.
+priv fn sample_answer(kind: str, args: str) -> Result<str, str> {
+    if kind == "length" { .Ok("${args.len()}") } else { .Err("no $kind today") }
+}
+
+priv fn mistake(id: u64, path: str) -> str needs { ScriptSys } {
+    try { let _ = script_load(id, path)?; let _ = script_frame(id, 0)?; "" } catch { SceneError { message } => message.clone() }
+}
+
+test "a scene can ask in the middle of a frame, and again after a refusal" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = scene_file(dir, "ask.jsx", "import { ask } from 'bloodyframes'\nconst top = ask('length', { a: 1 })\nexport default { duration: 1, render: (f) => { let no = ''; try { ask('dance', {}) } catch (e) { no = e.message }; return <g a={top} b={[1, 22, 333].map((n) => ask('length', { n })).join()} c={no} /> } }")?
+        let id = script_open()?
+        let info = script_load_with(id, path, { kind, args => sample_answer(kind, args) })?
+        assert info.frames == 30 && info.background == "#000"
+        let svg = script_frame_with(id, 3, { kind, args => sample_answer(kind, args) })?
+        assert svg.contains("<g a=\"7\" b=\"7,8,9\" c=\"no dance today\"/>")
+        script_close(id)
+    }
+}
+
+test "frames are the same in any order and on any worker" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = scene_file(dir, "order.jsx", "import { uniqueId } from 'bloodyframes'\nconst seed = Math.random()\nexport default { duration: 1, render: () => <g id={uniqueId('a')} r={Math.random() + seed} /> }")?
+        let (one, two) = (script_open()?, script_open()?)
+        script_load(one, path)?
+        script_load(two, path)?
+        let seven = script_frame(one, 7)?
+        let eight = script_frame(one, 8)?
+        assert script_frame(two, 8)? == eight
+        assert script_frame(two, 7)? == seven
+        assert seven != eight
+        script_close(one)
+        script_close(two)
+    }
+}
+
+test "data files, missing ones included, are read and listed" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        std.sys.Fs.make_dir_all(dir.join("media")?)?
+        scene_file(dir, "media/names.json", "[\"Ada\", \"Grüße\"]")?
+        let path = scene_file(dir, "data.jsx", "import { loadJson } from 'bloodyframes'\nimport names from './media/names.json'\nexport default { render: (f) => <text>{names[1]}{loadJson('names.json')[0]}{f.index && loadJson('gone.json')}</text> }")?
+        let id = script_open()?
+        script_load(id, path)?
+        assert script_frame(id, 0)?.contains("<text>GrüßeAda0</text>")
+        let why = try { script_frame(id, 1)? } catch { SceneError { message } => message.clone() }
+        assert why.contains("Cannot open") && why.contains("gone.json") && why.contains("data.jsx:3")
+        let files = script_files(id)
+        assert files.len() == 3 && files[2].ends_with("media/gone.json")
+        script_close(id)
+    }
+}
+
+test "mistakes name the file and the line" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let id = script_open()?
+        let broken = mistake(id, scene_file(dir, "a.jsx", "const a = 1\n\nexport default { render: () => <g><rect></g> }")?)
+        assert broken.contains("<rect> is closed by </g>") && broken.contains("a.jsx:3")
+        let deep = mistake(id, scene_file(dir, "b.jsx", "const Box = ({ data }) => <g>\n  <rect x={data.x.y} />\n</g>\nexport default { render: () => <Box data={{}} /> }")?)
+        assert deep.contains("(frame 0)") && deep.contains("b.jsx:2") && !deep.contains("<start>")
+        assert mistake(id, scene_file(dir, "c.jsx", "import x from 'react'\nexport default x")?).contains("Cannot import 'react'")
+        assert mistake(id, scene_file(dir, "d.jsx", "export default { render: () => Date.now() }")?).contains("frame.seconds")
+        assert mistake(id, scene_file(dir, "e.jsx", "const f = () => f() + 1\nexport default { render: () => f() }")?).contains("stack")
+        // A script that failed still works.
+        assert mistake(id, scene_file(dir, "f.jsx", "export default { render: () => null }")?) == ""
+        script_close(id)
+    }
+}
+
+test "closing a scene that waits for an answer gives everything back" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = scene_file(dir, "wait.jsx", "import { ask } from 'bloodyframes'\nexport default { render: () => { for (;;) try { ask('x', {}) } catch {} } }")?
+        let id = script_open()?
+        script_load(id, path)?
+        assert ScriptSys.frame(id, 0u32) == 2i32
+        script_close(id)
+    }
+}
+
+test "scenes give a timeline and sound" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = scene_file(dir, "scenes.jsx", "import { Eof } from 'bloodyframes'\nconst Intro = { duration: 2, render: () => null }\nconst Outro = { duration: 1, overlap: 0.5, audio: [{ file: 'a.wav', at: 0.5 }], render: () => null }\nexport default { scenes: { Intro, Outro } }")?
+        let id = script_open()?
+        assert script_load(id, path)?.frames == 90
+        let t = script_timeline(id)?
+        assert t.scenes[1].name == "Outro" && t.scenes[1].start == 45 && t.scenes[1].end == 90
+        assert script_audio(id)?.contains("\"file\":\"a.wav\",\"start\":2,\"end\":null")
+        script_close(id)
+    }
+}
+
+priv fn sample_timeline() -> SceneTimeline {
+    SceneTimeline { fps: 30, frames: 300, scenes: [
+        SceneRange { name: "Intro", start: 0, end: 100 }, SceneRange { name: "Speaker", start: 90, end: 200 }, SceneRange { name: "Speaker", start: 200, end: 300 },
+    ] }
+}
+
+/// The values of fframes' time_spec.rs tests.
+test "moments are found by frame, time, part and scene" {
+    let t = sample_timeline()
+    let cases: Vec<(str, u64)> = [("120", 120), ("120f", 120), ("2s", 60), ("500ms", 15), ("0:02.5", 75), ("50%", 150), ("100%", 299), ("end", 299), ("intro", 0),
+        ("IntroScene", 0), ("intro_scene@1s", 30), ("#1", 90), ("Speaker[1]", 200), ("Intro@50%", 50), ("Intro@end", 99), ("2.1s", 63)]
+    for (spec, frame) in cases { assert t.frame_at(spec)? == frame }
+    for spec in ["Speaker", "Outro", "11s", "#9", "Speaker[2]", "", "Intro@x"] { assert (t.frame_at(spec) ?? 9999) == 9999 }
+    let ranges: Vec<(str, u64, u64)> = [("1s..2s", 30, 60), ("Intro", 0, 100), ("#2", 200, 300), ("Intro..#1", 0, 200), ("5s..", 150, 300), ("..1s", 0, 30), ("0..1000", 0, 300),
+        ("all", 0, 300), ("50%..100%", 150, 300), ("Speaker[1]@0%..Speaker[1]@100%", 200, 300), ("100%", 299, 300), ("42", 42, 43)]
+    for (spec, from, to) in ranges { let (a, b) = t.frames_in(spec)?; assert a == from && b == to }
+    let (a, _) = t.frames_in("2s..1s") ?? (9999, 0)
+    assert a == 9999
+}

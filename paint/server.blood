@@ -1,0 +1,124 @@
+/// Gradient and pattern elements to shades.
+namespace bloodyframes
+
+priv enum Served { Nothing, Flat { color: svg.Rgba8, fade: f64 }, Shaded(u64) }
+
+/// `at` and everything it takes attributes from through `href`, nearest first.
+priv fn family_of(d: Doc, at: u64) -> Vec<u64> {
+    let out: Vec<u64> = [at]
+    let now = at
+    while out.len() < 32 {
+        let .Some(link) = d.t.nodes[now].link() else { break }
+        if !link.starts_with("#") { break }
+        now = d.t.ids.lookup(link[1..link.len()].clone()) ?? { break }
+        if out.contains(now) { break }
+        out.push(now)
+    }
+    out
+}
+
+priv fn asked(d: Doc, line: Vec<u64>, name: str) -> Option<str> {
+    for at in line { let v = d.t.nodes[at].attr(name); if v.is_some() { return v } }
+    .None
+}
+
+/// A coordinate of a gradient or pattern: a share of the box, or a length on the page.
+priv fn spot_of(d: Doc, line: Vec<u64>, name: str, fallback: str, user: bool, page: f64, em: f64) -> f64 {
+    let v = asked(d, line, name) ?? fallback.clone()
+    if user { length_of(v, page, em) ?? 0.0 } else { length_of(v, 1.0, em) ?? 0.0 }
+}
+
+priv fn stops_of(d: Doc, line: Vec<u64>, s: Style) -> Vec<Stop> {
+    for at in line {
+        let out: Vec<Stop> = []
+        for c in d.t.nodes[at].children {
+            let n = d.t.nodes[c]
+            if n.tag != "stop" { continue }
+            let place = portion_of(n.attr("offset") ?? "0", 0.0)
+            if out.len() > 0 { place = std.f64.max(place, out[out.len() - 1].at) }
+            let v = n.attr("stop-color") ?? "black"
+            let own = if color_of(n.attr("color") ?? "") is .Some(c) { c } else { s.color }
+            let color = if v == "currentColor" || v == "currentcolor" { own } else { color_of(v) ?? svg.rgba_black() }
+            out.push(Stop { at: place, color, opacity: portion_of(n.attr("stop-opacity") ?? "1", 1.0) })
+        }
+        if out.len() > 0 { return out }
+    }
+    []
+}
+
+/// Turns element `at` into something to fill a shape of box `box` with.
+priv fn serve(mut p: Painter, d: Doc, at: u64, s: Style, box: svg.BBox) -> Served {
+    let line = family_of(d, at)
+    match d.t.nodes[at].tag {
+        "linearGradient" => gradient(mut p, d, line, s, box, false),
+        "radialGradient" => gradient(mut p, d, line, s, box, true),
+        "pattern" => pattern(mut p, d, line, s, box),
+        _ => .Nothing,
+    }
+}
+
+priv fn gradient(mut p: Painter, d: Doc, line: Vec<u64>, s: Style, box: svg.BBox, radial: bool) -> Served {
+    let stops = stops_of(d, line, s)
+    if stops.len() == 0 { return .Nothing }
+    let last = stops[stops.len() - 1]
+    let flat = Served.Flat { color: last.color, fade: last.opacity }
+    if stops.len() == 1 { return flat }
+    let user = asked(d, line, "gradientUnits") == .Some("userSpaceOnUse")
+    // A flat line has no box to stretch a gradient over.
+    if !user && !(box.max_x - box.min_x > 0.0 && box.max_y - box.min_y > 0.0) { return .Nothing }
+    let em = s.look.size
+    let spread: svg.SpreadMethod = match asked(d, line, "spreadMethod") ?? "pad" { "reflect" => .Reflect, "repeat" => .Repeat, _ => .Pad }
+    let view = svg.tf_mul(if user { s.view } else { svg.tf_mul(s.view, box_view(box)) }, transform_of(asked(d, line, "gradientTransform") ?? ""))
+    if radial {
+        let r = spot_of(d, line, "r", "50%", user, diagonal(s), em)
+        if r <= 0.0 { return flat }
+        let (cx, cy) = (spot_of(d, line, "cx", "50%", user, s.wide, em), spot_of(d, line, "cy", "50%", user, s.high, em))
+        let fx = if asked(d, line, "fx").is_some() { (spot_of(d, line, "fx", "0", user, s.wide, em) - cx) / r } else { 0.0 }
+        let fy = if asked(d, line, "fy").is_some() { (spot_of(d, line, "fy", "0", user, s.high, em) - cy) / r } else { 0.0 }
+        let fr = std.f64.clamp(spot_of(d, line, "fr", "0", user, diagonal(s), em) / r, 0.0, 0.999)
+        let .Some(inv) = svg.tf_mul(view, svg.Transform { a: r, b: 0.0, c: 0.0, d: r, e: cx, f: cy }).invert() else { return flat }
+        let lut = add_lut(mut p, stops)
+        return .Shaded(add_shade(mut p, Shade { kind: .Radial, inv, spread, lut, fx, fy, fr }))
+    }
+    let (x1, y1) = (spot_of(d, line, "x1", "0%", user, s.wide, em), spot_of(d, line, "y1", "0%", user, s.high, em))
+    let (dx, dy) = (spot_of(d, line, "x2", "100%", user, s.wide, em) - x1, spot_of(d, line, "y2", "0%", user, s.high, em) - y1)
+    if dx == 0.0 && dy == 0.0 { return flat }
+    let .Some(inv) = svg.tf_mul(view, svg.Transform { a: dx, b: dy, c: -dy, d: dx, e: x1, f: y1 }).invert() else { return flat }
+    let lut = add_lut(mut p, stops)
+    .Shaded(add_shade(mut p, Shade { kind: .Linear, inv, spread, lut }))
+}
+
+priv fn pattern(mut p: Painter, d: Doc, line: Vec<u64>, s: Style, box: svg.BBox) -> Served {
+    if s.hops > 24 { return .Nothing }
+    let user = asked(d, line, "patternUnits") == .Some("userSpaceOnUse")
+    let (bw, bh) = (box.max_x - box.min_x, box.max_y - box.min_y)
+    let em = s.look.size
+    let (x, y) = (spot_of(d, line, "x", "0", user, s.wide, em), spot_of(d, line, "y", "0", user, s.high, em))
+    let (w, h) = (spot_of(d, line, "width", "0", user, s.wide, em), spot_of(d, line, "height", "0", user, s.high, em))
+    if !user { x = box.min_x + x * bw; y = box.min_y + y * bh; w = w * bw; h = h * bh }
+    if !(w > 0.0 && h > 0.0) { return .Nothing }
+    let from = NOWHERE
+    for at in line { if (d.t.nodes[at].children.any { c => d.t.nodes[c].tag != "" }) { from = at; break } }
+    if from == NOWHERE { return .Nothing }
+    let view = svg.tf_mul(s.view, transform_of(asked(d, line, "patternTransform") ?? ""))
+    // Whole pixels, so tiles meet without a seam.
+    let pw = std.f64.clamp(std.f64.round(w * std.f64.hypot(view.a, view.b)), 1.0, 4096.0)
+    let ph = std.f64.clamp(std.f64.round(h * std.f64.hypot(view.c, view.d)), 1.0, 4096.0)
+    let onto = svg.tf_mul(svg.tf_mul(view, svg.tf_translate(x, y)), svg.tf_scale(w / pw, h / ph))
+    let .Some(inv) = onto.invert() else { return .Nothing }
+    let first = first_style(s.wide, s.high)
+    let (inner, _) = styled(d, d.t.nodes[from], first)
+    inner.hops = s.hops + 1
+    inner.view = svg.tf_scale(pw / w, ph / h)
+    let part = numbers_of(asked(d, line, "viewBox") ?? "")
+    if part.len() == 4 && part[2] > 0.0 && part[3] > 0.0 {
+        inner.view = svg.tf_mul(inner.view, fitted(part, asked(d, line, "preserveAspectRatio") ?? "", 0.0, 0.0, w, h))
+        inner.wide = part[2]
+        inner.high = part[3]
+    } else if asked(d, line, "patternContentUnits") == .Some("objectBoundingBox") { inner.view = svg.tf_mul(inner.view, svg.tf_scale(bw, bh)) }
+    let m = start_group(mut p)
+    for c in d.t.nodes[from].children { draw_node(mut p, d, c, inner) }
+    let (a, b) = take_group(mut p, m)
+    let area = Area { x0: 0, y0: 0, x1: pw.to_i64(), y1: ph.to_i64() }
+    .Shaded(add_shade(mut p, Shade { kind: .Tile, inv, from: a, to: b, area, wrap: true }))
+}

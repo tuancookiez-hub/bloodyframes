@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>bloodyframes</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23dc1f3a'/%3E%3Cpath d='M5 3l7 5-7 5z' fill='%230a0a0a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M3 1.5 14 8 3 14.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M3 2h3.5v12H3zM9.5 2H13v12H9.5z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 16 16"><path d="M2 2h2v12H2zM14 2v12L5 8z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 16 16"><path d="M12 2h2v12h-2zM2 2v12l9-6z"/></symbol>
+  <symbol id="i-loop" viewBox="0 0 16 16"><path d="M10 0l4 3-4 3V4H5a3 3 0 0 0-3 3v1H0V7a5 5 0 0 1 5-5h5zM6 16l-4-3 4-3v2h5a3 3 0 0 0 3-3V8h2v1a5 5 0 0 1-5 5H6z"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 16 16"><path d="M1 5h3l4-4v14l-4-4H1zM10 4.5a4 4 0 0 1 0 7V9.8a2 2 0 0 0 0-3.6zM10 1.2a7 7 0 0 1 0 13.6v-1.7a5.4 5.4 0 0 0 0-10.2z"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 16 16"><path d="M1 5h3l4-4v14l-4-4H1zM10 5.4 11.4 4 13 5.6 14.6 4 16 5.4 14.4 7l1.6 1.6-1.4 1.4L13 8.4 11.4 10 10 8.6 11.6 7z"/></symbol>
+  <symbol id="i-full" viewBox="0 0 16 16"><path d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/></symbol>
+</svg>
+
+<header>
+  <h1 id="name"></h1>
+  <p id="facts"></p>
+  <p id="link" hidden>not connected</p>
+  <button id="help-open" title="Keys (H)">keys</button>
+</header>
+
+<main>
+  <section id="stage" aria-label="Picture">
+    <div id="paper"><canvas id="picture"></canvas><div id="outline" hidden><b></b></div></div>
+    <div id="mistake" role="alert" hidden><h2>mistake</h2><p class="what"></p><p class="where"></p><pre></pre></div>
+    <p id="toast" role="status"></p>
+  </section>
+  <aside id="side" hidden>
+    <button id="side-close" title="Close (Esc)">close</button>
+    <div id="picked" hidden>
+      <h2>element</h2>
+      <p id="hint">Click something in the picture.</p>
+      <p id="crumbs"></p>
+      <p id="words"></p>
+      <table><tbody id="attributes"></tbody></table>
+    </div>
+    <div id="making" hidden>
+      <h2>render</h2>
+      <label>part <select id="part"></select></label>
+      <label>size <select id="size"><option value="0">full size</option><option value="1">half, quicker</option></select></label>
+      <button id="make" class="red">make the film</button>
+      <div id="progress" hidden><div id="done"><i></i></div><p></p><button id="cancel">cancel</button></div>
+      <p id="made"></p>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <nav id="controls" aria-label="Controls">
+    <div>
+      <button id="back" title="Back one frame (Left)"><svg><use href="&#35;i-back"/></svg></button>
+      <button id="play" class="red" title="Play or pause (Space)"><svg><use href="&#35;i-play"/></svg></button>
+      <button id="next" title="On one frame (Right)"><svg><use href="&#35;i-next"/></svg></button>
+    </div>
+    <p id="clock"><b>0:00.00</b><span></span></p>
+    <div>
+      <button id="loop" aria-pressed="false" title="Loop (L)"><svg><use href="&#35;i-loop"/></svg></button>
+      <button id="mute" title="Sound (M)"><svg><use href="&#35;i-sound"/></svg></button>
+      <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
+    </div>
+    <div class="right">
+      <button id="zoom" title="Fit or actual size (0, 1)">fit</button>
+      <button id="pick" aria-pressed="false" title="Show what an element is (P)">pick</button>
+      <button id="still" title="Save this frame as a picture (S)">still</button>
+      <button id="render" aria-pressed="false" title="Make the film">render</button>
+      <button id="full" title="Full screen (F)"><svg><use href="&#35;i-full"/></svg></button>
+    </div>
+  </nav>
+  <section id="timeline" aria-label="Timeline">
+    <div id="tracks" role="slider" tabindex="0" aria-label="Time" aria-valuemin="0">
+      <div id="ruler"></div>
+      <div id="scenes"></div>
+      <canvas id="wave" hidden></canvas>
+      <div id="sounds"></div>
+      <div id="head"></div>
+    </div>
+  </section>
+</footer>
+
+<dialog id="help">
+  <h2>keys</h2>
+  <dl>
+    <dt>Space</dt><dd>play or pause</dd>
+    <dt>Left, Right</dt><dd>one frame; with Shift one second</dd>
+    <dt>Up, Down</dt><dd>scene before, scene after</dd>
+    <dt>Home, End</dt><dd>start, end</dd>
+    <dt>L</dt><dd>loop</dd>
+    <dt>M</dt><dd>sound on or off</dd>
+    <dt>F</dt><dd>full screen</dd>
+    <dt>S</dt><dd>save a still</dd>
+    <dt>P</dt><dd>pick an element</dd>
+    <dt>R</dt><dd>load the scene again</dd>
+    <dt>0, 1, +, -</dt><dd>fit, actual size, larger, smaller</dd>
+    <dt>H</dt><dd>this list</dd>
+  </dl>
+  <p>The wheel zooms the picture and dragging moves it. Ctrl and the wheel stretch the timeline.</p>
+  <button id="help-close">close</button>
+</dialog>
+</body>
+</html>

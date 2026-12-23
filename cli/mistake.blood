@@ -1,0 +1,82 @@
+/// Turns an error from the script engine into words, a place, and the lines around it.
+namespace bloodyframes
+
+@derive(Eq, Show)
+priv struct Mistake {
+    what: str,
+    /// File and line. Empty and 0 when the engine did not say.
+    file: str,
+    line: u64,
+    /// The lines around it, each `>` or a space, then its number and text.
+    source: Vec<str>,
+}
+
+/// The number at the start of `s`, or 0.
+priv fn leading_number(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 || n > 100000000 { break }
+        n = n * 10 + (b - 48u8).to_u64()
+    }
+    n
+}
+
+/// `message` is the error, then one line for each place, innermost first: `at name (FILE:LINE)`, maybe with a column.
+/// Some errors name the place on their first line instead, as `(FILE:LINE)`, or `(line N)` of the file read last.
+priv fn explain(message: str, files: Vec<str>, scene: str) -> Mistake needs { std.sys.Fs } {
+    let lines = message.split("\n")
+    let m = Mistake { what: lines[0].trim(), file: "", line: 0, source: [] }
+    let translated = m.what.rfind(" (line ") ?? std.u64.MAX
+    if translated != std.u64.MAX && m.what.ends_with(")") {
+        m.line = leading_number(m.what[translated + 7..m.what.len()])
+        m.file = if files.len() > 0 { files[files.len() - 1].clone() } else { scene.clone() }
+        m.what = m.what[0..translated].clone()
+    }
+    for l in lines {
+        if m.line > 0 { break }
+        for f in files {
+            let at = l.find("$f:") ?? std.u64.MAX
+            if at == std.u64.MAX || m.line > 0 { continue }
+            m.line = leading_number(l[at + f.len() + 1..l.len()])
+            m.file = f.clone()
+            if m.what.ends_with(")") { m.what = m.what.replace(" ($f:${m.line})", "") }
+        }
+    }
+    if m.line > 0 {
+        let text = std.sys.Fs.read_text(m.file) ?? ""
+        // Something never closed is found at the end, which may be past the last line.
+        let last = text.lines().len()
+        if last > 0 && m.line > last { m.line = last }
+        m.source = lines_around(text, m.line)
+    }
+    m
+}
+
+priv fn lines_around(text: str, line: u64) -> Vec<str> {
+    let all = text.lines()
+    let out: Vec<str> = []
+    let from = if line > 2 { line - 2 } else { 1 }
+    let digits = "${line + 1}".len()
+    for n in from..line + 2 {
+        if n > all.len() { break }
+        let number = "$n"
+        while number.len() < digits { number = " $number" }
+        out.push("${if n == line { ">" } else { " " }}$number  ${all[n - 1].replace("\t", "  ").replace("\r", "")}")
+    }
+    out
+}
+
+priv fn place_of(m: Mistake) -> str { if m.line == 0 { m.file.clone() } else { "${m.file}, line ${m.line}" } }
+
+/// For a terminal.
+priv fn told(m: Mistake) -> str {
+    if m.line == 0 { return m.what.clone() }
+    "${place_of(m)}: ${m.what}\n${std.text.join(m.source, "\n")}"
+}
+
+/// For the window: what, where, then the source lines.
+priv fn panelled(m: Mistake) -> str {
+    if m.line == 0 { return m.what.clone() }
+    "${m.what}\n${place_of(m)}\n${std.text.join(m.source, "\n")}"
+}

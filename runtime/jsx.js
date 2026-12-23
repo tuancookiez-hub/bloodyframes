@@ -1,7 +1,7 @@
-// Turns JSX into calls to h(). Everything else passes through, and line numbers stay the same.
-globalThis.__jsx = (src) => {
+// Turns JSX into calls to __h(), a name no scene will use for a height. Everything else passes through, and line numbers stay the same.
+globalThis.__jsx = (src, file) => {
   let i = 0
-  const fail = (msg) => { throw new SyntaxError(`${msg} (line ${src.slice(0, i).split('\n').length})`) }
+  const fail = (msg) => { throw new SyntaxError(`${msg} (${file}:${src.slice(0, i).split('\n').length})`) }
   const word = /[\p{ID_Continue}$]/u
   const nameChar = /[\p{ID_Continue}$:.-]/u
   const lines = (s) => '\n'.repeat(s.split('\n').length - 1)
@@ -64,6 +64,7 @@ globalThis.__jsx = (src) => {
         value = !/^(return|typeof|case|do|else|in|of|void|delete|throw|new|await|yield|default|instanceof)$/.test(w)
       } else if (c === '/' && !value) { out += regex(); value = true }
       else if (c === '<' && !value && /[\p{ID_Start}>]/u.test(src[i + 1] ?? '')) { out += element(); value = true }
+      else if ((c === '+' || c === '-') && src[i + 1] === c) { out += c + c; i += 2 }
       else {
         if (c === '{') depth++
         if (c === '}') { if (nested && depth === 0) return out; depth-- }
@@ -121,10 +122,10 @@ globalThis.__jsx = (src) => {
     const tag = name()
     const attrs = tag ? attributes() : '{}'
     const callee = !tag ? '""' : /^[a-z]/.test(tag) && !tag.includes('.') ? JSON.stringify(tag) : tag
-    if (src[i] === '/') { i += 2; return `h(${callee}, ${attrs})` }
+    if (src[i] === '/') { i += 2; return `__h(${callee}, ${attrs})` }
     if (src[i] !== '>') fail(`<${tag}> is not closed`)
     i++
-    let out = `h(${callee}, ${attrs}`
+    let out = `__h(${callee}, ${attrs}`
     for (;;) {
       const from = i
       while (i < src.length && src[i] !== '<' && src[i] !== '{') i++

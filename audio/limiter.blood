@@ -1,0 +1,75 @@
+/// A peak limiter that looks ahead, so the level is already down when the peak arrives.
+namespace bloodyframes
+
+/// How the finished mix is treated.
+@derive(Copy)
+pub struct Master {
+    pub gain_db: f64 = 0.0,
+    pub limit: bool = true,
+    /// Highest sample level in dBFS.
+    pub ceiling_db: f64 = -1.0,
+    pub lookahead_ms: f64 = 5.0,
+    pub release_ms: f64 = 80.0,
+    /// 5 ms fades wherever a track or the rendered range cuts into a sound.
+    pub declick: bool = true,
+}
+
+/// The gain is the lowest any sample in the window needs, let go exponentially and then averaged over
+/// a window as long as the look-ahead, so it reaches the needed value exactly at the peak.
+priv struct Limiter {
+    ceiling: f64,
+    size: u64,
+    back: f64,
+    late_l: Vec<f64>,
+    late_r: Vec<f64>,
+    // Rising gains and when they came: a ring of `size` entries from `head`.
+    lows: Vec<f64>,
+    whens: Vec<u64>,
+    head: u64,
+    count: u64,
+    released: f64,
+    window: Vec<f64>,
+    sum: f64,
+    n: u64,
+}
+
+priv fn new_limiter(m: Master, rate: f64) -> Limiter {
+    let size = std.num.max<u64>(std.f64.round(m.lookahead_ms / 1000.0 * rate).to_u64(), 1)
+    Limiter {
+        ceiling: gain_of(m.ceiling_db), size, back: 1.0 - std.f64.exp(-1.0 / (std.f64.max(m.release_ms / 1000.0, 0.0001) * rate)),
+        late_l: Vec.filled<f64>(size, 0.0), late_r: Vec.filled<f64>(size, 0.0),
+        lows: Vec.filled<f64>(size, 0.0), whens: Vec.filled<u64>(size, 0), head: 0, count: 0,
+        released: 1.0, window: Vec.filled<f64>(size, 1.0), sum: size.to_f64(), n: 0,
+    }
+}
+
+/// Takes one sample and gives back the one `size - 1` samples earlier.
+priv fn limited(mut l: Limiter, left: f64, right: f64) -> (f64, f64) {
+    let peak = std.f64.max(std.f64.abs(left), std.f64.abs(right))
+    let need = if peak > l.ceiling { l.ceiling / peak } else { 1.0 }
+    if l.count > 0 && l.whens[l.head] + l.size <= l.n {
+        l.head = (l.head + 1) % l.size
+        l.count -= 1
+    }
+    while l.count > 0 && l.lows[(l.head + l.count - 1) % l.size] >= need { l.count -= 1 }
+    let at = (l.head + l.count) % l.size
+    l.lows[at] = need
+    l.whens[at] = l.n
+    l.count += 1
+    let hold = l.lows[l.head]
+    l.released = if hold < l.released { hold } else { l.released + (hold - l.released) * l.back }
+    let slot = l.n % l.size
+    l.sum += l.released - l.window[slot]
+    l.window[slot] = l.released
+    if l.n % 1000000 == 0 {
+        // Clears the rounding error of the running sum.
+        l.sum = 0.0
+        for g in l.window { l.sum += g }
+    }
+    let gain = l.sum / l.size.to_f64()
+    l.late_l[slot] = left
+    l.late_r[slot] = right
+    l.n += 1
+    let out = l.n % l.size
+    (std.f64.clamp(l.late_l[out] * gain, -l.ceiling, l.ceiling), std.f64.clamp(l.late_r[out] * gain, -l.ceiling, l.ceiling))
+}

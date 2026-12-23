@@ -1,0 +1,152 @@
+/// When every frame of a video file is shown. Read once per file, so that any second leads to one
+/// certain frame, also in files with an uneven frame rate or a trimmed start.
+namespace bloodyframes
+
+pub struct ClipIndex {
+    pub path: str,
+    /// Size as shown: turned upright and with square pixels.
+    pub width: u64,
+    pub height: u64,
+    /// Seconds from the first frame to the end of the last.
+    pub seconds: f64,
+    /// Of the sound stored with the picture, or 0.
+    pub sample_rate: u64,
+    pub channels: u64,
+    /// When each frame starts, in order, in units of `unit_num / unit_den` seconds.
+    priv times: Vec<i64>,
+    priv unit_num: i64,
+    priv unit_den: i64,
+    priv end: i64,
+    /// Filter settings that make the colours right, and the decoder to ask for, if not the usual one.
+    priv matrix: str,
+    priv decoder: str,
+    priv opaque: bool,
+    /// Ordinary 8-bit 4:2:0 with this matrix, which is cheaper to fetch as it is and colour here.
+    priv plain: Option<YuvMatrix>,
+    priv seekable: bool,
+}
+
+pub fn ClipIndex.frames(c: ClipIndex) -> u64 { c.times.len() }
+
+pub fn ClipIndex.fps(c: ClipIndex) -> f64 { if c.seconds > 0.0 { c.times.len().to_f64() / c.seconds } else { 0.0 } }
+
+/// The text text_between `before` and the next `after`, or nothing.
+priv fn text_between(s: str, before: str, after: str) -> str {
+    let parts = s.split(before)
+    if parts.len() < 2 { return "" }
+    parts[1].split(after)[0].trim().clone()
+}
+
+priv fn signed(s: str) -> Option<i64> {
+    let t = s.trim()
+    let below = t.starts_with("-")
+    let digits = if below { t[1..t.len()].clone() } else { t.clone() }
+    let n = std.num.parse_u64(digits) catch { _ => { return .None } }
+    if n >= 1u64 << 62 { return .None }
+    .Some(if below { -n.to_i64() } else { n.to_i64() })
+}
+
+/// Fills in the times from ffmpeg's `framecrc` list. False when a time is missing.
+priv fn read_times(mut c: ClipIndex, list: str) -> bool {
+    c.times.clear()
+    c.end = 0
+    for line in list.split("\n") {
+        if line.starts_with("#tb 0:") {
+            c.unit_num = signed(text_between(line, "#tb 0:", "/")) ?? 1
+            c.unit_den = signed(text_between(line, "/", "\n")) ?? 1
+        }
+        if !line.starts_with("0,") { continue }
+        let cells = line.split(",")
+        // Bit 4 marks frames that a trimmed file carries but does not show.
+        let flags = text_between(line, "F=0x", ",")
+        if flags.ends_with("4") || flags.ends_with("5") || flags.ends_with("6") || flags.ends_with("7") { continue }
+        let .Some(time) = signed(cells[2]) else { return false }
+        c.times.push(time)
+        c.end = std.num.max<i64>(c.end, time + std.num.max<i64>(signed(cells[3]) ?? 1, 1))
+    }
+    c.times.sort()
+    c.seconds = c.end.to_f64() * c.unit_num.to_f64() / c.unit_den.to_f64()
+    c.times.len() > 0
+}
+
+priv fn listed(ffmpeg: str, args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let c = std.sys.command(ffmpeg)
+    for a in ["-hide_banner", "-nostdin"] { c.args.push(a.clone()) }
+    for a in args { c.args.push(a.clone()) }
+    let out: Option<std.sys.Output> = try std.sys.Process.run(c)
+    out
+}
+
+pub fn ClipIndex.read(ffmpeg: str, path: str) -> ClipIndex needs { std.sys.Process } fails { SceneError } {
+    // Every packet's time without decoding, and one decoded frame for its size and colours.
+    let .Some(o) = listed(ffmpeg, ["-i", path.clone(), "-map", "0:V:0", "-c", "copy", "-copyinkf", "-f", "framecrc", "-", "-map", "0:V:0", "-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"]) else {
+        fail SceneError { message: "Cannot read video from $path" }
+    }
+    let c = ClipIndex { path: path.clone(), width: 0, height: 0, seconds: 0.0, times: [], unit_num: 1, unit_den: 1, end: 0, sample_rate: 0, channels: 0, matrix: "", decoder: "", opaque: true, plain: .None, seekable: true }
+    let shown = text_between(o.stderr, "n:   0 pts:", "\n")
+    let size = text_between(shown, " s:", " ").split("x")
+    if size.len() == 2 { c.width = std.num.parse_u64(size[0]) ?? 0; c.height = std.num.parse_u64(size[1]) ?? 0 }
+    if c.width == 0 || c.height == 0 { fail SceneError { message: "Cannot read video from $path" } }
+    let sar = text_between(shown, " sar:", " ").split("/")
+    if sar.len() == 2 {
+        let (a, b) = (std.num.parse_f64(sar[0]) ?? 1.0, std.num.parse_f64(sar[1]) ?? 1.0)
+        if a > 0.0 && b > 0.0 { c.width = std.num.max<u64>(std.f64.round(c.width.to_f64() * a / b).to_u64(), 1) }
+    }
+    let format = text_between(shown, "fmt:", " ")
+    let stored = text_between(o.stdout, "#dimensions 0:", "\n").split("x")
+    let (w, h) = if stored.len() == 2 { (std.num.parse_u64(stored[0].trim()) ?? 0, std.num.parse_u64(stored[1].trim()) ?? 0) } else { (c.width, c.height) }
+    // Untagged HD is BT.709 and everything smaller BT.601, as players and fframes take it.
+    if format.starts_with("yuv") && text_between(o.stderr, "color_space:", " ") == "unknown" { c.matrix = if w >= 1280 || h > 576 { ":in_color_matrix=bt709" } else { ":in_color_matrix=bt601" } }
+    let (space, range) = (text_between(o.stderr, "color_space:", " "), text_between(o.stderr, "color_range:", " "))
+    let square = sar.len() != 2 || sar[0] == sar[1] || sar[0] == "0"
+    if format == "yuv420p" && square && range != "pc" && c.width % 2 == 0 && c.height % 2 == 0 {
+        c.plain = match space {
+            "bt709" => .Some(.Bt709),
+            "smpte170m" | "bt470bg" => .Some(.Bt601),
+            "unknown" => .Some(if w >= 1280 || h > 576 { .Bt709 } else { .Bt601 }),
+            _ => .None,
+        }
+    }
+    c.opaque = !(format.starts_with("yuva") || format.starts_with("gbrap") || format.contains("rgba") || format.contains("bgra") || format.contains("argb") || format.contains("abgr") || format.starts_with("ya") || format == "pal8")
+    if text_between(o.stderr, "alpha_mode", "\n").ends_with("1") {
+        // ffmpeg's own VP8 and VP9 decoders skip the transparency.
+        c.decoder = if o.stderr.contains("Video: vp8") { "libvpx" } else { "libvpx-vp9" }
+        c.opaque = false
+        c.plain = .None
+    }
+    let sound = text_between(o.stderr, " Audio: ", "\n")
+    for part in sound.split(", ") {
+        if part.ends_with(" Hz") { c.sample_rate = std.num.parse_u64(part.replace(" Hz", "")) ?? 0; c.channels = 2 }
+        if part == "mono" { c.channels = 1 }
+    }
+    let container = text_between(o.stderr, "Input #0, ", ", from")
+    c.seekable = !container.starts_with("mpeg")
+    if read_times(mut c, o.stdout) { return c }
+    // Files such as AVI do not say when a frame is shown until it is decoded.
+    let .Some(all) = listed(ffmpeg, ["-i", path.clone(), "-map", "0:V:0", "-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "framecrc", "-"]) else {
+        fail SceneError { message: "Cannot read video from $path" }
+    }
+    c.seekable = false
+    if !read_times(mut c, all.stdout) { fail SceneError { message: "Cannot tell when the frames of $path are shown" } }
+    c
+}
+
+/// The frame for a second of the file: the first that starts then or later, as in fframes, or the last
+/// one until it ends. `loop_from` is a second to go back to at the end. `None` past the end.
+pub fn ClipIndex.frame_at(c: ClipIndex, second: f64, loop_from: Option<f64>) -> Option<u64> {
+    let at = at_least(second, 0.0)
+    if loop_from is .Some(from) { if c.seconds > from { at = from + std.f64.rem_euclid(at - from, c.seconds - from) } }
+    // Rounded to a microsecond first, so 19.2 is not taken for a moment after the frame at 19.2.
+    let micros = std.f64.round(at * 1000000.0)
+    let target = std.f64.round(micros * c.unit_den.to_f64() / (c.unit_num.to_f64() * 1000000.0)).to_i64()
+    if target >= c.end { return if loop_from is .Some(from) { if at > from { c.frame_at(from, .None) } else { .None } } else { .None } }
+    let (lo, hi): (u64, u64) = (0, c.times.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c.times[mid] < target { lo = mid + 1 } else { hi = mid }
+    }
+    .Some(std.num.min<u64>(lo, c.times.len() - 1))
+}
+
+/// Where to cut so that frame `n` is the first to come out: halfway text_between it and the one before.
+priv fn cut_before(c: ClipIndex, n: u64) -> f64 { (c.times[n - 1] + c.times[n]).to_f64() / 2.0 * c.unit_num.to_f64() / c.unit_den.to_f64() }

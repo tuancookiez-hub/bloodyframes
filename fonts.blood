@@ -1,24 +1,535 @@
-/// The fonts a scene can use, found by family, weight and slant.
+/// The fonts a scene can use: those in its media folder, and the system's when it asks for them.
 namespace bloodyframes
 
-pub struct Fonts { pub list: Vec<Font> }
+pub struct Fonts {
+    pub list: Vec<Font>,
+    /// Files in the media folder that are not usable fonts.
+    pub skipped: Vec<str> = [],
+    /// How many of `list` came with the scene. They win over system fonts of the same name.
+    priv own: u64 = 0,
+    priv folders: Vec<str> = [],
+    priv files: Vec<FontFile> = [],
+    /// Which of `files` go by a name.
+    priv known: Map<str, Vec<u64>> = Map.new(),
+    priv searched: bool = false,
+    // What frames have asked for so far, so that each question is answered once.
+    priv families: Vec<str> = [],
+    priv looks: Vec<TextStyle> = [],
+    priv opened: Set<str> = Set.new(),
+    priv chars: Set<u64> = Set.new(),
+    /// Characters that only an unexpected font has: which of `list` it is.
+    priv strays: Map<u64, u64> = Map.new(),
+}
 
-/// How a piece of text should look. `size` is in the units of the drawing.
-pub struct TextStyle { pub family: str, pub size: f64, pub weight: u64 = 400, pub italic: bool = false, pub spacing: f64 = 0.0 }
+/// A system font that has been seen, and perhaps opened.
+priv struct FontFile { path: str, face: u64, facts: FaceFacts, place: Option<u64> = .None }
 
-/// Every font in `dir` (which may be missing), then the Windows interface font as the last resort.
-pub fn Fonts.load(dir: str) -> Fonts needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
-    let list: Vec<Font> = []
-    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
-    for e in entries {
-        if e.name.ends_with(".ttf") { list.push(Font.parse(std.sys.Fs.read("$dir/${e.name}")?)?) }
+/// How a piece of text should look. `size` is in the units of the drawing. `family` is a list as in CSS;
+/// empty means the scene's first font.
+pub struct TextStyle {
+    pub family: str,
+    pub size: f64,
+    pub weight: u64 = 400,
+    pub italic: bool = false,
+    /// Added after every letter.
+    pub spacing: f64 = 0.0,
+    /// Added to every space.
+    pub word_spacing: f64 = 0.0,
+    /// Width of the letters in percent, for families that have several.
+    pub stretch: f64 = 100.0,
+    /// The text as a whole runs right to left.
+    pub rtl: bool = false,
+}
+
+/// Heights of a style in the units of the drawing. Positions are measured up from the baseline.
+@derive(Copy)
+pub struct TextMetrics {
+    pub ascent: f64,
+    /// How far letters reach below the baseline, as a positive number.
+    pub descent: f64,
+    pub x_height: f64,
+    pub cap_height: f64,
+    pub underline_at: f64,
+    pub underline_thick: f64,
+    pub strike_at: f64,
+    pub strike_thick: f64,
+}
+
+/// A glyph of a shaped text. `at` is the byte offset of the characters it draws; `x` and `y` are its origin,
+/// from the start of the text, y down.
+@derive(Copy)
+pub struct Glyph { pub font: u64, pub id: u64, pub at: u64, pub x: f64, pub y: f64, pub advance: f64 }
+
+priv fn is_font_file(name: str) -> bool {
+    if name.len() < 4 { return false }
+    let end: view str = name[name.floor_char_boundary(name.len() - 4)..name.len()]
+    std.text.eq_fold(end, ".ttf") || std.text.eq_fold(end, ".otf") || std.text.eq_fold(end, ".ttc") || std.text.eq_fold(end, ".otc")
+}
+
+/// Where this system keeps its fonts.
+priv fn font_folders() -> Vec<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    match std.os.target() {
+        .Windows => {
+            let (windows, user) = (std.sys.Env.var("SystemRoot") ?? "C:/Windows", std.sys.Env.var("LOCALAPPDATA") ?? "")
+            ["$windows/Fonts", "$user/Microsoft/Windows/Fonts"]
+        }
+        .MacOs => ["/System/Library/Fonts", "/Library/Fonts", "$home/Library/Fonts"]
+        _ => ["/usr/share/fonts", "/usr/local/share/fonts", "$home/.local/share/fonts", "$home/.fonts"]
     }
-    list.push(Font.parse(std.sys.Fs.read("C:/Windows/Fonts/segoeui.ttf")?)?)
-    Fonts { list }
+}
+
+/// Every font in `dir` (which may be missing). System fonts follow with `prepare`; one is opened here
+/// only when the scene brings none.
+pub fn Fonts.load(dir: str) -> Fonts needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, FontError } { load_fonts(dir, font_folders())? }
+
+/// The same with the system's font folders already known, for workers, which cannot ask for them.
+priv fn load_fonts(dir: str, folders: Vec<str>) -> Fonts needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    let f = Fonts { list: [], folders: folders.clone() }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for e in entries {
+        if !is_font_file(e.name) { continue }
+        let data = std.sys.Fs.read("$dir/${e.name}")?
+        let before = f.list.len()
+        for n in 0..face_count(data.view_of()) { if font_or_none(data.clone(), n) is .Some(font) { f.list.push(font) } }
+        if f.list.len() == before { f.skipped.push(e.name.clone()) }
+    }
+    f.own = f.list.len()
+    if f.own == 0 { open_first(mut f, generic_families("system-ui"), plain_look()) }
+    f
+}
+
+priv const NO_FONT: u64 = 0xFFFF_FFFF
+
+priv fn font_or_none(move data: Vec<u8>, n: u64) -> Option<Font> { .Some(font_face(move data, n) catch { _ => { return .None } }) }
+
+priv fn plain_look() -> TextStyle { TextStyle { family: "", size: 16.0 } }
+
+/// Real families standing in for a CSS keyword, on Windows, macOS and Linux. Family names are in small letters throughout.
+priv fn generic_families(name: str) -> Vec<str> {
+    match name {
+        "sans-serif" | "ui-sans-serif" => ["arial", "helvetica neue", "helvetica", "liberation sans", "noto sans", "dejavu sans"]
+        "serif" | "ui-serif" => ["times new roman", "times", "liberation serif", "noto serif", "dejavu serif"]
+        "monospace" | "ui-monospace" => ["consolas", "menlo", "liberation mono", "noto sans mono", "dejavu sans mono", "courier new"]
+        "system-ui" => ["segoe ui", "helvetica neue", "noto sans", "ubuntu", "cantarell", "dejavu sans", "arial", "liberation sans"]
+        "cursive" => ["comic sans ms", "apple chancery", "z003"]
+        "fantasy" => ["impact", "papyrus"]
+        "emoji" => ["segoe ui emoji", "noto color emoji", "apple color emoji"]
+        _ => []
+    }
+}
+
+/// Families to try for a character that no font in the style has.
+priv fn helper_families(cp: u64) -> Vec<str> {
+    if cp >= 0x1F000 && cp < 0x20000 { return ["segoe ui emoji", "noto color emoji", "apple color emoji", "segoe ui symbol"] }
+    match script_tag(cp) {
+        0x6861_6E69 => { return ["microsoft yahei", "pingfang sc", "noto sans cjk sc", "noto sans sc", "yu gothic", "simsun-extb"] }
+        0x6B61_6E61 => { return ["yu gothic", "hiragino sans", "noto sans cjk jp", "ms gothic", "microsoft yahei"] }
+        0x6861_6E67 => { return ["malgun gothic", "apple sd gothic neo", "noto sans cjk kr"] }
+        0x7468_6169 => { return ["leelawadee ui", "thonburi", "noto sans thai"] }
+        _ => {}
+    }
+    if cp >= 0x2E80 && cp < 0xFFF0 { return ["microsoft yahei", "yu gothic", "pingfang sc", "noto sans cjk sc", "segoe ui symbol"] }
+    if cp >= 0x900 && cp < 0xE00 { return ["nirmala ui", "kohinoor devanagari", "noto sans devanagari"] }
+    ["segoe ui", "segoe ui symbol", "segoe ui emoji", "helvetica neue", "apple symbols", "noto sans", "dejavu sans", "noto sans symbols", "noto sans symbols2", "arial unicode ms"]
+}
+
+/// The families of a CSS list in order, with keywords replaced by real ones.
+priv fn family_names(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in list.split(",") {
+        let name = part.trim()
+        if name.len() >= 2 && (name.starts_with("'") || name.starts_with("\"")) { name = name[1..name.len() - 1].trim() }
+        if name == "" { continue }
+        name = std.text.lower(name)
+        let real = generic_families(name)
+        if real.len() == 0 { out.push(name) } else { for r in real { out.push(r.clone()) } }
+    }
+    out
+}
+
+/// Notes the fonts in `dir` and the folders inside it, without loading them.
+priv fn search_folder(mut f: Fonts, dir: str, depth: u64) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for e in entries {
+        let path = "$dir/${e.name}"
+        if is_font_file(e.name) { note_file(mut f, path) catch { std.sys.IoError { .. } => {} } }
+        else if e.kind is .Dir && depth < 6 { search_folder(mut f, path, depth + 1) }
+    }
+}
+
+priv fn note_file(mut f: Fonts, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    // One read usually brings the whole table list; opening and reading are what makes the search slow.
+    let top = std.sys.Fs.read_exact_at(fd, 0, 1024) catch { std.sys.IoError { .. } => std.sys.Fs.read_exact_at(fd, 0, 12)? }
+    let starts: Vec<u64> = [0]
+    if u32_at(top.view_of(), 0) == 0x7474_6366 {
+        starts.clear()
+        let n = u32_at(top.view_of(), 8)
+        if n > 64 { return }
+        let list = std.sys.Fs.read_exact_at(fd, 12, n * 4)?
+        for i in 0..n { starts.push(u32_at(list.view_of(), i * 4)) }
+    }
+    for i in 0..starts.len() {
+        let near = starts[i] + 12 + u16_at(top.view_of(), starts[i] + 4) * 16 <= top.len()
+        let tables: Vec<u8> = if near { top.view_of()[starts[i]..top.len()].to_vec() } else { file_tables(fd, starts[i])? }
+        let name = file_table(fd, tables.view_of(), "name")?
+        let os2 = file_table(fd, tables.view_of(), "OS/2")?
+        let head: Vec<u8> = if os2.len() > 0 { [] } else { file_table(fd, tables.view_of(), "head")? }
+        let fvar = file_table(fd, tables.view_of(), "fvar")?
+        let facts = face_facts(name.view_of(), os2.view_of(), head.view_of(), [], fvar.view_of())
+        for n in facts.names {
+            let same = f.known.lookup(n) ?? []
+            same.push(f.files.len())
+            f.known.insert(n.clone(), same)
+        }
+        f.files.push(FontFile { path: path.clone(), face: i, facts })
+    }
+}
+
+/// The table list of one face, as if it were at the start of the file.
+priv fn file_tables(fd: std.os.Fd, start: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count = u16_at(std.sys.Fs.read_exact_at(fd, start, 12)?.view_of(), 4)
+    std.sys.Fs.read_exact_at(fd, start, 12 + count * 16)?
+}
+
+priv fn file_table(fd: std.os.Fd, tables: [u8], tag: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (at, size) = find_table(tables, 0, tag)
+    if size == 0 || size > 0x100_0000 { return [] }
+    std.sys.Fs.read_exact_at(fd, at, size)?
+}
+
+/// Whether a font on disk has a character, reading only its character map.
+priv fn file_has(file: FontFile, cp: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file.path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let start = face_start(std.sys.Fs.read_exact_at(fd, 0, 16 + file.face * 4)?.view_of(), file.face)
+    let cmap = file_table(fd, file_tables(fd, start)?.view_of(), "cmap")?
+    let (map, format, symbols) = choose_map(cmap.view_of(), 0)
+    !symbols && format != 0 && map_glyph(cmap.view_of(), map, format, cp) != 0
+}
+
+priv fn search_system(mut f: Fonts) needs { std.sys.Fs } {
+    if f.searched { return }
+    f.searched = true
+    for dir in f.folders.clone() { search_folder(mut f, dir, 0) }
+}
+
+priv fn has_family(f: Fonts, name: str, count: u64) -> bool {
+    for i in 0..count { if is_named(f.list[i].face, name) { return true } }
+    false
+}
+
+priv fn open_file(mut f: Fonts, i: u64) needs { std.sys.Fs } {
+    if f.files[i].place.is_some() { return }
+    let data: Vec<u8> = std.sys.Fs.read(f.files[i].path) ?? []
+    f.files[i].place = .Some(f.list.len())
+    if font_or_none(move data, f.files[i].face) is .Some(font) { f.list.push(font) } else { f.files[i].place = .Some(NO_FONT) }
+}
+
+/// Opens the member of a system family that fits `look` best. False when the family is not there.
+priv fn open_family(mut f: Fonts, name: str, look: TextStyle) -> bool needs { std.sys.Fs } {
+    if has_family(f, name, f.own) { return true }
+    search_system(mut f)
+    let same = f.known.lookup(name) ?? []
+    if same.len() == 0 { return false }
+    if !f.opened.insert("$name/${look.weight}/${look.italic}/${look.stretch}") { return has_family(f, name, f.list.len()) }
+    let best: Option<u64> = .None
+    for i in same {
+        if best is .Some(b) { if misfit(f.files[b].facts, look) <= misfit(f.files[i].facts, look) { continue } }
+        best = .Some(i)
+    }
+    let .Some(i) = best else { return false }
+    open_file(mut f, i)
+    has_family(f, name, f.list.len())
+}
+
+priv fn open_first(mut f: Fonts, names: Vec<str>, look: TextStyle) needs { std.sys.Fs } {
+    for name in names { if open_family(mut f, name, look) { return } }
+}
+
+/// Opens the system fonts that a frame needs and that are not open yet. `doc` is the frame's SVG.
+pub fn Fonts.prepare(mut f: Fonts, doc: str) needs { std.sys.Fs } {
+    let families: Vec<str> = []
+    let looks: Vec<TextStyle> = []
+    let at: u64 = 0
+    while true {
+        at = (std.text.find_from(doc, "font-", at) catch { NotFound { .. } => { break } }) + 5
+        let rest: view str = doc[at..doc.len()]
+        if rest.starts_with("family") { families.push(value_after(doc, at + 6)) }
+        else if rest.starts_with("weight") { looks.push(TextStyle { weight: weight_of(value_after(doc, at + 6)), ..plain_look() }) }
+        else if rest.starts_with("style") { looks.push(TextStyle { italic: slanted(value_after(doc, at + 5)), ..plain_look() }) }
+        else if rest.starts_with("stretch") { looks.push(TextStyle { stretch: stretch_of(value_after(doc, at + 7)), ..plain_look() }) }
+    }
+    ask_for(mut f, families, looks, doc)
+}
+
+/// The same for one text that is about to be measured.
+pub fn Fonts.prepare_text(mut f: Fonts, st: TextStyle, s: str) needs { std.sys.Fs } { ask_for(mut f, [st.family.clone()], [st.clone()], s) }
+
+/// The value of an attribute or a style rule, starting at its `=` or `:`.
+priv fn value_after(doc: str, from: u64) -> str {
+    let b: [u8] = doc
+    let at = from
+    while at < b.len && b[at] <= 32u8 { at += 1 }
+    if at >= b.len || (b[at] != 61u8 && b[at] != 58u8) { return "" }
+    let quoted = b[at] == 61u8
+    at += 1
+    while at < b.len && b[at] <= 32u8 { at += 1 }
+    if quoted {
+        if at >= b.len { return "" }
+        let end = std.bytes.find_byte(b, at + 1, b.len, b[at])
+        let inside: view str = doc[at + 1..end]
+        return inside.to_owned().replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&#34;", "\"")
+    }
+    // Inside style="..." family names are in the other kind of quotes, so the attribute's own quote ends the value.
+    let outer = 0u8
+    let back = from
+    while back > 0 && b[back] != 60u8 { if b[back] == 61u8 && back + 1 < b.len { outer = b[back + 1]; break }; back -= 1 }
+    let end = at
+    while end < b.len && b[end] != 59u8 && b[end] != 125u8 && b[end] != 60u8 && b[end] != outer { end += if b[end] == 38u8 { 6 } else { 1 } }
+    if end > b.len { end = b.len }
+    let inside: view str = doc[at..doc.floor_char_boundary(end)]
+    inside.to_owned().replace("&quot;", "\"").replace("&apos;", "'").trim()
+}
+
+/// `bold`, `normal` or a number from 1 to 1000. Anything else is 400.
+pub fn weight_of(v: str) -> u64 {
+    match v.trim() {
+        "bold" | "bolder" => 700
+        "lighter" => 300
+        t => { let n = std.num.parse_f64(t) ?? 400.0; if n >= 1.0 && n <= 1000.0 { n.to_u64() } else { 400 } }
+    }
+}
+
+priv fn slanted(v: str) -> bool { v.starts_with("italic") || v.starts_with("oblique") }
+
+/// CSS `font-stretch`: a keyword or a percentage.
+pub fn stretch_of(v: str) -> f64 {
+    match v.trim() {
+        "ultra-condensed" => 50.0, "extra-condensed" => 62.5, "condensed" => 75.0, "semi-condensed" => 87.5, "normal" => 100.0
+        "semi-expanded" => 112.5, "expanded" => 125.0, "extra-expanded" => 150.0, "ultra-expanded" => 200.0
+        t => { std.num.parse_f64(t.replace("%", "")) ?? 100.0 }
+    }
+}
+
+priv fn ask_for(mut f: Fonts, families: Vec<str>, looks: Vec<TextStyle>, text: str) needs { std.sys.Fs } {
+    let news = false
+    if f.looks.len() == 0 { f.looks.push(plain_look()); news = true }
+    for l in looks {
+        let known = false
+        for k in f.looks { if k.weight == l.weight && k.italic == l.italic && k.stretch == l.stretch { known = true } }
+        // Weight and slant come from different attributes, so every pair of them may be wanted.
+        if !known {
+            news = true
+            for k in f.looks.clone() { if k.italic != l.italic { f.looks.push(TextStyle { italic: k.italic, ..l.clone() }) } }
+            f.looks.push(l.clone())
+        }
+    }
+    for list in families {
+        if list != "" && !f.families.contains(list) { f.families.push(list.clone()); news = true }
+    }
+    let fresh: Vec<u64> = []
+    let b: [u8] = text
+    let at: u64 = 0
+    while at < b.len {
+        if b[at] < 128u8 && b[at] != 38u8 { at += 1; continue }
+        let cp = std.text.scalar_at(text, at).to_u64()
+        at += utf8_len(cp)
+        if cp == 38 { cp = numbered_char(text, at) }
+        if cp >= 128 && f.chars.insert(cp) { fresh.push(cp) }
+    }
+    if news {
+        for look in f.looks.clone() {
+            for list in f.families.clone() { open_first(mut f, family_names(list), look) }
+        }
+        fresh = f.chars.items()
+    }
+    for cp in fresh { find_char(mut f, cp) }
+}
+
+/// The character of `&#38;` or `&#x26;`, from just after the `&`, or 0.
+priv fn numbered_char(s: str, at: u64) -> u64 {
+    let b: [u8] = s
+    if at + 1 >= b.len || b[at] != 35u8 { return 0 }
+    let hex = b[at + 1] == 120u8 || b[at + 1] == 88u8
+    let v: u64 = 0
+    let i = if hex { at + 2 } else { at + 1 }
+    while i < b.len && b[i] != 59u8 && v < 0x11_0000 {
+        let c = b[i].to_u64()
+        let digit: u64 = if c >= 48 && c < 58 { c - 48 } else if hex && c >= 97 && c < 103 { c - 87 } else if hex && c >= 65 && c < 71 { c - 55 } else { return 0 }
+        v = v * (if hex { 16 } else { 10 }) + digit
+        i += 1
+    }
+    if v < 0x11_0000 { v } else { 0 }
+}
+
+priv fn find_char(mut f: Fonts, cp: u64) needs { std.sys.Fs } {
+    if cp == 0xFE0F || is_emoji(cp) { open_first(mut f, generic_families("emoji"), plain_look()) }
+    if unseen(cp) { return }
+    let looks = f.looks.clone()
+    for list in f.families.clone() {
+        for name in family_names(list) { if open_with(mut f, name, looks, cp) { break } }
+    }
+    for i in 0..f.own { if f.list[i].glyph(cp) != 0 { return } }
+    for name in helper_families(cp) { if open_with(mut f, name, looks, cp) { return } }
+    if f.strays.contains(cp) { return }
+    search_system(mut f)
+    for i in 0..f.files.len() {
+        if !(file_has(f.files[i], cp) catch { std.sys.IoError { .. } => false }) { continue }
+        open_file(mut f, i)
+        let place = f.files[i].place ?? NO_FONT
+        if place != NO_FONT { f.strays.insert(cp, place); return }
+    }
+}
+
+/// Opens a family in every look seen so far. True when it draws `cp`.
+priv fn open_with(mut f: Fonts, name: str, looks: Vec<TextStyle>, cp: u64) -> bool needs { std.sys.Fs } {
+    for look in looks { if !open_family(mut f, name, look) { return false } }
+    for font in f.list { if is_named(font.face, name) && font.glyph(cp) != 0 { return true } }
+    false
+}
+
+/// How many columns a character takes in a terminal: 0 for accents, 2 for wide ones and emoji.
+priv fn cells(cp: u64) -> u64 { if std.text.Char.check(cp.to_u32()) is .Some(c) { std.text.char_width(c) } else { 1 } }
+
+/// Characters drawn as coloured pictures unless told otherwise.
+priv fn is_emoji(cp: u64) -> bool {
+    if cp >= 0x1F000 { return cp < 0x1FB00 && cells(cp) == 2 }
+    cp >= 0x231A && cp <= 0x2B55 && cells(cp) == 2 && cp != 0x2329 && cp != 0x232A
+}
+
+/// The open font of a family that fits best.
+priv fn family_member(f: Fonts, name: str, st: TextStyle) -> Option<u64> {
+    let best: Option<u64> = .None
+    let (from, to): (u64, u64) = if has_family(f, name, f.own) { (0, f.own) } else { (f.own, f.list.len()) }
+    for i in from..to {
+        if !is_named(f.list[i].face, name) { continue }
+        if best is .Some(b) { if misfit(f.list[b].face, st) <= misfit(f.list[i].face, st) { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
+/// The fonts of a style in the order to try them. Never empty unless there is no font at all.
+priv fn font_choices(f: Fonts, st: TextStyle) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if st.family != "" { for name in family_names(st.family) { if family_member(f, name, st) is .Some(i) { if !out.contains(i) { out.push(i) } } } }
+    if out.len() == 0 && f.list.len() > 0 {
+        // Without a family, the scene's first font in the weight that fits.
+        let i: u64 = 0
+        if f.list[0].face.names.len() > 0 { if family_member(f, f.list[0].face.names[0], st) is .Some(m) { i = m } }
+        out.push(i)
+    }
+    out
+}
+
+priv fn font_for(f: Fonts, st: TextStyle, choices: Vec<u64>, cp: u64, picture: bool) -> u64 {
+    if picture {
+        for name in generic_families("emoji") { if family_member(f, name, st) is .Some(i) { if f.list[i].glyph(cp) != 0 { return i }; break } }
+    }
+    for i in choices { if f.list[i].glyph(cp) != 0 { return i } }
+    for i in 0..f.own { if f.list[i].glyph(cp) != 0 { return i } }
+    for name in helper_families(cp) { if family_member(f, name, st) is .Some(i) { if f.list[i].glyph(cp) != 0 { return i } } }
+    f.strays.lookup(cp) ?? choices[0]
+}
+
+/// Text cut where the font, direction or script changes.
+priv struct TextPiece { font: u64, level: u64, script: u64, chars: Vec<ShapedGlyph> }
+
+priv fn text_pieces(f: Fonts, st: TextStyle, s: str) -> Vec<TextPiece> {
+    let out: Vec<TextPiece> = []
+    let choices = font_choices(f, st)
+    if choices.len() == 0 { return out }
+    let chars: Vec<ShapedGlyph> = []
+    let at: u64 = 0
+    for cp in s.chars() { chars.push(ShapedGlyph { id: 0, cp: cp.to_u64(), at }); at += utf8_len(cp.to_u64()) }
+    let levels = text_levels(chars.view_of(), st.rtl)
+    let (font, next): (u64, u64) = (choices[0], 0)
+    for i in 0..chars.len() {
+        let c = chars[i]
+        if c.at >= next {
+            // One font for a letter with its accents, or for a whole emoji sequence.
+            next = std.text.next_grapheme(s, c.at)
+            let picture = is_emoji(c.cp)
+            if next > c.at + utf8_len(c.cp) { for k in i + 1..chars.len() { if chars[k].at >= next { break }; if chars[k].cp == 0xFE0F || chars[k].cp == 0x20E3 { picture = true } } }
+            if picture || c.cp >= 128 || f.list[choices[0]].glyph(c.cp) == 0 { if !unseen(c.cp) { font = font_for(f, st, choices, c.cp, picture) } } else { font = choices[0] }
+        }
+        let script = script_tag(c.cp)
+        let n = out.len()
+        if n > 0 && out[n - 1].font == font && out[n - 1].level == levels[i] && (script == 0 || out[n - 1].script == 0 || script == out[n - 1].script) {
+            if script != 0 { out[n - 1].script = script }
+            out[n - 1].chars.push(c)
+        } else { out.push(TextPiece { font, level: levels[i], script, chars: [c] }) }
+    }
+    order_pieces(mut out)
+    out
+}
+
+/// The glyphs of `s` in drawing order, left to right.
+pub fn Fonts.shape(f: Fonts, st: TextStyle, s: str) -> Vec<Glyph> {
+    let out: Vec<Glyph> = []
+    let pen = 0.0
+    for piece in text_pieces(f, st, s) {
+        let font: view Font = f.list[piece.font]
+        let axes = axes_for(font, st)
+        let k = st.size / font.units
+        for g in shape_run(font, piece.chars.clone(), axes.view_of(), piece.level % 2 == 1, st.spacing != 0.0) {
+            if hidden(g) { continue }
+            let advance = g.advance * k
+            if g.kind != 3 { advance += st.spacing }
+            if g.cp == 32 || g.cp == 160 { advance += st.word_spacing }
+            out.push(Glyph { font: piece.font, id: g.id, at: g.at, x: pen + g.dx * k, y: -g.dy * k, advance })
+            pen += advance
+        }
+    }
+    out
 }
 
 /// How far the pen moves over `s`.
-pub fn Fonts.width(f: Fonts, st: TextStyle, s: str) -> f64 { f.list[0].width(s, st.size) }
+pub fn Fonts.width(f: Fonts, st: TextStyle, s: str) -> f64 {
+    let pen = 0.0
+    for g in f.shape(st, s) { pen += g.advance }
+    pen
+}
 
 /// Adds the outlines of `s` to `out`, starting at (`x`, `y`) on the baseline.
-pub fn Fonts.write(f: Fonts, st: TextStyle, s: str, x: f64, y: f64, mut out: svg.PathBuf) { f.list[0].write(s, st.size, x, y, mut out) }
+pub fn Fonts.write(f: Fonts, st: TextStyle, s: str, x: f64, y: f64, mut out: svg.PathBuf) {
+    for g in f.shape(st, s) { f.outline(st, g, x + g.x, y + g.y, mut out) }
+}
+
+/// Adds the outline of one glyph to `out` with its origin at (`x`, `y`).
+pub fn Fonts.outline(f: Fonts, st: TextStyle, g: Glyph, x: f64, y: f64, mut out: svg.PathBuf) {
+    let font: view Font = f.list[g.font]
+    let k = st.size / font.units
+    glyph_outline(font, g.id, axes_for(font, st).view_of(), Place { xx: k, xy: 0.0, yx: 0.0, yy: -k, dx: x, dy: y }, mut out)
+}
+
+/// Heights of the style's first font.
+pub fn Fonts.metrics(f: Fonts, st: TextStyle) -> TextMetrics {
+    let choices = font_choices(f, st)
+    let k = st.size
+    if choices.len() == 0 { return TextMetrics { ascent: 0.8 * k, descent: 0.2 * k, x_height: 0.5 * k, cap_height: 0.7 * k, underline_at: -0.1 * k, underline_thick: 0.05 * k, strike_at: 0.3 * k, strike_thick: 0.05 * k } }
+    let font: view Font = f.list[choices[0]]
+    let (d, at) = (font.data.view_of(), font.at)
+    k = st.size / font.units
+    let (up, down) = (i16_at(d, at.hhea + 4).to_f64(), -i16_at(d, at.hhea + 6).to_f64())
+    if at.os2 != 0 && (u16_at(d, at.os2 + 62) & 0x80 != 0 || (up == 0.0 && down == 0.0)) { up = i16_at(d, at.os2 + 68).to_f64(); down = -i16_at(d, at.os2 + 70).to_f64() }
+    let tall = at.os2 != 0 && u16_at(d, at.os2) >= 2
+    let em = font.units
+    let x_height = if tall && i16_at(d, at.os2 + 86) > 0 { i16_at(d, at.os2 + 86).to_f64() } else { em * 0.5 }
+    let cap_height = if tall && i16_at(d, at.os2 + 88) > 0 { i16_at(d, at.os2 + 88).to_f64() } else { em * 0.7 }
+    let thick = if at.post != 0 && i16_at(d, at.post + 10) > 0 { i16_at(d, at.post + 10).to_f64() } else { em * 0.05 }
+    TextMetrics {
+        ascent: up * k, descent: down * k, x_height: x_height * k, cap_height: cap_height * k,
+        underline_at: (if at.post != 0 { i16_at(d, at.post + 8).to_f64() } else { -em * 0.1 }) * k, underline_thick: thick * k,
+        strike_at: (if at.os2 != 0 { i16_at(d, at.os2 + 28).to_f64() } else { x_height * 0.5 }) * k,
+        strike_thick: (if at.os2 != 0 && i16_at(d, at.os2 + 26) > 0 { i16_at(d, at.os2 + 26).to_f64() } else { thick }) * k,
+    }
+}
+
+pub fn Fonts.ascent(f: Fonts, st: TextStyle) -> f64 { f.metrics(st).ascent }
+pub fn Fonts.descent(f: Fonts, st: TextStyle) -> f64 { f.metrics(st).descent }

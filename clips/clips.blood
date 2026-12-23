@@ -1,0 +1,205 @@
+/// Frames of video files as pictures. Each worker has its own `Clips`: a few running ffmpeg decoders
+/// that read on while frames are asked for in order and start again elsewhere when they are not.
+namespace bloodyframes
+
+/// Premultiplied RGBA.
+pub struct Footage { pub width: u64, pub height: u64, pub pixels: Vec<u8> }
+
+/// How far to read on, rather than start ffmpeg again at the wanted frame.
+priv const NEAR: u64 = 24
+/// Decoders one worker keeps running.
+priv const MOST: u64 = 6
+/// Frames a decoder keeps when several workers share it: they ask slightly out of order.
+priv const SHARED: u64 = 20
+/// Bytes of frames kept while a clip plays backwards.
+priv const KEEP: u64 = 256 << 20
+
+/// A frame as it came out of the pipe.
+priv struct Kept { frame: u64, pixels: Vec<u8> }
+
+priv linear struct Reader {
+    child: std.sys.ReadPipeChild,
+    file: u64,
+    width: u64,
+    height: u64,
+    /// Set when the pipe carries 4:2:0 instead of RGBA.
+    plain: Option<YuvMatrix>,
+    /// The frame that comes out of the pipe next, and the one last asked for.
+    next: u64,
+    last: u64,
+    waiting: std.bytes.Bytes,
+    kept: Vec<Kept>,
+    /// How many passed frames to hold on to. 0: only the last one.
+    hold: u64,
+    used: u64,
+}
+
+pub linear struct Clips { priv files: Vec<(str, ClipIndex)>, priv readers: Vec<Reader>, priv clock: u64, priv spare: Vec<Vec<u8>>, priv mode: Sharing, priv rested: u64 }
+
+/// Whose decoders these are: this worker's own, those of all workers, or a stand-in that asks the ones in `Media`.
+@derive(Copy, Eq, Show)
+priv enum Sharing { Own, Pool, Asks }
+
+pub fn Clips.new() -> Clips { Clips { files: [], readers: Vec.new_linear<Reader>(), clock: 0, spare: [], mode: .Own, rested: 0 } }
+
+/// Uses the decoders kept in `Media`, so that workers who draw neighbouring frames of a clip decode it once.
+pub fn Clips.shared() -> Clips { let c = Clips.new(); c.mode = .Asks; c }
+
+priv fn clip_pool() -> Clips { let c = Clips.new(); c.mode = .Pool; c }
+
+/// Hands back the pixels of an earlier picture, whose memory the next one can use.
+pub fn Clips.reuse(mut c: Clips, move pixels: Vec<u8>) { if c.spare.len() < 4 { c.spare.push(move pixels) } }
+
+pub fn Clips.close(move c: Clips) needs { std.sys.Process } {
+    let Clips { files: _, readers, clock: _, spare: _, mode: _, rested: _ } = move c
+    while readers.len() > 0 {
+        let r = Vec.pop_linear<Reader>(mut readers) catch { _ => { break } }
+        stop_reader(move r)
+    }
+    Vec.drain_with(move readers) { move r => stop_reader(move r) }
+}
+
+priv fn stop_reader(move r: Reader) needs { std.sys.Process } {
+    let Reader { child, file: _, width: _, height: _, plain: _, next: _, last: _, waiting: _, kept: _, hold: _, used: _ } = move r
+    std.sys.ReadPipeChild.abort(move child)
+}
+
+/// `FILE#t=SECONDS`, then optional `&w=WIDTH` and `&loop=SECONDS`.
+priv struct ClipName { file: str, second: f64, width: u64, loop_from: Option<f64> }
+
+priv fn clip_name(name: str) -> Option<ClipName> {
+    let halves = name.split("#t=")
+    if halves.len() != 2 { return .None }
+    let parts = halves[1].split("&")
+    let second = std.num.parse_f64(parts[0]) catch { _ => { return .None } }
+    let out = ClipName { file: halves[0].clone(), second, width: 0, loop_from: .None }
+    for p in parts {
+        if p.starts_with("w=") { out.width = std.num.parse_u64(p[2..p.len()]) ?? 0 }
+        if p.starts_with("loop=") { out.loop_from = .Some(std.num.parse_f64(p[5..p.len()]) ?? 0.0) }
+    }
+    .Some(out)
+}
+
+/// The picture for a name made of a file and a second. `None` for other names and past the end of the file.
+pub fn Clips.picture(mut c: Clips, m: Media, name: str) -> Option<Footage> needs { std.sys.Process } fails { SceneError } {
+    let .Some(want) = clip_name(name) else { return .None }
+    if c.mode is .Asks { return m.pool.with_try { mut all => all.picture(m, name)? } }
+    let file = c.files.len()
+    for i in 0..c.files.len() { if c.files[i].0 == want.file { file = i } }
+    if file == c.files.len() { c.files.push((want.file.clone(), m.clip(want.file)?)) }
+    let .Some(frame) = c.files[file].1.frame_at(want.second, want.loop_from) else { return .None }
+    let (w, h) = (c.files[file].1.width, c.files[file].1.height)
+    let width = if want.width == 0 { w } else { want.width }
+    let height = std.num.max<u64>(std.f64.round(width.to_f64() * h.to_f64() / w.to_f64()).to_u64(), 1)
+    c.clock += 1
+    let at = c.reader_for(m, file, width, height, frame) catch { _ => { fail SceneError { message: "ffmpeg did not start for ${want.file}" } } }
+    c.readers[at].used = c.clock
+    let pixels = take_frame(mut c.readers[at], frame, c.spare.try_pop() ?? []) catch { _ => { fail SceneError { message: "Cannot decode frame $frame of ${want.file}" } } }
+    if !c.files[file].1.opaque { premultiply(mut pixels.slice_mut(0, pixels.len())) }
+    .Some(Footage { width, height, pixels: move pixels })
+}
+
+/// The decoder to ask for `frame`: one that has it or is about to, else a new one.
+priv fn Clips.reader_for(mut c: Clips, m: Media, file: u64, width: u64, height: u64, frame: u64) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {
+    let (oldest, back): (u64, bool) = (0, false)
+    for i in 0..c.readers.len() {
+        let r = c.readers[i]
+        if r.used < c.readers[oldest].used { oldest = i }
+        if r.file != file || r.width != width || r.height != height { continue }
+        for k in r.kept { if k.frame == frame { return i } }
+        if frame >= r.next && frame - r.next <= NEAR { return i }
+        // One that was just ahead is playing backwards: start it early and keep what passes.
+        if frame < r.last && r.last - frame <= NEAR { oldest = i; back = true; break }
+    }
+    let room = std.num.clamp<u64>(KEEP / (width * height * 4), 1, NEAR + 1)
+    let first = if back && frame + 1 >= room { frame + 1 - room } else if back { 0 } else { frame }
+    let fresh = start_reader(m, c.files[file].1, file, width, height, first)?
+    if back { fresh.last = frame }
+    if c.mode is .Pool { fresh.hold = std.num.clamp<u64>(KEEP / 2 / (width * height * 4), 2, SHARED) }
+    if !back && c.readers.len() < MOST {
+        Vec.push_linear<Reader>(mut c.readers, move fresh)
+        return c.readers.len() - 1
+    }
+    stop_reader(std.mem.replace(mut c.readers[oldest], move fresh))
+    oldest
+}
+
+priv fn start_reader(m: Media, i: ClipIndex, file: u64, width: u64, height: u64, frame: u64) -> Reader needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = []
+    for a in ["-nostdin", "-loglevel", "error", "-threads", "4"] { args.push(a.clone()) }
+    if i.decoder != "" { args.push("-c:v"); args.push(i.decoder.clone()) }
+    let seek = i.seekable && frame > 0
+    if seek { args.push("-ss"); args.push("${cut_before(i, frame)}") }
+    args.push("-i")
+    args.push(i.path.clone())
+    let plain = if width == i.width && height == i.height { i.plain } else { Option<YuvMatrix>.None }
+    let filter = if plain is .Some(_) { "format=yuv420p" } else { "scale=$width:$height:flags=bicubic+accurate_rnd+full_chroma_int${i.matrix},format=rgba" }
+    if !seek && frame > 0 { filter = "trim=start_frame=$frame,$filter" }
+    for a in ["-map", "0:V:0", "-vf", filter, "-fps_mode", "passthrough", "-f", "rawvideo", "-"] { args.push(a.clone()) }
+    let child = ffmpeg_reader(m.ffmpeg, args)?
+    Reader { child: move child, file, width, height, plain, next: frame, last: frame, waiting: std.bytes.Bytes.with_capacity(width * height * 4 + (1 << 16)), kept: [], hold: 0, used: 0 }
+}
+
+/// Makes `v` a copy of `from`, in the memory it has when that is enough.
+priv fn refill(mut v: Vec<u8>, from: [u8]) {
+    if v.len() != from.len { v.clear(); v.resize_u8(from.len, 0u8) }
+    if from.len > 0 { v.copy_from_slice(0, from, 0, from.len) }
+}
+
+/// Puts the frame that starts `raw` into `out` as RGBA.
+priv fn unpack(r: Reader, raw: [u8], move out: Vec<u8>) -> Vec<u8> {
+    let n = r.width * r.height * 4
+    if r.plain is .Some(matrix) {
+        if out.len() != n { out.clear(); out.resize_u8(n, 0u8) }
+        yuv420_to_rgba(raw, r.width, r.height, matrix, mut out.slice_mut(0, n))
+    } else {
+        refill(mut out, raw[0..n])
+    }
+    out
+}
+
+/// Reads on to `frame` and returns it, in the memory of `out`. Keeps it, and when the reader started
+/// early, everything on the way.
+priv fn take_frame(mut r: Reader, frame: u64, move out: Vec<u8>) -> Vec<u8> needs { std.sys.Process } fails { std.sys.IoError } {
+    for i in 0..r.kept.len() { if r.kept[i].frame == frame { r.last = frame; return unpack(r, r.kept[i].pixels, move out) } }
+    let backwards = r.next < frame && r.last == frame
+    let size = if r.plain is .Some(_) { yuv420_len(r.width, r.height) } else { r.width * r.height * 4 }
+    // Memory of a frame that is no longer needed.
+    let old: Vec<u8> = []
+    if r.hold == 0 {
+        if r.kept.try_pop() is .Some(k) { old = k.pixels }
+        r.kept.clear()
+    }
+    while true {
+        while r.waiting.len() < size {
+            if std.sys.ReadPipeChild.read_some(mut r.child, mut r.waiting)? == 0 { fail std.sys.io(.Invalid, "ffmpeg") }
+        }
+        let now = r.next
+        r.next += 1
+        if now == frame || backwards || r.hold > 0 {
+            if r.hold > 0 && r.kept.len() >= r.hold { let gone = r.kept.remove(0) catch { _ => Kept { frame: 0, pixels: [] } }; old = gone.pixels }
+            let raw = std.mem.replace(mut old, [])
+            refill(mut raw, r.waiting.view_of()[0..size])
+            r.kept.push(Kept { frame: now, pixels: move raw })
+        }
+        let rest: Vec<u8> = []
+        refill(mut rest, r.waiting.view_of()[size..r.waiting.len()])
+        r.waiting.clear()
+        r.waiting.push_bytes(rest)
+        if now == frame {
+            r.last = frame
+            return unpack(r, r.kept[r.kept.len() - 1].pixels, move out)
+        }
+    }
+    fail std.sys.io(.Invalid, "ffmpeg")
+}
+
+/// Colour times transparency, rounded as fframes does.
+@overflow(wrap)
+priv fn premultiply(mut px: [u8]) {
+    for i in 0..px.len / 4 {
+        let a = px[i * 4 + 3].to_u32()
+        if a == 255u32 { continue }
+        for c in i * 4..i * 4 + 3 { px[c] = ((px[c].to_u32() * a + 127u32) / 255u32).to_u8() }
+    }
+}

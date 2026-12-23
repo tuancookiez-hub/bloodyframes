@@ -1,6 +1,144 @@
-/// Sound, video clips and pictures from files.
+/// Sound and video files of a film. One `Media` serves all workers, so every file is examined once.
 namespace bloodyframes
 
 pub shareable extern service MediaSys {
     priv fn ready() -> i32 = "bf_media_ready";
+}
+
+/// What has been read so far, by file name.
+priv struct Shelf { clips: Vec<(str, ClipIndex)>, sounds: Vec<(str, Sound)>, facts: Vec<(str, str)> }
+
+pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv pool: std.sync.Mutex<Clips> }
+
+/// `dir` is the folder the scene's files are in, `ffmpeg` the program to read them with.
+pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media { dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { clips: [], sounds: [], facts: [] }), pool: std.sync.Mutex.new<Clips>(clip_pool()) } }
+
+pub fn Media.close(move m: Media) needs { std.sys.Process } {
+    let Media { dir: _, ffmpeg: _, shelf, pool } = move m
+    let _ = std.sync.Mutex.into_inner(move shelf)
+    std.sync.Mutex.into_inner<Clips>(move pool).close()
+}
+
+/// Reads everything again when next asked: files have changed.
+pub fn Media.forget(m: Media) needs { std.sys.Process } {
+    m.shelf.with { mut s => s.clips.clear(); s.sounds.clear(); s.facts.clear() }
+    m.pool.with { mut all => std.mem.replace(mut all, clip_pool()).close() }
+}
+
+/// Lets go of the shared decoders when nobody has used them since the last call, so that their files can be replaced.
+pub fn Media.rest(m: Media) needs { std.sys.Process } {
+    m.pool.with { mut all =>
+        if all.rested == all.clock { std.mem.replace(mut all, clip_pool()).close() } else { all.rested = all.clock }
+    }
+}
+
+/// When the frames of a video file are shown, and its size.
+pub fn Media.clip(m: Media, file: str) -> ClipIndex needs { std.sys.Process } fails { SceneError } {
+    m.shelf.with_try { mut s =>
+        let at = shelve_clip(mut s, m, file)?
+        s.clips[at].1.clone()
+    }
+}
+
+priv fn shelve_clip(mut s: Shelf, m: Media, file: str) -> u64 needs { std.sys.Process } fails { SceneError } {
+    for i in 0..s.clips.len() { if s.clips[i].0 == file { return i } }
+    let fresh = ClipIndex.read(m.ffmpeg, "${m.dir}/$file")?
+    s.clips.push((file.clone(), move fresh))
+    s.clips.len() - 1
+}
+
+/// Puts the sound of `file` on the shelf and gives its place there.
+priv fn shelve(mut s: Shelf, m: Media, file: str) -> u64 needs { std.sys.Process } fails { SceneError } {
+    for i in 0..s.sounds.len() { if s.sounds[i].0 == file { return i } }
+    let fresh = decode_sound(m.ffmpeg, "${m.dir}/$file")?
+    s.sounds.push((file.clone(), move fresh))
+    s.sounds.len() - 1
+}
+
+/// A copy of the decoded sound of `file`.
+pub fn Media.sound(m: Media, file: str) -> Sound needs { std.sys.Process } fails { SceneError } {
+    m.shelf.with_try { mut s =>
+        let at = shelve(mut s, m, file)?
+        s.sounds[at].1.clone()
+    }
+}
+
+/// Length, size and sound of a file as JSON. The length is the picture's, if there is one.
+priv fn facts_of(mut s: Shelf, m: Media, file: str) -> str needs { std.sys.Process } fails { SceneError } {
+    for f in s.facts { if f.0 == file { return f.1.clone() } }
+    let video: Option<u64> = (try shelve_clip(mut s, m, file)).ok()
+    let out = match video {
+        .Some(at) => {
+            let c = s.clips[at].1
+            "{\"seconds\":${c.seconds},\"width\":${c.width},\"height\":${c.height},\"fps\":${json_number(c.fps())},\"sampleRate\":${c.sample_rate},\"channels\":${c.channels}}"
+        }
+        .None => {
+            let at = shelve(mut s, m, file)?
+            let sound = s.sounds[at].1
+            let channels = if sound.right.len() > 0 { "2" } else { "1" }
+            "{\"seconds\":${sound.seconds()},\"width\":0,\"height\":0,\"fps\":0,\"sampleRate\":${sound.rate},\"channels\":$channels}"
+        }
+    }
+    s.facts.push((file.clone(), out.clone()))
+    out
+}
+
+priv fn number_list(xs: Vec<f64>) -> str {
+    let out = "["
+    for i in 0..xs.len() { if i > 0 { out.push(",") }; out.push("${xs[i].to_f32()}") }
+    out.push("]")
+    out
+}
+
+/// Answers what a scene asks about its files, JSON in and JSON out:
+/// `{"about":FILE}`, `{"spectrum":FILE,"frame","fps","size","smooth","window"}` or `{"samples":FILE,"from","count"}`.
+pub fn Media.ask(m: Media, question: str) -> str needs { std.sys.Process } fails { SceneError } {
+    try { answered(m, question)? } catch {
+        SceneError { message } => { fail SceneError { message } }
+        _ => { fail SceneError { message: "This question about media cannot be read: $question" } }
+    }
+}
+
+priv fn answered(m: Media, question: str) -> str needs { std.sys.Process } fails { SceneError, std.json.Bad } {
+    let bytes = std.bytes.of_str(question)
+    let c = std.json.Cursor.new(bytes.view_of())
+    if c.opt_str("about")? is .Some(file) { return m.shelf.with_try { mut s => facts_of(mut s, m, file)? } }
+    if c.opt_str("samples")? is .Some(file) {
+        let (from, count) = (c.u64_or("from", 0)?, c.u64_or("count", 0)?)
+        return m.shelf.with_try { mut s =>
+            let at = shelve(mut s, m, file)?
+            let out = Vec.with_capacity<f64>(count)
+            for i in from..from + count { out.push(s.sounds[at].1.middle(i)) }
+            number_list(out)
+        }
+    }
+    let .Some(file) = c.opt_str("spectrum")? else { fail SceneError { message: "Not a question about media: $question" } }
+    let (frame, fps, size, smooth) = (c.u64_or("frame", 0)?, c.u64_or("fps", 30)?, c.u64_or("size", 256)?, c.u64_or("smooth", 0)?)
+    let name = std.text.ascii_lower_str(c.str_or("window", "none")?)
+    let window: Window = match name { "hann" => .Hann, "hamming" => .Hamming, "none" | "" => .None, _ => { fail SceneError { message: "Unknown window function: $name" } } }
+    if size < 2 || size > 16384 || (size & (size - 1)) != 0 || fps == 0 { fail SceneError { message: "The size of a spectrum must be a power of two from 2 to 16384, and fps above 0" } }
+    m.shelf.with_try { mut s =>
+        let at = shelve(mut s, m, file)?
+        number_list(spectrum(s.sounds[at].1, frame, fps, size, smooth, window))
+    }
+}
+
+/// A mixer for `tracks` with their files read. `film` is the length of the film in seconds; `first..last`
+/// is the part wanted, in samples at `rate`.
+pub fn Media.mixer(m: Media, tracks: Vec<AudioTrack>, film: f64, first: u64, last: u64, rate: u64, master: Master) -> Mixer needs { std.sys.Process } fails { SceneError } {
+    let names: Vec<str> = []
+    let sounds: Vec<Sound> = []
+    for t in tracks {
+        if names.contains(t.file) { continue }
+        sounds.push(m.sound(t.file)?)
+        names.push(t.file.clone())
+    }
+    Mixer.new(tracks, names, move sounds, film, first, last, rate, master)
+}
+
+/// The finished sound of a whole film of `seconds`: left and right in turn. `tracks` is the scene's JSON.
+pub fn film_sound(tracks: str, m: Media, seconds: f64, rate: u64) -> Vec<f32> needs { std.sys.Process } fails { SceneError } {
+    let total = samples_of(seconds, rate)
+    let mix = m.mixer(audio_tracks(tracks)?, seconds, 0, total, rate, Master {})?
+    mix.read(total)
 }

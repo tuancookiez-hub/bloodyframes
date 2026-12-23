@@ -1,0 +1,158 @@
+/// `render`: a scene file to a film, with everything not asked for chosen here.
+namespace bloodyframes
+
+/// The ffmpeg to use: the one asked for, the one named by FFMPEG, or the first on PATH.
+priv fn find_ffmpeg(asked: str) -> str needs { std.sys.Env, std.sys.Fs } fails { SceneError } {
+    let named = if asked != "" { asked.clone() } else { std.sys.Env.var("FFMPEG") ?? "" }
+    if named != "" {
+        if std.sys.Fs.exists(named) ?? false { return named }
+        if std.sys.which(named, .BinaryOnly) is .Some(found) { return found }
+        fail SceneError { message: "There is no ffmpeg at $named" }
+    }
+    if std.sys.which("ffmpeg", .BinaryOnly) is .Some(found) { return found }
+    fail SceneError { message: "ffmpeg was not found. Install it (https://ffmpeg.org/download.html), or give its path with --ffmpeg PATH." }
+}
+
+/// Whether this ffmpeg can encode with `codec` on this PC's card, tried on a tiny black film.
+priv fn can_nvenc(ffmpeg: str, codec: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(ffmpeg)
+    for a in ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=256x256:r=30:d=0.1", "-c:v", codec.clone(), "-f", "null", "-"] { c.args.push(a.clone()) }
+    std.sys.timeout(mut c, 15000000000)
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(c)
+    if ran is .Some(o) { o.status is .Code { code: 0u8 } } else { false }
+}
+
+priv fn card_answers(w: u64, h: u64) -> bool needs { GpuSys } {
+    let id = gpu_open(w, h) catch { _ => { return false } }
+    gpu_close(id)
+    true
+}
+
+/// `render SCENE [OUT]`.
+priv fn render(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+    let path = scene_path(a, "render SCENE [OUT]")?
+    // The spelling scripts already use: SCENE OUT FFMPEG nvenc|x264 gpu|cpu JOBS.
+    let fixed = a.words.len() == 6
+    if a.words.len() > 2 && !fixed { fail SceneError { message: "render takes a scene and one output file. `help render` lists the options." } }
+    let word = if a.words.len() > 1 { a.words[1].clone() } else { "${name_of(path)}.mp4" }
+    let out = a.get("out", word)
+    let codec = a.pick("codec", ["auto", "h264", "h265", "av1", "vp9", "prores", "ffv1"])?
+    let alpha = a.has("alpha")
+    // What the card can make. The other formats are encoded by the processor.
+    let on_card = match codec {
+        "h265" => "hevc_nvenc",
+        "av1" => "av1_nvenc",
+        "h264" => "h264_nvenc",
+        "auto" => if !alpha && (out.ends_with(".mp4") || out.ends_with(".m4v") || out.ends_with(".mov") || out.ends_with(".mkv")) { "h264_nvenc" } else { "" },
+        _ => "",
+    }
+    let ffmpeg = find_ffmpeg(if fixed { a.words[2].clone() } else { a.get("ffmpeg", "") })?
+    let encoder = if fixed { a.words[3].clone() } else { a.pick("encoder", ["auto", "nvenc", "x264"])? }
+    let draw = if fixed { if a.words[4] == "gpu" { "card" } else { "processor" } } else { a.pick("draw", ["auto", "card", "processor"])? }
+
+    let m = Media.open(media_of(path), ffmpeg)
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let (info, times) = (r.info, r.times)
+    let sound = if a.has("silent") { "" } else { scene_sound(r.id, mut fonts, m)? }
+    script_close(r.id)
+    let (from, to) = times.frames_in(a.get("range", "all"))?
+    let k = a.number("scale", if a.has("draft") { 0.5 } else { 1.0 })?
+    let (w, h) = (even(info.width, k), even(info.height, k))
+    let card = draw == "card" || (draw == "auto" && card_answers(w, h))
+    if encoder == "nvenc" && on_card == "" { fail SceneError { message: "The card cannot encode this kind of file. Leave out --encoder." } }
+    let nvenc = encoder == "nvenc" || (encoder == "auto" && on_card != "" && can_nvenc(ffmpeg, on_card))
+    let jobs = if fixed { std.num.parse_u64(a.words[5]) ?? 4 } else { a.whole("jobs", jobs_for(card, nvenc, w, h))? }
+    let e = Export { width: w, height: h, fps: info.fps, first: from, frames: to - from, film: info.frames, bitrate: if a.has("crf") { "" } else { a.get("bitrate", "8M") }, options: quality(a), ffmpeg, nvenc, codec: codec_name(codec, nvenc, on_card), alpha, gpu: card, jobs, segment: a.whole("segment", 60)?, media: media_of(path), sound }
+    let folder = folder_of(out)
+    if folder != "" { std.sys.Fs.make_dir_all(folder)? }
+    let began = now_ms()
+    try { export_shown(e, path, fonts, out)? } catch {
+        SceneError { message } => {
+            // Another program may have filled the card since it was asked. A mistake in the scene is not the card's fault.
+            let card_trouble = message.starts_with("The graphics card") || message.starts_with("Could not write or encode")
+            if !card_trouble || draw == "card" || encoder == "nvenc" || !(card || nvenc) { fail SceneError { message: told(explain(message, r.files, path)) } }
+            std.sys.Stdio.eprintln("The graphics card is busy or full. Starting again on the processor.")
+            let slow = Export { nvenc: false, codec: codec_name(codec, false, on_card), gpu: false, jobs: jobs_for(false, false, w, h), ..e.clone() }
+            export_shown(slow, path, fonts, out)?
+        }
+        _ => ?
+    }
+    std.sys.Stdio.write_out("$out: ${to - from} frames, ${w}x$h, ${seconds_text((to - from).to_f64() / info.fps.to_f64())} of film in ${seconds_text((now_ms() - began) / 1000.0)}\n")?
+}
+
+/// ffmpeg's name for `--codec`. Empty: what suits the ending of the file.
+priv fn codec_name(codec: str, nvenc: bool, on_card: str) -> str {
+    if nvenc { return on_card.clone() }
+    match codec {
+        "h264" => "libx264",
+        "h265" => "libx265",
+        "av1" => "libsvtav1",
+        "vp9" => "libvpx-vp9",
+        "prores" => "prores_ks",
+        "ffv1" => "ffv1",
+        _ => "",
+    }
+}
+
+/// `--crf` and `--preset` in the encoder's own words.
+priv fn quality(a: Args) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in ["crf", "preset"] { if a.has(name) { out.push("-$name"); out.push(a.get(name, "")) } }
+    out
+}
+
+/// Drawing and encoding on the card share its memory.
+priv fn jobs_for(card: bool, nvenc: bool, w: u64, h: u64) -> u64 needs { std.tasks.Tasks } {
+    let cores = std.tasks.Tasks.width()
+    if card || nvenc { std.num.min(cores, encoders_for(w, h)) } else { cores }
+}
+
+priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }
+
+/// Exports next to `out`, showing how far it is.
+priv fn export_shown(e: Export, path: str, fonts: Fonts, out: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+    let dir = "$out.parts"
+    let over = std.sync.Atomic.new(false)
+    let result: Option<SceneError> = scope {
+        let film = fork { export_guarded(e, path, fonts, dir, out, over) }
+        show_progress(e, dir, over)
+        film.join_ok()
+    }
+    std.sys.Fs.remove_tree(dir) ?? ()
+    if result is .Some(x) { fail SceneError { message: x.message.clone() } }
+}
+
+priv fn export_guarded(e: Export, path: str, fonts: Fonts, dir: str, out: str, over: std.sync.Atomic<bool>) -> Option<SceneError> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } {
+    let wrong: Option<SceneError> = .None
+    try { export_film(e, path, fonts, dir, out)? } catch {
+        SceneError { message } => { wrong = .Some(SceneError { message }) }
+        std.sys.IoError { path: where, .. } => { wrong = .Some(SceneError { message: "Could not write $where" }) }
+    }
+    over.store(true, .Release)
+    wrong
+}
+
+/// Each worker takes every `jobs`-th part, so a part is finished once the one `jobs` later has begun.
+priv fn show_progress(e: Export, dir: str, over: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let live = std.sys.Stdio.is_tty(2i32)
+    let began = now_ms()
+    let told: u64 = 0
+    while !over.load(.Acquire) {
+        std.sys.Clock.sleep(std.time.millis(100))
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+        let done: u64 = 0
+        for x in entries {
+            if x.name.starts_with("part") && leading_number(x.name[4..x.name.len()]) >= e.jobs { done += 1 }
+        }
+        let percent = done * 100 / e.segments()
+        if percent == told { continue }
+        // A terminal gets one line that moves; a log gets a line at each tenth.
+        let left = (now_ms() - began) / 1000.0 * (100 - percent).to_f64() / percent.to_f64()
+        let line = "$percent% done, about ${(left + 0.5).to_u64()} s left"
+        if live { std.sys.Stdio.write_err_bytes("\r$line        ") ?? () } else if percent / 10 != told / 10 { std.sys.Stdio.eprintln(line) }
+        told = percent
+    }
+    if live { std.sys.Stdio.write_err_bytes("\r                                        \r") ?? () }
+}

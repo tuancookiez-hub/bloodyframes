@@ -1,0 +1,90 @@
+/// Finished filters, kept from frame to frame: a shadow that does not change is blurred once.
+namespace bloodyframes
+
+/// `key` is everything the pixels depend on, so equal keys mean equal pixels.
+priv struct KeptLayer { key: Vec<u64>, sheet: Sheet, used: u64 }
+
+/// Bytes of pixels one painter keeps.
+priv const KEEP_BYTES: u64 = 48 << 20
+
+/// The filtered body of `l`, from memory when it has been drawn before.
+priv fn remembered(mut p: Painter, l: Layer, area: Area) -> Sheet {
+    let key: Vec<u64> = [area.x0.cast_unsigned(), area.y0.cast_unsigned(), area.x1.cast_unsigned(), area.y1.cast_unsigned()]
+    if !runs_key(p, l.from, l.to, mut key) || !effects_key(p, l, mut key) { return paint_effects(mut p, l, area) }
+    p.clock += 1
+    for i in 0..p.kept.len() {
+        if p.kept[i].key == key { p.kept[i].used = p.clock; return p.kept[i].sheet.clone() }
+    }
+    let body = paint_effects(mut p, l, area)
+    let size = body.canvas.pixels.len()
+    if size > KEEP_BYTES / 2 { return body }
+    let total = size
+    for k in p.kept { total += k.sheet.canvas.pixels.len() }
+    while total > KEEP_BYTES && p.kept.len() > 0 {
+        let oldest: u64 = 0
+        for i in 0..p.kept.len() { if p.kept[i].used < p.kept[oldest].used { oldest = i } }
+        total -= p.kept[oldest].sheet.canvas.pixels.len()
+        let _ = p.kept.swap_remove(oldest) catch { _ => { break } }
+    }
+    p.kept.push(KeptLayer { key, sheet: body.clone(), used: p.clock })
+    body
+}
+
+priv fn view_key(mut k: Vec<u64>, v: svg.Transform) { for n in [v.a, v.b, v.c, v.d, v.e, v.f] { k.push(std.f64.to_bits(n)) } }
+
+/// Adds plain outlines and circles to `k`. False when there is anything else among them.
+priv fn runs_key(p: Painter, from: u64, to: u64, mut k: Vec<u64>) -> bool {
+    for i in from..to {
+        let run = p.nested[i]
+        k.push(if run.text { 1 } else { 2 })
+        if !run.text {
+            for d in p.waiting[run.from..run.to] {
+                for n in [d.cx, d.cy, d.r] { k.push(std.f64.to_bits(n)) }
+                k.push(d.color.to_u64())
+                view_key(mut k, d.view)
+            }
+            continue
+        }
+        if !(run.ink is .Solid) { return false }
+        k.push(run.color.to_u64() | (if run.rule is .EvenOdd { 1u64 << 32 } else { 0u64 }) | (if run.crisp { 1u64 << 33 } else { 0u64 }))
+        view_key(mut k, run.view)
+        for cmd in p.texts[run.from].cmds {
+            match cmd {
+                .Move { x, y } => { k.push(3); k.push(std.f64.to_bits(x)); k.push(std.f64.to_bits(y)) }
+                .Line { x, y } => { k.push(4); k.push(std.f64.to_bits(x)); k.push(std.f64.to_bits(y)) }
+                .Quad { cx, cy, x, y } => { k.push(5); for n in [cx, cy, x, y] { k.push(std.f64.to_bits(n)) } }
+                .Cubic { c1x, c1y, c2x, c2y, x, y } => { k.push(6); for n in [c1x, c1y, c2x, c2y, x, y] { k.push(std.f64.to_bits(n)) } }
+                .Close => { k.push(7) }
+            }
+        }
+    }
+    true
+}
+
+priv fn input_key(mut k: Vec<u64>, i: Input) { k.push(match i { .Source => 0, .SourceAlpha => 1, .Nothing => 2, .Before(n) => 3 + n }) }
+
+priv fn area_key(mut k: Vec<u64>, a: Area) { for n in [a.x0, a.y0, a.x1, a.y1] { k.push(n.cast_unsigned()) } }
+
+/// The same for the filters of `l`: the ones that make shadows, glows and soft edges.
+priv fn effects_key(p: Painter, l: Layer, mut k: Vec<u64>) -> bool {
+    for i in l.effects_from..l.effects_to {
+        let e = p.effects[i]
+        area_key(mut k, e.bounds)
+        for s in e.steps {
+            area_key(mut k, s.area)
+            input_key(mut k, s.a)
+            input_key(mut k, s.b)
+            k.push((if s.linear { 1u64 } else { 0u64 }) | (if s.linear_b { 2u64 } else { 0u64 }))
+            match s.kind {
+                .Blur { x, y } => { k.push(10); k.push(std.f64.to_bits(x)); k.push(std.f64.to_bits(y)) }
+                .Move { x, y } => { k.push(11); k.push(std.f64.to_bits(x)); k.push(std.f64.to_bits(y)) }
+                .Flood { color } => { k.push(12); k.push(color.to_u64()) }
+                .Merge { inputs } => { k.push(13); for n in inputs { input_key(mut k, n) } }
+                .Shadow { x, y, across, down, color } => { k.push(14); for n in [x, y, across, down] { k.push(std.f64.to_bits(n)) }; k.push(color.to_u64()) }
+                .Matrix { m } => { k.push(15); for n in m { k.push(std.f64.to_bits(n)) } }
+                _ => { return false }
+            }
+        }
+    }
+    true
+}

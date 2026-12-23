@@ -1,0 +1,97 @@
+/// Shaders from scene file to pixels. Without a graphics card these tests check nothing and say so.
+namespace bloodyframes
+
+/// Draws the shader on frame `index` of the scene `body`, two by two pixels with `dots.png` at hand: red and green above
+/// blue and white. Gives the pixels, or what went wrong as text.
+priv fn shaded(dir: std.r#test.TempDir, body: str, index: u64) -> Result<Picture, str> needs { ScriptSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, svg.Error } {
+    let path = scene_file(dir, "s.jsx", "import { shader } from 'bloodyframes/shaders'\n$body")?
+    let m = Media.open(dir.path().clone(), "ffmpeg")
+    defer m.close()
+    // A new engine each time: one remembers the files it has read.
+    let id = script_open() catch { SceneError { message } => { return .Err(message) } }
+    defer script_close(id)
+    let clips = Clips.new()
+    defer clips.close()
+    let p = Painter.new(2, 2)?
+    p.keep_picture("dots.png", Picture { width: 2, height: 2, pixels: [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8] })
+    try {
+        script_load(id, path)?
+        let t = Tree.parse(script_frame(id, index)?)?
+        .Ok(shader_layer(t.pictures()[0][10..t.pictures()[0].len()].clone(), m, mut clips, mut p)?)
+    } catch {
+        SceneError { message } => { if message.contains("OpenGL 3.3") { std.sys.Stdio.eprintln("NOT CHECKED: $message") }; .Err(message) }
+        _ => .Err("not SVG"),
+    }
+}
+
+/// Pixel `at` is `want` (0xRRGGBBAA), give or take one.
+priv fn is_colour(r: Result<Picture, str>, at: u64, want: u32) -> bool needs { std.sys.Stdio } {
+    match r {
+        .Ok(p) => {
+            for i in 0u64..4 {
+                let (a, b) = (p.pixels[at * 4 + i].to_i64(), ((want >> (24u32 - i.to_u32() * 8u32)) & 255u32).to_i64())
+                if a - b > 1 || b - a > 1 { std.sys.Stdio.eprintln("Pixel $at has $a, not $b, at $i"); return false }
+            }
+            true
+        }
+        .Err(m) => { std.sys.Stdio.eprintln(m); m.contains("OpenGL 3.3") }
+    }
+}
+
+priv fn complains(r: Result<Picture, str>, of: str, place: str) -> bool needs { std.sys.Stdio } {
+    match r {
+        .Ok(_) => false,
+        .Err(m) => { std.sys.Stdio.eprintln(m); m.contains("OpenGL 3.3") || (m.contains(of) && m.contains(place)) }
+    }
+}
+
+test "the first row is the top, and see-through colours arrive multiplied" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let up = "void mainImage(out vec4 c, in vec2 p) { c = p.y > 1.0 ? vec4(1, 0, 0, 0.5) : vec4(0, 0, 1, 1); }"
+        let show = "export default { render: (f) => <S frame={f} width=\"2\" height=\"2\" /> }"
+        let a = shaded(dir, "const S = shader('$up', { transparent: true })\n$show", 0)?
+        assert is_colour(a, 0, 0x80000080u32) && is_colour(a, 2, 0x0000FFFFu32)
+        assert is_colour(shaded(dir, "const S = shader('$up')\n$show", 0)?, 0, 0xFF0000FFu32)
+        let skia = shaded(dir, "const S = shader('half4 main(float2 p) { return p.y < 1 ? half4(half3(1, 0, 0) * 0.5, 0.5) : half4(0, 0, 1, 1); }')\n$show", 0)?
+        assert is_colour(skia, 0, 0x80000080u32) && is_colour(skia, 2, 0x0000FFFFu32)
+    }
+}
+
+test "values reach vectors, lists and matrices, and one left out goes back to its own" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let body = "const S = shader(`uniform float v = 0.2; uniform vec3 tint; uniform float bars[3]; uniform mat2 m; uniform int n;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(v, tint.g * bars[2], (m * vec2(1, 0)).y, 1); if (n == 3 && iFrame == 0) c.r = 1.0; }`)\nexport default { render: (f) => <S frame={f} width=\"2\" height=\"2\" uniforms={{ tint: '#00ff00', bars: [0, 0, 0.4], m: [0, 0.6, 1, 1], v: f.index === 1 ? 0.8 : undefined, n: f.index === 0 ? 3 : undefined }} /> }"
+        assert is_colour(shaded(dir, body, 1)?, 0, 0xCC6699FFu32)
+        assert is_colour(shaded(dir, body, 0)?, 0, 0xFF6699FFu32)
+        assert is_colour(shaded(dir, body, 2)?, 0, 0x336699FFu32)
+    }
+}
+
+test "pictures are upright in both forms, and a shader can read another" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let toy = "const S = shader('void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, p / iResolution.xy); if (iChannelResolution[0].x != 2.0) c = vec4(0); }')\n"
+        let one = shaded(dir, "${toy}export default { render: (f) => <S frame={f} width=\"2\" height=\"2\" inputs={{ iChannel0: { src: 'dots.png', filter: 'nearest' } }} /> }", 0)?
+        assert is_colour(one, 0, 0xFF0000FFu32) && is_colour(one, 1, 0x00FF00FFu32) && is_colour(one, 2, 0x0000FFFFu32)
+        let two = shaded(dir, "${toy}const K = shader('uniform shader a; half4 main(float2 p) { return a.eval(p).bgra; }')\nexport default { render: (f) => <K frame={f} width=\"2\" height=\"2\" inputs={{ a: S.href(f, { width: 2, height: 2, inputs: { iChannel0: 'dots.png' } }) }} /> }", 0)?
+        assert is_colour(two, 0, 0x0000FFFFu32) && is_colour(two, 1, 0x00FF00FFu32) && is_colour(two, 2, 0xFF0000FFu32)
+    }
+}
+
+test "a mistake names the author's own file and line" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let show = "export default { render: (f) => <S frame={f} width=\"2\" height=\"2\" uniforms={{ a: [1, 2] }} /> }"
+        assert complains(shaded(dir, "\nconst S = shader(`uniform vec2 a;\nvoid mainImage(out vec4 c, in vec2 p) {\n  c = vec4(oops, a, 1);\n}`)\n$show", 0)?, "oops", "s.jsx:5)")
+        assert complains(shaded(dir, "const S = shader(`uniform vec3 a;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(a, 1); }`)\n$show", 0)?, "a is a vec3", "s.jsx:2)")
+        assert complains(shaded(dir, "const S = shader(`uniform vec2 a;\nvoid mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, a); }`)\n$show", 0)?, "iChannel0", "s.jsx:2)")
+        assert complains(shaded(dir, "const S = shader(`uniform vec2 a;\nvoid mainImage(out vec4 c, in vec2 p) {\n c = vec4(1);`)\n$show", 0)?, "bracket", "s.jsx:4)")
+        scene_file(dir, "own.glsl", "// one\nuniform vec2 a;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(a, oops, 1); }\n")?
+        assert complains(shaded(dir, "import text from './own.glsl'\nconst S = shader(text)\n$show", 0)?, "oops", "own.glsl:3)")
+    }
+}

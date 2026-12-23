@@ -1,0 +1,238 @@
+/// Style sheets and `style` attributes. Everything they say is appended to the elements' own
+/// attributes in order of strength, so the last attribute of a name is the one that counts.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+priv enum Join { Itself, Child, Inside, Next, After }
+
+priv struct AttrTest { name: str, how: str, value: str }
+
+/// One compound such as `rect.big[fill=red]`, and how it relates to the one before it.
+priv struct Compound { tag: str, id: str, classes: Vec<str>, tests: Vec<AttrTest>, first: bool, last: bool, join: Join }
+
+priv struct Decl { name: str, value: str, strong: bool }
+
+priv struct Rule { chain: Vec<Compound>, weight: u64, decls: Vec<Decl> }
+
+priv fn uncommented(v: str) -> str {
+    if !v.contains("/*") { return v.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < v.len() {
+        let from = v.find_from("/*", at) ?? v.len()
+        out.push(v[at..from])
+        at = if from < v.len() { (v.find_from("*/", from + 2) ?? v.len()) + 2 } else { from }
+    }
+    out
+}
+
+/// `a: b; c: d`, minding quotes and brackets, since a `data:` address may hold a `;`.
+priv fn decls_of(v: str) -> Vec<Decl> {
+    let out: Vec<Decl> = []
+    let d: [u8] = v
+    let (from, depth, quote): (u64, u64, u8) = (0, 0, 0u8)
+    for i in 0..d.len + 1 {
+        if i < d.len {
+            if quote != 0u8 { if d[i] == quote { quote = 0u8 }; continue }
+            if d[i] == '"' || d[i] == '\'' { quote = d[i]; continue }
+            if d[i] == '(' { depth += 1 }
+            if d[i] == ')' && depth > 0 { depth -= 1 }
+            if d[i] != ';' || depth > 0 { continue }
+        }
+        let one = v[from..i].clone()
+        from = i + 1
+        let colon = one.find(":") ?? continue
+        let value = one[colon + 1..one.len()].trim()
+        let strong = value.ends_with("!important")
+        if strong { value = value.replace("!important", "").trim() }
+        spread(one[..colon].trim(), value, strong, mut out)
+    }
+    out
+}
+
+/// Adds a declaration, splitting the shorthands SVG text and markers use.
+priv fn spread(name: str, value: str, strong: bool, mut out: Vec<Decl>) {
+    if name == "" || value == "" { return }
+    match name {
+        "marker" => { for n in ["marker-start", "marker-mid", "marker-end"] { out.push(Decl { name: n.clone(), value: value.clone(), strong }) } }
+        "font" => {
+            let parts = [p.clone() for p in value.split(" ") if p != ""]
+            for i in 0..parts.len() {
+                let p = parts[i]
+                match p {
+                    "italic" | "oblique" => { out.push(Decl { name: "font-style", value: p.clone(), strong }); continue }
+                    "bold" | "bolder" | "lighter" => { out.push(Decl { name: "font-weight", value: p.clone(), strong }); continue }
+                    "normal" | "small-caps" => { continue }
+                    _ => {}
+                }
+                let size = p.split("/")[0].clone()
+                if number_at(size, 0) is .Some((_, end)) {
+                    if end == size.len() { out.push(Decl { name: "font-weight", value: size, strong }); continue }
+                }
+                out.push(Decl { name: "font-size", value: size, strong })
+                out.push(Decl { name: "font-family", value: std.text.join(parts.slice(i + 1, parts.len()), " "), strong })
+                return
+            }
+        }
+        _ => { out.push(Decl { name: name.clone(), value: value.clone(), strong }) }
+    }
+}
+
+priv fn is_name(b: u8) -> bool { is_letter(b) || is_digit(b) || b == '-' || b == '_' || b >= 128u8 }
+
+/// Reads one selector, or `None` when it uses something unknown; a browser drops the rule then too.
+priv fn chain_of(v: str) -> Option<(Vec<Compound>, u64)> {
+    let d: [u8] = v
+    let chain: Vec<Compound> = []
+    let weight: u64 = 0
+    let join = Join.Itself
+    let i: u64 = 0
+    while true {
+        let gap = i
+        while i < d.len && (is_gap(d[i]) || d[i] == '>' || d[i] == '+' || d[i] == '~') {
+            if d[i] == '>' { join = .Child } else if d[i] == '+' { join = .Next } else if d[i] == '~' { join = .After }
+            i += 1
+        }
+        if i >= d.len { break }
+        if chain.len() > 0 && i > gap && join is .Itself { join = .Inside }
+        let c = Compound { tag: "", id: "", classes: [], tests: [], first: false, last: false, join }
+        join = .Itself
+        let start = i
+        while i < d.len && !is_gap(d[i]) && d[i] != '>' && d[i] != '+' && d[i] != '~' {
+            let kind = d[i]
+            if kind == '*' { i += 1; continue }
+            if kind == '[' {
+                let to = v.find_from("]", i) ?? { return .None }
+                let body = v[i + 1..to].clone()
+                i = to + 1
+                weight += 100
+                let eq = body.find("=") ?? { c.tests.push(AttrTest { name: body.trim(), how: "", value: "" }); continue }
+                let mark = if eq > 0 && !is_name(body.byte(eq - 1)) { eq - 1 } else { eq }
+                c.tests.push(AttrTest { name: body[..mark].trim(), how: body[mark..eq + 1].clone(), value: body[eq + 1..body.len()].clone().replace("\"", "").replace("'", "") })
+                continue
+            }
+            if kind == '.' || kind == '#' || kind == ':' { i += 1 }
+            let from = i
+            while i < d.len && is_name(d[i]) { i += 1 }
+            if i == from { return .None }
+            let name = v[from..i].clone()
+            if kind == '.' { c.classes.push(name); weight += 100 }
+            else if kind == '#' { c.id = name; weight += 10000 }
+            else if kind == ':' {
+                weight += 100
+                if name == "first-child" { c.first = true } else if name == "last-child" { c.last = true } else if name == "root" { c.tag = "svg" } else { return .None }
+            } else { c.tag = name; weight += 1 }
+        }
+        if i == start { return .None }
+        chain.push(c)
+    }
+    if chain.len() == 0 { .None } else { .Some((chain, weight)) }
+}
+
+priv fn rules_of(source: str, mut out: Vec<Rule>) {
+    let v = uncommented(source)
+    let at: u64 = 0
+    while at < v.len() {
+        let open = v.find_from("{", at) ?? { return }
+        let head = v[at..open].trim()
+        if head.starts_with("@") {
+            // An at-rule may hold whole rules of its own; step over all of it.
+            let (depth, i): (u64, u64) = (1, open + 1)
+            while i < v.len() && depth > 0 { if v.byte(i) == '{' { depth += 1 } else if v.byte(i) == '}' { depth -= 1 }; i += 1 }
+            at = i
+            continue
+        }
+        let close = v.find_from("}", open) ?? v.len()
+        let decls = decls_of(v[open + 1..close])
+        for one in head.split(",") {
+            if chain_of(one) is .Some((chain, weight)) { out.push(Rule { chain: chain.clone(), weight, decls: decls.clone() }) }
+        }
+        at = close + 1
+    }
+}
+
+priv fn has_class(n: Node, name: str) -> bool {
+    let .Some(v) = n.attr("class") else { return false }
+    for c in v.replace("\n", " ").split(" ") { if c == name { return true } }
+    false
+}
+
+priv fn passes(n: Node, t: AttrTest) -> bool {
+    let .Some(v) = n.attr(t.name) else { return false }
+    match t.how {
+        "" => true,
+        "=" => v == t.value,
+        "^=" => v.starts_with(t.value),
+        "$=" => v.ends_with(t.value),
+        "*=" => v.contains(t.value),
+        "|=" => v == t.value || v.starts_with("${t.value}-"),
+        "~=" => v.split(" ").contains(t.value),
+        _ => false,
+    }
+}
+
+/// Where each element sits: its parent, the sibling before it, and whether one follows.
+priv struct Spot { parent: u64, before: u64, last: bool }
+
+priv fn fits(nodes: Vec<Node>, c: Compound, at: u64, spot: Spot) -> bool {
+    let n = nodes[at]
+    if c.tag != "" && c.tag != n.tag { return false }
+    if c.id != "" && (n.attr("id") ?? "") != c.id { return false }
+    if (c.first && spot.before != NOWHERE) || (c.last && !spot.last) { return false }
+    c.classes.all { k => has_class(n, k) } && c.tests.all { t => passes(n, t) }
+}
+
+priv const NOWHERE: u64 = 0xFFFF_FFFF
+
+priv fn matches(nodes: Vec<Node>, spots: Vec<Spot>, chain: Vec<Compound>, link: u64, at: u64) -> bool {
+    if !fits(nodes, chain[link], at, spots[at]) { return false }
+    if link == 0 { return true }
+    let up = chain[link].join is .Child | .Inside
+    let once = chain[link].join is .Child | .Next
+    let to = if up { spots[at].parent } else { spots[at].before }
+    while to != NOWHERE {
+        if matches(nodes, spots, chain, link - 1, to) { return true }
+        if once { return false }
+        to = if up { spots[to].parent } else { spots[to].before }
+    }
+    false
+}
+
+priv fn append(mut n: Node, decls: Vec<Decl>, strong: bool) {
+    for d in decls { if d.strong == strong { n.attrs.push(Attr { name: d.name.clone(), value: d.value.clone() }) } }
+}
+
+/// Writes the document's `<style>` rules and `style` attributes into the elements' attributes.
+priv fn apply_styles(mut nodes: Vec<Node>) {
+    let rules: Vec<Rule> = []
+    for i in 0..nodes.len() {
+        if nodes[i].tag != "style" { continue }
+        for c in nodes[i].children { rules_of(nodes[c].text, mut rules) }
+    }
+    // Stable, so of two equal rules the later one still comes last.
+    rules.sort_by { a, b => a.weight.cmp(b.weight) }
+    let spots: Vec<Spot> = []
+    if rules.len() > 0 {
+        for _i in 0..nodes.len() { spots.push(Spot { parent: NOWHERE, before: NOWHERE, last: true }) }
+        for i in 0..nodes.len() {
+            let before = NOWHERE
+            for c in nodes[i].children {
+                if nodes[c].tag == "" { continue }
+                spots[c] = Spot { parent: i, before, last: true }
+                if before != NOWHERE { spots[before].last = false }
+                before = c
+            }
+        }
+    }
+    for i in 0..nodes.len() {
+        if nodes[i].tag == "" { continue }
+        let own = decls_of(uncommented(nodes[i].attr("style") ?? ""))
+        // Matched before anything is appended: a selector may look at attributes.
+        let hits: Vec<u64> = []
+        for r in 0..rules.len() { if matches(nodes, spots, rules[r].chain, rules[r].chain.len() - 1, i) { hits.push(r) } }
+        for strong in [false, true] {
+            for r in hits { append(mut nodes[i], rules[r].decls, strong) }
+            append(mut nodes[i], own, strong)
+        }
+    }
+}

@@ -1,0 +1,85 @@
+/// What a font file says about itself, read from a few small tables so that big files need not be loaded to be found.
+namespace bloodyframes
+
+priv struct FaceFacts {
+    names: Vec<str>,
+    /// The weights it can draw; both ends are equal unless it is a variable font.
+    light: u64 = 400,
+    heavy: u64 = 400,
+    /// Widths in percent.
+    narrow: f64 = 100.0,
+    wide: f64 = 100.0,
+    italic: bool = false,
+    fixed: bool = false,
+}
+
+priv fn table_view(d: [u8], start: u64, tag: str) -> [u8] {
+    let (at, size) = find_table(d, start, tag)
+    if at + size > d.len { d[0..0] } else { d[at..at + size] }
+}
+
+priv fn whole_file_facts(d: [u8], start: u64) -> FaceFacts {
+    face_facts(table_view(d, start, "name"), table_view(d, start, "OS/2"), table_view(d, start, "head"), table_view(d, start, "post"), table_view(d, start, "fvar"))
+}
+
+priv fn face_facts(name: [u8], os2: [u8], head: [u8], post: [u8], fvar: [u8]) -> FaceFacts {
+    let widths: [f64; 9] = [50.0, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 150.0, 200.0]
+    let class = u16_at(os2, 6)
+    let weight = if u16_at(os2, 4) == 0 { 400 } else { u16_at(os2, 4) }
+    let width = if class >= 1 && class <= 9 { widths[class - 1] } else { 100.0 }
+    let f = FaceFacts { names: font_names(name), light: weight, heavy: weight, narrow: width, wide: width, italic: u16_at(os2, 62) & 0x201 != 0 || u16_at(head, 44) & 2 != 0, fixed: u32_at(post, 12) != 0 }
+    let list = u16_at(fvar, 4)
+    for i in 0..u16_at(fvar, 8) {
+        let at = list + i * u16_at(fvar, 10)
+        let (low, high) = (fixed_at(fvar, at + 4), fixed_at(fvar, at + 12))
+        if u32_at(fvar, at) == 0x7767_6874 && low >= 0.0 && high >= low { f.light = low.to_u64(); f.heavy = high.to_u64() }
+        if u32_at(fvar, at) == 0x7764_7468 { f.narrow = low; f.wide = high }
+    }
+    f
+}
+
+/// The family names, full name and PostScript name, in every language the font has and in small letters.
+priv fn font_names(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let store = u16_at(d, 4)
+    for i in 0..u16_at(d, 2) {
+        let at = 6 + i * 12
+        let (platform, id) = (u16_at(d, at), u16_at(d, at + 6))
+        if id != 1 && id != 4 && id != 6 && id != 16 { continue }
+        let (size, from) = (u16_at(d, at + 8), store + u16_at(d, at + 10))
+        if from + size > d.len { continue }
+        let name = ""
+        let k: u64 = 0
+        while k < size {
+            let c = if platform == 1 { d[from + k].to_u64() } else { u16_at(d, from + k) }
+            k += if platform == 1 { 1 } else { 2 }
+            if platform != 1 && c >= 0xD800 && c < 0xDC00 { c = 0x10000 + ((c & 0x3FF) << 10) + (u16_at(d, from + k) & 0x3FF); k += 2 }
+            // The old Macintosh names repeat the others; only their plain letters are read.
+            if c == 0 || (c >= 0xD800 && c < 0xE000) || (platform == 1 && c > 126) { name = ""; break }
+            std.text.push_scalar(mut name, c.to_u32())
+        }
+        let small = std.text.lower(name)
+        if small != "" && !out.contains(small) { out.push(small) }
+    }
+    out
+}
+
+/// `name` in small letters.
+priv fn is_named(f: FaceFacts, name: str) -> bool { f.names.contains(name) }
+
+/// How badly a face fits a style; 0 is exact. The order is CSS': width, then slant, then weight.
+priv fn misfit(f: FaceFacts, st: TextStyle) -> f64 {
+    let want = std.f64.min(std.f64.max(st.stretch, 50.0), 200.0)
+    let across = if want < f.narrow { f.narrow - want } else if want > f.wide { want - f.wide } else { 0.0 }
+    if across > 0.0 && (want <= 100.0) != (want > f.wide) { across += 200.0 }
+    let slant = if f.italic == st.italic { 0.0 } else { 1.0 }
+    let (w, light, heavy) = (st.weight.to_f64(), f.light.to_f64(), f.heavy.to_f64())
+    let off = if w < light { light - w } else if w > heavy { w - heavy } else { 0.0 }
+    let lighter = w > heavy
+    // 400 and 500 stand in for each other first; otherwise light falls to lighter and bold to bolder.
+    if off > 0.0 {
+        if w >= 400.0 && w <= 500.0 { off += if lighter { 1000.0 } else if light <= 500.0 { 0.0 } else { 2000.0 } }
+        else if lighter == (w > 500.0) { off += 1000.0 }
+    }
+    across * 1000000.0 + slant * 10000.0 + off
+}

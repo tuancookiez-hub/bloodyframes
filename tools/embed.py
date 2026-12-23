@@ -1,4 +1,4 @@
-"""Writes runtime/*.js into runtime_js.h so the program carries them. Run after changing one: python tools/embed.py
+"""Writes runtime/*.js into runtime_js.h and web/* into web_page.blood so the program carries them. Run after changing one: python tools/embed.py
 
 jsx.js is the JSX translator, core.js is `import ... from 'bloodyframes'`, and any other NAME.js is 'bloodyframes/NAME'.
 """
@@ -14,3 +14,10 @@ for name in names:
 rows = "".join(f'    {{"bloodyframes{"" if n == "core" else "/" + n}", bf_{n}_js, sizeof bf_{n}_js - 1}},\n' for n in names if n != "jsx")
 out += "static const struct { const char *name, *src; size_t len; } bf_modules[] = {\n" + rows + "};\n"
 (root / "runtime_js.h").write_text(out, newline="\n")
+
+page = "/// Generated from web/ by tools/embed.py.\nnamespace bloodyframes\n"
+for name, file in (("PAGE_HTML", "index.html"), ("PAGE_CSS", "style.css"), ("PAGE_JS", "app.js")):
+    text = (root / "web" / file).read_text(encoding="utf-8")
+    assert '"#' not in text, f'{file} must not contain "#, which ends the text in Blood'
+    page += f'\npriv const {name}: str = r#"{text}"#\n'
+(root / "web_page.blood").write_text(page, encoding="utf-8", newline="\n")

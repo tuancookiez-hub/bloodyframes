@@ -11,11 +11,23 @@ pub struct Node {
     pub children: Vec<u64>,
 }
 
-pub struct Tree { pub nodes: Vec<Node> }
+pub struct Tree {
+    pub nodes: Vec<Node>,
+    /// Elements by `id`.
+    pub ids: Map<str, u64>,
+}
 
+/// The value that counts: style rules are appended after the attribute they override.
 pub fn Node.attr(n: Node, name: str) -> Option<str> {
-    for a in n.attrs { if a.name == name { return .Some(a.value.clone()) } }
+    let i = n.attrs.len()
+    while i > 0 { i -= 1; if n.attrs[i].name == name { return .Some(n.attrs[i].value.clone()) } }
     .None
+}
+
+/// Where a link points; `href` wins over the older `xlink:href`.
+pub fn Node.link(n: Node) -> Option<str> {
+    let new = n.attr("href")
+    if new.is_some() { new } else { n.attr("xlink:href") }
 }
 
 pub fn Node.number(n: Node, name: str, fallback: f64) -> f64 {
@@ -23,13 +35,6 @@ pub fn Node.number(n: Node, name: str, fallback: f64) -> f64 {
         .Some(v) => number_of(v, fallback),
         .None => fallback,
     }
-}
-
-/// `12`, `12px` or `fallback`.
-pub fn number_of(v: str, fallback: f64) -> f64 {
-    let t = v.trim()
-    let digits = if t.ends_with("px") { t.replace("px", "") } else { t.clone() }
-    std.num.parse_f64(digits) ?? fallback
 }
 
 pub fn Tree.parse(source: str) -> Tree fails { xml.Error } {
@@ -59,7 +64,13 @@ pub fn Tree.parse(source: str) -> Tree fails { xml.Error } {
         if open.len() > 0 { nodes[open[open.len() - 1]].children.push(at) }
         if token.kind is .StartTag { open.push(at) }
     }
-    Tree { nodes }
+    apply_styles(mut nodes)
+    let ids: Map<str, u64> = Map.new()
+    for i in 0..nodes.len() {
+        // The first element with an id wins, as in a browser.
+        if nodes[i].attr("id") is .Some(id) { if !ids.contains(id) { ids.insert(id.clone(), i) } }
+    }
+    Tree { nodes, ids }
 }
 
 test "elements, attributes, text and nesting survive" {
@@ -70,4 +81,14 @@ test "elements, attributes, text and nesting survive" {
     assert t.nodes[t.nodes[g].children[0]].number("width", 0.0) == 4.0
     let text = t.nodes[0].children[1]
     assert t.nodes[t.nodes[text].children[0]].text == "1 < 2"
+}
+
+test "style rules override attributes by strength, and style attributes override rules" {
+    let t = Tree.parse("<svg><style>/* a */ .hot > rect, #x { fill: red } rect { fill: blue; stroke: lime !important } g rect:first-child { rx: 3px }</style><g class=\"big hot\"><rect fill=\"tan\"/><rect style=\"fill:gold;stroke:tan\"/></g><rect id=\"y\" fill=\"tan\"/></svg>")?
+    let g = t.nodes[0].children[1]
+    let (one, two) = (t.nodes[g].children[0], t.nodes[g].children[1])
+    assert t.nodes[one].attr("fill") == .Some("red") && t.nodes[one].number("rx", 0.0) == 3.0
+    assert t.nodes[two].attr("fill") == .Some("gold") && t.nodes[two].attr("stroke") == .Some("lime")
+    assert t.nodes[two].attr("rx") is .None
+    assert t.nodes[t.ids.lookup("y") ?? 0].attr("fill") == .Some("blue")
 }

@@ -1,84 +1,281 @@
 /// Walks an SVG tree and records it on a `Painter`.
 namespace bloodyframes
 
-/// What an element inherits from its parents.
-priv struct Style {
-    view: svg.Transform,
-    fill: Option<svg.Rgba8>,
-    stroke: Option<svg.Rgba8>,
-    stroke_width: f64,
-    opacity: f64,
-    fill_opacity: f64,
-    stroke_opacity: f64,
-    font_size: f64,
-    anchor: str,
-}
-
-priv fn whole(b: Vec<u8>) -> svg.Span { svg.Span { start: 0, end: b.len() } }
-
-/// A CSS colour, or `None` for `none` and anything unreadable.
-pub fn color_of(v: str) -> Option<svg.Rgba8> {
-    let b = std.bytes.of_str(v)
-    svg.parse_color(b.view_of(), whole(b))
-}
-
-priv fn styled(n: Node, from: Style) -> Style {
-    let s = from.clone()
-    for a in n.attrs {
-        match a.name {
-            "fill" => { s.fill = color_of(a.value) }
-            "stroke" => { s.stroke = color_of(a.value) }
-            "stroke-width" => { s.stroke_width = number_of(a.value, 1.0) }
-            "opacity" => { s.opacity = s.opacity * number_of(a.value, 1.0) }
-            "fill-opacity" => { s.fill_opacity = number_of(a.value, 1.0) }
-            "stroke-opacity" => { s.stroke_opacity = number_of(a.value, 1.0) }
-            "font-size" => { s.font_size = number_of(a.value, 16.0) }
-            "text-anchor" => { s.anchor = a.value.clone() }
-            "transform" => {
-                let b = std.bytes.of_str(a.value)
-                s.view = svg.tf_mul(s.view, svg.parse_transform(b.view_of(), whole(b)))
-            }
-            _ => {}
-        }
-    }
-    s
-}
-
-/// Records the whole document, scaled to the painter's canvas.
+/// Records the whole document, fitted to the painter's canvas.
 pub fn draw_tree(mut p: Painter, t: Tree, fonts: Fonts) {
     if t.nodes.len() == 0 { return }
-    let root = Style { view: svg.tf_identity(), fill: .Some(svg.rgba_black()), stroke: .None, stroke_width: 1.0, opacity: 1.0, fill_opacity: 1.0, stroke_opacity: 1.0, font_size: 16.0, anchor: "start" }
-    draw_node(mut p, t, 0, root, fonts)
+    let (w, h) = (p.canvas_w.to_f64(), p.canvas_h.to_f64())
+    let s = first_style(w, h)
+    let d = Doc { t, fonts }
+    let n = t.nodes[0]
+    let (rs, own) = styled(d, n, s)
+    if own.gone { return }
+    let m = start_group(mut p)
+    let inner = in_viewport(n, rs, 0.0, 0.0, w, h)
+    for c in n.children { draw_node(mut p, d, c, inner) }
+    let look = Look { opacity: own.opacity, blend: own.blend }
+    end_group(mut p, m, look)
 }
 
-priv fn draw_node(mut p: Painter, t: Tree, at: u64, from: Style, fonts: Fonts) {
-    let n = t.nodes[at]
-    match n.tag {
-        "" | "defs" | "title" | "desc" | "style" => { return }
-        _ => {}
+/// The style of the children of an element with a `viewBox` that fills the given rectangle.
+priv fn in_viewport(n: Node, s: Style, x: f64, y: f64, w: f64, h: f64) -> Style {
+    let inner = s.clone()
+    let box = numbers_of(n.attr("viewBox") ?? "")
+    // Without a viewBox, a document has the size it says it has.
+    if box.len() != 4 && s.hops == 0 && n.tag == "svg" && s.view.e == 0.0 {
+        let (own_w, own_h) = (n.number("width", 0.0), n.number("height", 0.0))
+        if own_w > 0.0 && own_h > 0.0 && !(n.attr("width") ?? "").ends_with("%") { box = [0.0, 0.0, own_w, own_h] }
     }
-    let s = styled(n, from)
-    p.view = s.view
-    let path = svg.path_buf_new(16)
+    if box.len() == 4 && box[2] > 0.0 && box[3] > 0.0 {
+        inner.view = svg.tf_mul(s.view, fitted(box, n.attr("preserveAspectRatio") ?? "", x, y, w, h))
+        inner.wide = box[2]
+        inner.high = box[3]
+    } else {
+        inner.view = svg.tf_mul(s.view, svg.tf_translate(x, y))
+        inner.wide = w
+        inner.high = h
+    }
+    inner
+}
+
+/// Places `box` (x, y, width, height) in a rectangle the way `preserveAspectRatio` says.
+priv fn fitted(box: Vec<f64>, how: str, x: f64, y: f64, w: f64, h: f64) -> svg.Transform {
+    let (sx, sy) = (w / box[2], h / box[3])
+    if how.contains("none") { return svg.Transform { a: sx, b: 0.0, c: 0.0, d: sy, e: x - box[0] * sx, f: y - box[1] * sy } }
+    let k = if how.contains("slice") { std.f64.max(sx, sy) } else { std.f64.min(sx, sy) }
+    let (left_x, left_y) = (w - box[2] * k, h - box[3] * k)
+    let ax = if how.contains("xMin") { 0.0 } else if how.contains("xMax") { left_x } else { left_x * 0.5 }
+    let ay = if how.contains("YMin") { 0.0 } else if how.contains("YMax") { left_y } else { left_y * 0.5 }
+    svg.Transform { a: k, b: 0.0, c: 0.0, d: k, e: x + ax - box[0] * k, f: y + ay - box[1] * k }
+}
+
+priv fn is_shape(tag: str) -> bool { match tag { "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => true, _ => false } }
+
+priv fn draw_node(mut p: Painter, d: Doc, at: u64, from: Style) {
+    let n = d.t.nodes[at]
     match n.tag {
+        "g" | "a" | "switch" | "svg" => { if from.mode is .Clip { return } }
+        "use" | "text" | "image" => {}
+        _ => { if !is_shape(n.tag) { return } }
+    }
+    let (s, own) = styled(d, n, from)
+    if own.gone { return }
+    if own.transform != "" {
+        let about = svg.BBox { valid: true, min_x: 0.0, min_y: 0.0, max_x: s.wide, max_y: s.high }
+        if own.origin != "" && own.box.ends_with("-box") && own.box != "view-box" { about = measure(mut p, d, at, s) }
+        s.view = svg.tf_mul(s.view, turned_about(own, about, s.look.size))
+    }
+    if std.f64.abs(s.view.a * s.view.d - s.view.b * s.view.c) < 1e-12 || !s.view.is_finite() { return }
+    if from.mode is .Measure || !is_special(own) { draw_plain(mut p, d, at, s, own.fixed); return }
+    if own.opacity <= 0.0 { return }
+    let faded_only = own.clip == "" && own.mask == "" && own.filter == "" && own.blend is .Normal
+    if faded_only && is_shape(n.tag) && (s.stroke is .Nothing || s.fill is .Nothing) && !has_markers(s) {
+        s.fill_opacity = s.fill_opacity * own.opacity
+        s.stroke_opacity = s.stroke_opacity * own.opacity
+        draw_plain(mut p, d, at, s, own.fixed)
+        return
+    }
+    if own.filter != "" && (s.view.b != 0.0 || s.view.c != 0.0) { draw_upright(mut p, d, at, s, own); return }
+    draw_special(mut p, d, at, s, own)
+}
+
+priv fn draw_special(mut p: Painter, d: Doc, at: u64, s: Style, own: Own) {
+    let m = start_group(mut p)
+    draw_plain(mut p, d, at, s, own.fixed)
+    let look = Look { opacity: own.opacity, blend: own.blend, alone: own.alone }
+    let box = if own.clip == "" && own.mask == "" && own.filter == "" { svg.bbox_empty() } else { measure(mut p, d, at, s) }
+    if own.clip != "" { add_clip(mut p, d, own.clip, s, box, mut look) }
+    if own.mask != "" { add_mask(mut p, d, own.mask, s, box, mut look) }
+    if own.filter != "" { add_filters(mut p, d, own.filter, s, box, m, mut look) }
+    end_group(mut p, m, look)
+}
+
+/// Filters work along the pixel grid, so a turned or slanted element is filtered upright at its final
+/// size and the finished picture is turned.
+priv fn draw_upright(mut p: Painter, d: Doc, at: u64, s: Style, own: Own) {
+    let view = s.view
+    let flat = s.clone()
+    flat.view = svg.tf_scale(std.f64.hypot(view.a, view.b), std.f64.hypot(view.c, view.d))
+    let .Some(back) = flat.view.invert() else { return }
+    let turn = svg.tf_mul(view, back)
+    let .Some(unturn) = turn.invert() else { return }
+    let outer = start_group(mut p)
+    let m = start_group(mut p)
+    let plain = own.clone()
+    plain.blend = .Normal
+    draw_special(mut p, d, at, flat, plain)
+    // Only what can end up in the frame is worth filtering.
+    let frame = svg.BBox { valid: true, min_x: 0.0, min_y: 0.0, max_x: p.canvas_w.to_f64(), max_y: p.canvas_h.to_f64() }
+    let area = runs_area(p, m.at).meet(area_of(placed(frame, unturn)).grow(2, 2))
+    let (from, to) = take_group(mut p, m)
+    if !area.is_empty() {
+        let inv = svg.tf_mul(svg.tf_translate(-area.x0.to_f64(), -area.y0.to_f64()), unturn)
+        let shade = add_shade(mut p, Shade { kind: .Tile, inv, from, to, area })
+        let path = svg.path_buf_new(5)
+        svg.build_rect_path(mut path, area.x0.to_f64(), area.y0.to_f64(), area.width().to_f64(), area.height().to_f64(), 0.0, 0.0)
+        p.view = turn
+        fill_as(mut p, path, .NonZero, 0xFF00_0000u32, .Shade, shade, false)
+    }
+    end_group(mut p, outer, Look { blend: own.blend })
+}
+
+/// The box of an element's outlines in its own units, strokes and clips aside.
+priv fn measure(mut p: Painter, d: Doc, at: u64, s: Style) -> svg.BBox {
+    let flat = s.clone()
+    flat.view = svg.tf_identity()
+    flat.mode = .Measure
+    let texts = p.texts.len()
+    let m = start_group(mut p)
+    draw_plain(mut p, d, at, flat, false)
+    let out = svg.bbox_empty()
+    for i in m.at..p.runs.len() {
+        let b = tight_box(p.texts[p.runs[i].from], p.runs[i].view)
+        if b.valid { svg.bbox_include(mut out, b.min_x, b.min_y); svg.bbox_include(mut out, b.max_x, b.max_y) }
+    }
+    p.runs.truncate(m.at)
+    p.texts.truncate(texts)
+    p.floor = m.floor
+    out
+}
+
+/// `b` as a transform from the unit square.
+priv fn box_view(b: svg.BBox) -> svg.Transform { svg.Transform { a: b.max_x - b.min_x, b: 0.0, c: 0.0, d: b.max_y - b.min_y, e: b.min_x, f: b.min_y } }
+
+/// Confines `look` to a rectangle.
+priv fn clip_to(mut p: Painter, x: f64, y: f64, w: f64, h: f64, v: svg.Transform, mut look: Look) {
+    let path = svg.path_buf_new(5)
+    svg.build_rect_path(mut path, x, y, w, h, 0.0, 0.0)
+    let m = start_group(mut p)
+    p.view = v
+    p.fill(path, .NonZero, 0xFFFF_FFFFu32)
+    close_clip(mut p, m, mut look)
+}
+
+/// Makes the runs since `m` a clip of `look`.
+priv fn close_clip(mut p: Painter, m: Mark, mut look: Look) {
+    let area = runs_area(p, m.at)
+    let n = p.runs.len()
+    let sharp = n == m.at || (n == m.at + 1 && p.runs[m.at].ink is .Solid && exact_area(p.texts[p.runs[m.at].from], p.runs[m.at].view) is .Some(_))
+    let (from, to) = take_group(mut p, m)
+    if sharp { look.clip = .Some(if look.clip is .Some(c) { c.meet(area) } else { area }) } else { look.mattes.push(Matte { from, to, area, luminance: false }) }
+}
+
+priv fn add_clip(mut p: Painter, d: Doc, name: str, s: Style, box: svg.BBox, mut look: Look) {
+    if !name.starts_with("url(") {
+        let path = svg.path_buf_new(16)
+        if !css_shape(name, box, s.look.size, mut path) { return }
+        let m = start_group(mut p)
+        p.view = s.view
+        p.fill(path, if name.contains("evenodd") { .EvenOdd } else { .NonZero }, 0xFFFF_FFFFu32)
+        close_clip(mut p, m, mut look)
+        return
+    }
+    let at = target_of(d, name)
+    if at == NOWHERE || s.hops > 24 || d.t.nodes[at].tag != "clipPath" { return }
+    let n = d.t.nodes[at]
+    let base = first_style(s.wide, s.high)
+    let (inner, own) = styled(d, n, base)
+    inner.view = svg.tf_mul(s.view, transform_of(own.transform))
+    if n.attr("clipPathUnits") == .Some("objectBoundingBox") { inner.view = svg.tf_mul(inner.view, box_view(box)) }
+    inner.hops = s.hops + 1
+    inner.mode = .Clip
+    let outer = start_group(mut p)
+    let m = start_group(mut p)
+    for c in n.children { draw_node(mut p, d, c, inner) }
+    let more = Look {}
+    if own.clip != "" { add_clip(mut p, d, own.clip, Style { mode: .Draw, ..inner }, box, mut more) }
+    end_group(mut p, m, more)
+    close_clip(mut p, outer, mut look)
+}
+
+priv fn add_mask(mut p: Painter, d: Doc, name: str, s: Style, box: svg.BBox, mut look: Look) {
+    let at = target_of(d, name)
+    if at == NOWHERE || s.hops > 24 || d.t.nodes[at].tag != "mask" { return }
+    let n = d.t.nodes[at]
+    let base = first_style(s.wide, s.high)
+    let (inner, own) = styled(d, n, base)
+    inner.view = s.view
+    inner.hops = s.hops + 1
+    let outer = start_group(mut p)
+    let m = start_group(mut p)
+    let drawn = if n.attr("maskContentUnits") == .Some("objectBoundingBox") { Style { view: svg.tf_mul(s.view, box_view(box)), ..inner.clone() } } else { inner.clone() }
+    for c in n.children { draw_node(mut p, d, c, drawn) }
+    let more = Look {}
+    let r = part_of(n, inner, n.attr("maskUnits") == .Some("userSpaceOnUse"), box)
+    clip_to(mut p, r.min_x, r.min_y, r.max_x - r.min_x, r.max_y - r.min_y, s.view, mut more)
+    if own.mask != "" { add_mask(mut p, d, own.mask, inner, box, mut more) }
+    end_group(mut p, m, more)
+    let area = runs_area(p, outer.at)
+    let (from, to) = take_group(mut p, outer)
+    look.mattes.push(Matte { from, to, area, luminance: n.attr("mask-type") != .Some("alpha") })
+}
+
+/// The x, y, width and height of a mask or filter, a tenth larger than the element all round unless it says otherwise.
+priv fn part_of(n: Node, s: Style, user: bool, box: svg.BBox) -> svg.BBox {
+    let (x, y, w, h): (f64, f64, f64, f64) = if user {
+        (size_across(n, s, "x", -0.1 * s.wide), size_down(n, s, "y", -0.1 * s.high), size_across(n, s, "width", 1.2 * s.wide), size_down(n, s, "height", 1.2 * s.high))
+    } else {
+        let (bw, bh) = (box.max_x - box.min_x, box.max_y - box.min_y)
+        (box.min_x + n.number("x", -0.1) * bw, box.min_y + n.number("y", -0.1) * bh, n.number("width", 1.2) * bw, n.number("height", 1.2) * bh)
+    }
+    svg.BBox { valid: w > 0.0 && h > 0.0, min_x: x, min_y: y, max_x: x + w, max_y: y + h }
+}
+
+/// Draws an element without the effects around it.
+priv fn draw_plain(mut p: Painter, d: Doc, at: u64, s: Style, fixed: bool) {
+    let n = d.t.nodes[at]
+    match n.tag {
+        "g" | "a" => { for c in n.children { draw_node(mut p, d, c, s) } }
+        "switch" => { for c in n.children { if d.t.nodes[c].tag != "" && suits(d.t.nodes[c]) { draw_node(mut p, d, c, s); return } } }
+        "svg" => draw_viewport(mut p, d, at, s, size_across(n, s, "x", 0.0), size_down(n, s, "y", 0.0), size_across(n, s, "width", s.wide), size_down(n, s, "height", s.high))
+        "use" => draw_use(mut p, d, n, s)
+        "image" => draw_image(mut p, d, n, s)
+        "text" => draw_text(mut p, d, at, s)
         "circle" => {
-            let (cx, cy, r) = (n.number("cx", 0.0), n.number("cy", 0.0), n.number("r", 0.0))
+            let r = size_any(n, s, "r", 0.0)
+            if r <= 0.0 { return }
+            let (cx, cy) = (size_across(n, s, "cx", 0.0), size_down(n, s, "cy", 0.0))
             // Plain circles take the painter's fast path.
-            if s.stroke is .None {
-                if s.fill is .Some(c) { if r > 0.0 { p.circle(cx, cy, r, svg.pack_premul(c, s.opacity * s.fill_opacity)) } }
-                return
+            if s.stroke is .Nothing && s.mode is .Draw && !s.crisp && !s.hidden {
+                if s.fill is .Color(c) { p.view = s.view; p.circle(cx, cy, r, svg.pack_premul(c, s.fill_opacity)); return }
             }
-            if r > 0.0 { svg.build_ellipse_path(mut path, cx, cy, r, r) }
+            let path = svg.path_buf_new(6)
+            svg.build_ellipse_path(mut path, cx, cy, r, r)
+            paint(mut p, d, s, path, fixed, .None, n.number("pathLength", 0.0))
         }
-        "ellipse" => { svg.build_ellipse_path(mut path, n.number("cx", 0.0), n.number("cy", 0.0), n.number("rx", 0.0), n.number("ry", 0.0)) }
+        _ => {
+            let path = svg.path_buf_new(16)
+            shape_path(n, s, mut path)
+            let marks = if has_markers(s) && s.mode is .Draw && (n.tag == "path" || n.tag == "line" || n.tag == "polyline" || n.tag == "polygon") { corners_of(n, path) } else { [] }
+            // A path may say how long it wants to be, for its dashes.
+            let says = n.number("pathLength", 0.0)
+            draw_shape(mut p, d, s, path, fixed, says, marks)
+        }
+    }
+}
+
+priv fn suits(n: Node) -> bool {
+    if n.attr("requiredExtensions").is_some() { return false }
+    if n.attr("systemLanguage") is .Some(v) { v.starts_with("en") } else { true }
+}
+
+/// The outline of a basic shape, empty when it has none.
+priv fn shape_path(n: Node, s: Style, mut path: svg.PathBuf) {
+    match n.tag {
+        "circle" => { let r = size_any(n, s, "r", 0.0); svg.build_ellipse_path(mut path, size_across(n, s, "cx", 0.0), size_down(n, s, "cy", 0.0), r, r) }
+        "ellipse" => {
+            let rx = size_across(n, s, "rx", -1.0)
+            let ry = size_down(n, s, "ry", -1.0)
+            svg.build_ellipse_path(mut path, size_across(n, s, "cx", 0.0), size_down(n, s, "cy", 0.0), if rx < 0.0 { ry } else { rx }, if ry < 0.0 { rx } else { ry })
+        }
         "rect" => {
-            let (w, h) = (n.number("width", 0.0), n.number("height", 0.0))
-            let rx = n.number("rx", n.number("ry", 0.0))
-            if w > 0.0 && h > 0.0 { svg.build_rect_path(mut path, n.number("x", 0.0), n.number("y", 0.0), w, h, rx, n.number("ry", rx)) }
+            let rx = size_across(n, s, "rx", -1.0)
+            let ry = size_down(n, s, "ry", -1.0)
+            svg.build_rect_path(mut path, size_across(n, s, "x", 0.0), size_down(n, s, "y", 0.0), size_across(n, s, "width", 0.0), size_down(n, s, "height", 0.0), if rx < 0.0 { ry } else { rx }, if ry < 0.0 { rx } else { ry })
         }
         "line" => {
-            path.move_to(n.number("x1", 0.0), n.number("y1", 0.0))
-            path.line_to(n.number("x2", 0.0), n.number("y2", 0.0))
+            path.move_to(size_across(n, s, "x1", 0.0), size_down(n, s, "y1", 0.0))
+            path.line_to(size_across(n, s, "x2", 0.0), size_down(n, s, "y2", 0.0))
         }
         "polyline" | "polygon" => {
             let b = std.bytes.of_str(n.attr("points") ?? "")
@@ -88,39 +285,161 @@ priv fn draw_node(mut p: Painter, t: Tree, at: u64, from: Style, fonts: Fonts) {
             let b = std.bytes.of_str(n.attr("d") ?? "")
             svg.parse_path_d(b.view_of(), whole(b), mut path)
         }
-        "text" => {
-            let words = ""
-            text_in(t, at, mut words)
-            let x = n.number("x", 0.0)
-            let look = TextStyle { family: "", size: s.font_size }
-            let wide = fonts.width(look, words)
-            let left = match s.anchor { "middle" => x - wide * 0.5, "end" => x - wide, _ => x }
-            fonts.write(look, words, left, n.number("y", 0.0), mut path)
-            paint(mut p, s, path)
-            return
-        }
-        _ => {
-            for c in n.children { draw_node(mut p, t, c, s, fonts) }
-            return
-        }
-    }
-    paint(mut p, s, path)
-}
-
-priv fn paint(mut p: Painter, s: Style, path: svg.PathBuf) {
-    if s.fill is .Some(c) { p.fill(path, .NonZero, svg.pack_premul(c, s.opacity * s.fill_opacity)) }
-    if s.stroke is .Some(c) {
-        if s.stroke_width <= 0.0 { return }
-        let outline = svg.path_buf_new(64)
-        let sc = svg.stroke_scratch_new()
-        let k = s.view.max_scale()
-        let style = svg.StrokeStyle { width: s.stroke_width, cap: .Butt, join: .Miter, miter_limit: 4.0 }
-        svg.expand_stroke(path, style, 0.1 / (if k > 0.0 { k } else { 1.0 }), mut sc, mut outline)
-        p.fill(outline, .NonZero, svg.pack_premul(c, s.opacity * s.stroke_opacity))
+        _ => {}
     }
 }
 
-priv fn text_in(t: Tree, at: u64, mut out: str) {
-    out.push(t.nodes[at].text)
-    for c in t.nodes[at].children { text_in(t, c, mut out) }
+/// Fill, stroke and markers, in the order the style asks for.
+priv fn draw_shape(mut p: Painter, d: Doc, s: Style, path: svg.PathBuf, fixed: bool, says: f64, marks: Vec<Corner>) {
+    if marks.len() == 0 { paint(mut p, d, s, path, fixed, .None, says); return }
+    for i in 0..3 {
+        let k = s.order[i..i + 1].clone()
+        if k == "m" { draw_markers(mut p, d, s, marks) }
+        else if k == "f" { paint(mut p, d, Style { stroke: .Nothing, ..s.clone() }, path, fixed, .None, says) }
+        else { paint(mut p, d, Style { fill: .Nothing, ..s.clone() }, path, fixed, .None, says) }
+    }
+}
+
+/// Fills and strokes an outline. `box` is what gradients measure themselves against, if not the outline.
+priv fn paint(mut p: Painter, d: Doc, s: Style, path: svg.PathBuf, fixed: bool, box: Option<svg.BBox>, says: f64) {
+    if path.is_empty() { return }
+    p.view = s.view
+    if s.mode is .Measure { p.fill(path, .NonZero, 0xFFFF_FFFFu32); return }
+    if s.hidden { return }
+    if s.mode is .Clip { fill_as(mut p, path, s.clip_rule, 0xFFFF_FFFFu32, .Solid, 0, s.crisp); return }
+    let stroke_first = (s.order.find("s") ?? 1) < (s.order.find("f") ?? 0)
+    if stroke_first { stroke_it(mut p, d, s, path, fixed, box, says) }
+    p.view = s.view
+    fill_from(mut p, d, s, s.fill, s.fill_opacity, path, path, s.fill_rule, box)
+    if !stroke_first { stroke_it(mut p, d, s, path, fixed, box, says) }
+}
+
+priv fn stroke_it(mut p: Painter, d: Doc, s: Style, path: svg.PathBuf, fixed: bool, box: Option<svg.BBox>, says: f64) {
+    if s.stroke is .Nothing || s.line.width <= 0.0 { return }
+    let k = if fixed { 1.0 } else { s.view.max_scale() }
+    let slack = 0.1 / k
+    let line = path.clone()
+    if fixed { line.clear(); add_placed(path, s.view, mut line) }
+    if s.dashes.len() > 0 {
+        let cut = svg.path_buf_new(64)
+        let scale = 1.0
+        if says > 0.0 {
+            let long = 0.0
+            for strip in strips_of(line, slack) { long += length_along(strip.points) }
+            scale = long / says
+        }
+        if scale > 0.0 { dashed(line, [x * scale for x in s.dashes], s.dash_shift * scale, slack, mut cut); line = cut }
+    }
+    let outline = svg.path_buf_new(64)
+    let sc = svg.stroke_scratch_new()
+    svg.expand_stroke(line, s.line, slack, mut sc, mut outline)
+    p.view = if fixed { svg.tf_identity() } else { s.view }
+    fill_from(mut p, d, s, s.stroke, s.stroke_opacity, outline, path, .NonZero, box)
+}
+
+/// Fills `outline` from a colour, gradient or pattern measured against `shape`.
+priv fn fill_from(mut p: Painter, d: Doc, s: Style, from: Source, opacity: f64, outline: svg.PathBuf, shape: svg.PathBuf, rule: svg.FillRule, box: Option<svg.BBox>) {
+    match from {
+        .Nothing => {}
+        .Color(c) => fill_as(mut p, outline, rule, svg.pack_premul(c, opacity), .Solid, 0, s.crisp)
+        .OuterFill => { if !(s.outer_fill is .OuterFill | .OuterStroke) { fill_from(mut p, d, s, s.outer_fill, opacity, outline, shape, rule, box) } }
+        .OuterStroke => { if !(s.outer_stroke is .OuterFill | .OuterStroke) { fill_from(mut p, d, s, s.outer_stroke, opacity, outline, shape, rule, box) } }
+        .Server(at) => {
+            let b = if box is .Some(given) { given } else { tight_box(shape, svg.tf_identity()) }
+            let view = p.view
+            match serve(mut p, d, at, s, b) {
+                .Nothing => {}
+                .Flat { color, fade } => { p.view = view; fill_as(mut p, outline, rule, svg.pack_premul(color, fade * opacity), .Solid, 0, s.crisp) }
+                .Shaded(shade) => { p.view = view; fill_as(mut p, outline, rule, byte_of(opacity).to_u32() << 24u32, .Shade, shade, s.crisp) }
+            }
+        }
+    }
+}
+
+/// A nested `svg` or a `symbol`: its own coordinates, cut off at its edge.
+priv fn draw_viewport(mut p: Painter, d: Doc, at: u64, s: Style, x: f64, y: f64, w: f64, h: f64) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let n = d.t.nodes[at]
+    let m = start_group(mut p)
+    let inner = in_viewport(n, Style { hops: s.hops + 1, ..s.clone() }, x, y, w, h)
+    for c in n.children { draw_node(mut p, d, c, inner) }
+    let look = Look {}
+    let over = n.attr("overflow") ?? "hidden"
+    if over != "visible" && over != "auto" && !(s.mode is .Measure) { clip_to(mut p, x, y, w, h, s.view, mut look) }
+    end_group(mut p, m, look)
+}
+
+priv fn draw_use(mut p: Painter, d: Doc, n: Node, s: Style) {
+    let .Some(link) = n.link() else { return }
+    if !link.starts_with("#") || s.hops > 24 { return }
+    let at = d.t.ids.lookup(link[1..link.len()].clone()) ?? { return }
+    let inner = s.clone()
+    inner.view = svg.tf_mul(s.view, svg.tf_translate(size_across(n, s, "x", 0.0), size_down(n, s, "y", 0.0)))
+    inner.hops = s.hops + 1
+    let to = d.t.nodes[at]
+    if to.tag != "symbol" && to.tag != "svg" { draw_node(mut p, d, at, inner); return }
+    let (look, own) = styled(d, to, inner)
+    if own.gone || s.mode is .Clip { return }
+    look.view = svg.tf_mul(look.view, transform_of(own.transform))
+    let w = size_across(n, s, "width", size_across(to, s, "width", s.wide))
+    let h = size_down(n, s, "height", size_down(to, s, "height", s.high))
+    let (x, y): (f64, f64) = if to.tag == "svg" { (size_across(to, s, "x", 0.0), size_down(to, s, "y", 0.0)) } else { (0.0, 0.0) }
+    draw_viewport(mut p, d, at, look, x, y, w, h)
+}
+
+priv fn draw_image(mut p: Painter, d: Doc, n: Node, s: Style) {
+    let .Some(name) = n.link() else { return }
+    if s.mode is .Clip || (s.hidden && !(s.mode is .Measure)) { return }
+    place_image(mut p, d.fonts, name, n.attr("preserveAspectRatio") ?? "", s, size_across(n, s, "x", 0.0), size_down(n, s, "y", 0.0), size_across(n, s, "width", -1.0), size_down(n, s, "height", -1.0))
+}
+
+/// Draws picture `name` in a rectangle; a negative width or height follows from the picture.
+priv fn place_image(mut p: Painter, fonts: Fonts, name: str, how: str, s: Style, x: f64, y: f64, w: f64, h: f64) {
+    // Out of the album while it is drawn, so an SVG that shows itself ends there.
+    let drawing = p.album.drawings.remove(name)
+    let at = p.album.names.lookup(name) ?? NOWHERE
+    let (pw, ph): (f64, f64) = if drawing is .Some(t) { size_of(t) } else if at != NOWHERE { (p.album.list[at].width.to_f64(), p.album.list[at].height.to_f64()) } else { (0.0, 0.0) }
+    let (fw, fh): (f64, f64) = if w < 0.0 && h < 0.0 { (pw, ph) } else if w < 0.0 { (h * pw / std.f64.max(ph, 1.0), h) } else if h < 0.0 { (w, w * ph / std.f64.max(pw, 1.0)) } else { (w, h) }
+    p.view = s.view
+    let path = svg.path_buf_new(5)
+    if s.mode is .Measure || pw <= 0.0 || ph <= 0.0 || fw <= 0.0 || fh <= 0.0 {
+        svg.build_rect_path(mut path, x, y, fw, fh, 0.0, 0.0)
+        if s.mode is .Measure { p.fill(path, .NonZero, 0xFFFF_FFFFu32) }
+    } else {
+        let fit = fitted([0.0, 0.0, pw, ph], how, x, y, fw, fh)
+        if drawing is .Some(t) {
+            let m = start_group(mut p)
+            let inner = first_style(pw, ph)
+            inner.view = svg.tf_mul(s.view, fit)
+            inner.hops = s.hops + 1
+            let sub = Doc { t, fonts }
+            let (rs, _) = styled(sub, t.nodes[0], inner)
+            let body = in_viewport(t.nodes[0], rs, 0.0, 0.0, pw, ph)
+            for c in t.nodes[0].children { draw_node(mut p, sub, c, body) }
+            let look = Look {}
+            clip_to(mut p, x, y, fw, fh, s.view, mut look)
+            end_group(mut p, m, look)
+        } else {
+            if svg.tf_mul(s.view, fit).invert() is .Some(inv) {
+                // The part of the picture that is inside the rectangle.
+                let (left, top) = (std.f64.max(x, fit.e), std.f64.max(y, fit.f))
+                let (right, bottom) = (std.f64.min(x + fw, fit.e + pw * fit.a), std.f64.min(y + fh, fit.f + ph * fit.d))
+                svg.build_rect_path(mut path, left, top, right - left, bottom - top, 0.0, 0.0)
+                let shade = add_shade(mut p, Shade { kind: .Picture, inv, picture: at, smooth: s.smooth })
+                fill_as(mut p, path, .NonZero, 0xFF00_0000u32, .Shade, shade, false)
+            }
+        }
+    }
+    if move drawing is .Some(t) { p.album.drawings.insert(name.clone(), t) }
+}
+
+/// How large an SVG file says it is.
+priv fn size_of(t: Tree) -> (f64, f64) {
+    if t.nodes.len() == 0 { return (0.0, 0.0) }
+    let n = t.nodes[0]
+    let box = numbers_of(n.attr("viewBox") ?? "")
+    let (bw, bh): (f64, f64) = if box.len() == 4 { (box[2], box[3]) } else { (100.0, 100.0) }
+    let w = if n.attr("width") is .Some(v) { length_of(v, bw, 16.0) ?? 0.0 } else { 0.0 }
+    let h = if n.attr("height") is .Some(v) { length_of(v, bh, 16.0) ?? 0.0 } else { 0.0 }
+    if w <= 0.0 && h <= 0.0 { (bw, bh) } else if w <= 0.0 { (h * bw / bh, h) } else if h <= 0.0 { (w, w * bh / bw) } else { (w, h) }
 }

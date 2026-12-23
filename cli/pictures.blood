@@ -1,0 +1,106 @@
+/// Commands that make pictures or text of single frames, and `new`.
+namespace bloodyframes
+
+/// `still SCENE [TIME] [OUT.png]`.
+priv fn still(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
+    let path = scene_path(a, "still SCENE [TIME] [OUT.png]")?
+    let m = Media.open(media_of(path), reading_ffmpeg(a))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let frame = r.times.frame_at(if a.words.len() > 1 { a.words[1].clone() } else { a.get("at", "start") })?
+    let out = if a.words.len() > 2 { a.words[2].clone() } else { a.get("out", "${name_of(path)}-${frame_digits(frame)}.png") }
+    let k = a.number("scale", 1.0)?
+    let p = Painter.new((r.info.width.to_f64() * k + 0.5).to_u64(), (r.info.height.to_f64() * k + 0.5).to_u64())?
+    let clips = Clips.new()
+    defer clips.close()
+    paint_told(r, mut fonts, mut clips, m, mut p, frame, path)?
+    script_close(r.id)
+    make_folder_for(out)?
+    save_png(move p, out)?
+    std.sys.Stdio.write_out("$out: frame $frame, ${seconds_text(frame.to_f64() / r.info.fps.to_f64())}\n")?
+}
+
+/// `paint_frame`, with a mistake in the scene told in words.
+priv fn paint_told(r: Reel, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter, frame: u64, path: str) needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    paint_frame(r, mut fonts, mut clips, m, mut p, frame) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
+}
+
+priv fn make_folder_for(out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = folder_of(out)
+    if dir != "" { std.sys.Fs.make_dir_all(dir)? }
+}
+
+/// `svg SCENE [TIME]`: the frame as the scene wrote it.
+priv fn print_svg(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+    let path = scene_path(a, "svg SCENE [TIME]")?
+    let m = Media.open(media_of(path), reading_ffmpeg(a))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let frame = r.times.frame_at(if a.words.len() > 1 { a.words[1].clone() } else { a.get("at", "start") })?
+    let doc = scene_markup(r.id, frame, mut fonts, m) catch { SceneError { message } => { fail SceneError { message: told(explain(message, r.files, path)) } } }
+    script_close(r.id)
+    if a.has("out") { make_folder_for(a.get("out", ""))?; std.sys.write_text(a.get("out", ""), doc)? } else { std.sys.Stdio.write_out("$doc\n")? }
+}
+
+/// `count` frames spread evenly over `from..to`, the first and last among them.
+priv fn frames_across(from: u64, to: u64, count: u64) -> Vec<u64> {
+    let n = std.num.clamp(count, 1, to - from)
+    if n == 1 { return [from] }
+    [from + ((to - 1 - from) * i * 2 + n - 1) / (2 * (n - 1)) for i in 0..n]
+}
+
+/// `strip SCENE [RANGE]`: many frames on one labelled sheet.
+priv fn strip(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
+    let path = scene_path(a, "strip SCENE [RANGE]")?
+    let m = Media.open(media_of(path), reading_ffmpeg(a))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let (from, to) = r.times.frames_in(if a.words.len() > 1 { a.words[1].clone() } else { a.get("range", "all") })?
+    let frames = frames_across(from, to, a.whole("count", 12)?)
+    let columns = std.num.min(a.whole("columns", 4)?, frames.len())
+    let w = a.whole("width", 480)?
+    let h = std.num.max((w * r.info.height + r.info.width / 2) / r.info.width, 1)
+    let (gap, label): (u64, u64) = (12, 26)
+    let rows = (frames.len() + columns - 1) / columns
+    let sheet = Painter.new(columns * (w + gap) + gap, rows * (h + label + gap) + gap)?
+    let words = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${sheet.canvas.width}\" height=\"${sheet.canvas.height}\">"
+    for i in 0..frames.len() {
+        let (x, y) = (gap + i % columns * (w + gap), gap + i / columns * (h + label + gap))
+        words.push("<text x=\"$x\" y=\"${y + h + 18}\" font-size=\"14\" fill=\"#a8a195\">${seconds_text(frames[i].to_f64() / r.info.fps.to_f64())}, frame ${frames[i]}</text>")
+    }
+    words.push("</svg>")
+    sheet.clear(rgb(0x0a, 0x0a, 0x0a))
+    draw_tree(mut sheet, Tree.parse(words) catch { _ => { fail SceneError { message: "The labels could not be drawn" } } }, fonts)
+    sheet.flush()
+    let cell = Painter.new(w, h)?
+    let clips = Clips.new()
+    defer clips.close()
+    for i in 0..frames.len() {
+        paint_told(r, mut fonts, mut clips, m, mut cell, frames[i], path)?
+        let (x, y) = (gap + i % columns * (w + gap), gap + i / columns * (h + label + gap))
+        for row in 0..h {
+            let at = ((y + row) * sheet.canvas.width + x) * 4
+            let line = sheet.canvas.pixels.slice_mut(at, at + w * 4)
+            line.copy_from(cell.canvas.pixels.view_of()[row * w * 4..(row + 1) * w * 4])
+        }
+    }
+    script_close(r.id)
+    let out = a.get("out", "${name_of(path)}-strip.png")
+    make_folder_for(out)?
+    save_png(move sheet, out)?
+    std.sys.Stdio.write_out("$out: ${frames.len()} frames\n")?
+}
+
+/// `new NAME`: a folder with a small scene to change.
+priv fn new_project(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, SceneError } {
+    if a.words.len() != 1 { fail SceneError { message: "new NAME makes a folder with a scene in it" } }
+    let dir = a.words[0].replace("\\", "/")
+    let scene = "$dir/scene.jsx"
+    if (std.sys.Fs.exists(scene) ?? false) && !a.has("force") { fail SceneError { message: "$scene is already there. --force replaces it." } }
+    std.sys.Fs.make_dir_all("$dir/media")?
+    std.sys.write_text(scene, STARTER.trim_start())?
+    std.sys.Stdio.write_out("Made $scene\n\n  preview $dir    see it, and change it while it plays\n  render $dir     make the film\n\nPut fonts, pictures and sounds in $dir/media.\n")?
+}

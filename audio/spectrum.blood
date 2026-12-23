@@ -1,0 +1,79 @@
+/// How loud each frequency is at a frame, for drawing sound. Values are the plain magnitudes fframes gives.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+pub enum Window { None, Hann, Hamming }
+
+/// Fourier transform in place. The length must be a power of two.
+priv fn fourier(mut re: Vec<f64>, mut im: Vec<f64>) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n / 2
+        while j >= bit && bit > 0 { j -= bit; bit = bit / 2 }
+        j += bit
+        if i < j {
+            let (r, m) = (re[i], im[i])
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = r
+            im[j] = m
+        }
+    }
+    let len: u64 = 2
+    while len <= n {
+        for k in 0..len / 2 {
+            let (sin, cos) = std.f64.sin_cos(-std.f64.TAU * k.to_f64() / len.to_f64())
+            let a = k
+            while a < n {
+                let b = a + len / 2
+                let (r, m) = (re[b] * cos - im[b] * sin, re[b] * sin + im[b] * cos)
+                re[b] = re[a] - r
+                im[b] = im[a] - m
+                re[a] += r
+                im[a] += m
+                a += len
+            }
+        }
+        len *= 2
+    }
+}
+
+/// Sample `i` with both sides averaged, silent past the end.
+pub fn Sound.middle(s: Sound, i: u64) -> f64 {
+    if i >= s.left.len() { return 0.0 }
+    if s.right.len() == 0 { s.left[i].to_f64() } else { (s.left[i].to_f64() + s.right[i].to_f64()) * 0.5 }
+}
+
+/// Magnitudes of `size / 2` frequencies for the samples from the start of `frame` on. A window that
+/// runs past the end of the sound is silent, as in fframes.
+priv fn magnitudes(s: Sound, frame: u64, fps: u64, size: u64, window: Window) -> Vec<f64> {
+    let start = frame * s.rate / fps
+    let out = Vec.filled<f64>(size / 2, 0.0)
+    if start + size > s.left.len() { return out }
+    let (re, im) = (Vec.with_capacity<f64>(size), Vec.filled<f64>(size, 0.0))
+    for i in 0..size {
+        let turn = std.f64.TAU * i.to_f64()
+        let k = match window {
+            .None => 1.0,
+            .Hann => 0.5 - 0.5 * std.f64.cos(turn / size.to_f64()),
+            .Hamming => 0.54 - 0.46 * std.f64.cos(turn / (size - 1).to_f64()),
+        }
+        re.push(s.middle(start + i) * k)
+    }
+    fourier(mut re, mut im)
+    for i in 0..size / 2 { out[i] = std.f64.hypot(re[i], im[i]) }
+    out
+}
+
+/// The spectrum at `frame`, averaged over the frames from `smooth` before it to `smooth` after it,
+/// not counting the last. The first `2 * smooth + 1` frames are not averaged.
+pub fn spectrum(s: Sound, frame: u64, fps: u64, size: u64, smooth: u64, window: Window) -> Vec<f64> {
+    if smooth == 0 || frame < smooth * 2 + 1 { return magnitudes(s, frame, fps, size, window) }
+    let out = Vec.filled<f64>(size / 2, 0.0)
+    for f in frame - smooth..frame + smooth {
+        let one = magnitudes(s, f, fps, size, window)
+        for i in 0..out.len() { out[i] += one[i] / (smooth * 2).to_f64() }
+    }
+    out
+}

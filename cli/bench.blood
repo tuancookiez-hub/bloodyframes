@@ -1,0 +1,139 @@
+/// The speed tests: the fframes `vs-remotion` benchmark scene, 99,000 moving circles and 1,000 changing
+/// digits at 4K. The arithmetic follows render-bench/vs-remotion/src/main.rs in fframes.
+namespace bloodyframes
+
+priv const W: u64 = 3840
+priv const H: u64 = 2160
+priv const NODES: u64 = 100_000
+priv const PER_PANEL: u64 = 5000
+priv const TEXT_STEP: u64 = 100
+priv const WARMUP: u64 = 3
+priv const FRAMES: u64 = 300
+
+priv fn circle_radius(slot: u64, frame: u64) -> f64 {
+    if slot % 10 != 1 { return (16 + slot % 4 * 4).to_f64() }
+    let phase = ((slot + frame) % 60).to_f64()
+    let (t, from, to): (f64, f64, f64) = if phase <= 30.0 { (phase / 30.0, 16.0, 28.0) } else { ((phase - 30.0) / 30.0, 28.0, 16.0) }
+    t * t * (3.0 - 2.0 * t) * (to - from) + from
+}
+
+pub fn draw_grid(mut p: Painter, font: Font, frame: u64) {
+    p.clear(rgb(0x18, 0x20, 0x2c))
+    let fit = svg.tf_scale(W.to_f64() / 1000.0, H.to_f64() / 1000.0)
+    for panel in 0..NODES / PER_PANEL {
+        p.view = svg.tf_mul(fit, svg.tf_translate((panel % 5 * 200).to_f64(), (panel / 5 * 250).to_f64()))
+        for slot in panel * PER_PANEL..(panel + 1) * PER_PANEL {
+            if slot % TEXT_STEP == 0 { continue }
+            let id = (slot + frame * 37) % NODES
+            let color = rgb((id * 13 + frame * 17) % 256, (id * 7 + frame * 29) % 256, (id * 3 + frame * 43) % 256)
+            p.circle((32 + (slot * 13 + frame * 3) % 128).to_f64(), (32 + (slot * 17 + frame * 5) % 176).to_f64(), circle_radius(slot, frame), color)
+        }
+    }
+    p.view = fit
+    for i in 0..NODES / TEXT_STEP {
+        let slot = i * TEXT_STEP
+        let (panel, index) = (slot / PER_PANEL, slot % PER_PANEL / TEXT_STEP)
+        let digit = ((slot + frame * 37) % NODES + frame) % 10
+        p.text(font, "$digit", (panel % 5 * 200 + 24 + index % 10 * 16).to_f64(), (panel / 5 * 250 + 40 + index / 10 * 40).to_f64(), 16.0, 0xFFFF_FFFFu32)
+    }
+}
+
+/// Writes DIR/export.mp4 and prints the time from the first frame to the finished file.
+priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+    let e = Export { width: W, height: H, fps: 30, first: WARMUP, frames, ffmpeg: ffmpeg.clone(), nvenc, gpu, jobs }
+    let began = now_ms()
+    export_film(e, "", Fonts { list: [font] }, dir, "$dir/export.mp4")?
+    std.sys.Stdio.write_out("export ${now_ms() - began} ms, $frames frames, ${std.tasks.Tasks.width()} threads\n")?
+}
+
+/// `frame FONT N OUT.png` draws one frame. `time FONT COUNT` and `gputime FONT COUNT` time drawing alone, on one
+/// thread. `check FONT COUNT` compares the fast path with the plain one. `export FONT FRAMES DIR FFMPEG
+/// nvenc|x264 gpu|cpu JOBS` times a whole film.
+/// `bench scene SCENE FROM COUNT FFMPEG`: where the time of a scene's frames goes, on one core.
+priv fn time_scene(path: str, from: u64, count: u64, ffmpeg: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, SceneError } {
+    let m = Media.open(media_of(path), ffmpeg)
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let clips = Clips.new()
+    defer clips.close()
+    let p = Painter.new(r.info.width, r.info.height)?
+    let yuv = Vec.filled<u8>(yuv420_len(r.info.width, r.info.height), 0u8)
+    let sums = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let size: u64 = 0
+    for f in from..from + count {
+        let t0 = now_ms()
+        let doc = script_frame_with(r.id, f, { kind, args => scene_answer(mut fonts, m, kind, args) })?
+        let t1 = now_ms()
+        fonts.prepare(doc)
+        let t2 = now_ms()
+        let tree = Tree.parse(doc) catch { _ => { fail SceneError { message: "Frame $f is not valid SVG" } } }
+        let t3 = now_ms()
+        for name in tree.pictures() { if clips.picture(m, name)? is .Some(c) { p.lend_picture(name, Picture { width: c.width, height: c.height, pixels: move c.pixels }) } }
+        load_pictures(tree, m.dir, mut p)
+        let t4 = now_ms()
+        p.view = svg.tf_identity()
+        p.clear(svg.pack_premul(color_of(r.info.background) ?? svg.rgba_black(), 1.0))
+        draw_tree(mut p, tree, fonts)
+        let t5 = now_ms()
+        p.flush()
+        let t6 = now_ms()
+        rgba_to_yuv(p.canvas.pixels.view_of(), r.info.width, r.info.height, .Bt601, mut yuv.slice_mut(0, yuv.len()))
+        let t7 = now_ms()
+        size += doc.len()
+        for (i, v) in [(0u64, t1 - t0), (1u64, t2 - t1), (2u64, t3 - t2), (3u64, t4 - t3), (4u64, t5 - t4), (5u64, t6 - t5), (6u64, t7 - t6)] { sums[i] += v }
+    }
+    script_close(r.id)
+    let k = count.to_f64()
+    let out = "ms a frame:"
+    for (i, name) in [(0u64, "script"), (1u64, "fonts"), (2u64, "parse"), (3u64, "clips and pictures"), (4u64, "record"), (5u64, "draw"), (6u64, "convert")] { out.push(" $name ${(sums[i] / k * 100.0).to_u64().to_f64() / 100.0}") }
+    std.sys.Stdio.write_out("$out, ${size / count} bytes of SVG\n")?
+}
+
+priv fn bench(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError, SceneError } {
+    if args.len() < 3 || (args[0] == "frame" && args.len() < 4) || (args[0] == "export" && args.len() < 8) {
+        fail SceneError { message: "frame FONT N OUT.png | time FONT COUNT | gputime FONT COUNT | check FONT COUNT\nexport FONT FRAMES DIR FFMPEG nvenc|x264 gpu|cpu JOBS" }
+    }
+    if args[0] == "scene" { return time_scene(args[1], std.num.parse_u64(args[2]) ?? 0, if args.len() > 3 { std.num.parse_u64(args[3]) ?? 30 } else { 30 }, if args.len() > 4 { args[4].clone() } else { "ffmpeg" })? }
+    let font = Font.parse(std.sys.Fs.read(args[1])?)?
+    let n = std.num.parse_u64(args[2]) ?? 0
+    if args[0] == "export" { return export_grid(move font, n, args[3], args[4], args[5] == "nvenc", args[6] == "gpu", std.num.parse_u64(args[7]) ?? 4)? }
+    let p = Painter.new(W, H)?
+    if args[0] == "check" {
+        for f in 0..n {
+            p.cull = true
+            draw_grid(mut p, font, f * 7)
+            p.flush()
+            let fast = std.hash.wyhash(p.canvas.pixels.view_of(), 0u64)
+            p.cull = false
+            draw_grid(mut p, font, f * 7)
+            p.flush()
+            let same = fast == std.hash.wyhash(p.canvas.pixels.view_of(), 0u64)
+            std.sys.Stdio.write_out("frame ${f * 7} same bytes: $same\n")?
+        }
+        return
+    }
+    if args[0] == "frame" {
+        draw_grid(mut p, font, n)
+        p.flush()
+        let s = svg.canvas_into_surface(move p.canvas)
+        std.sys.Fs.write(args[3], image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels })?)?
+        return
+    }
+    let yuv = Vec.filled<u8>(yuv420_len(W, H), 0u8)
+    let card: u64 = if args[0] == "gputime" { gpu_open(W, H)? } else { 0 }
+    let (draw, convert): (f64, f64) = (0.0, 0.0)
+    for f in 0..n {
+        let a = now_ms()
+        draw_grid(mut p, font, WARMUP + f)
+        if card == 0 { p.flush() }
+        let b = now_ms()
+        if card == 0 { rgba_to_yuv420(p.canvas.pixels.view_of(), W, H, mut yuv.slice_mut(0, yuv.len())) } else { gpu_frame(card, mut p, mut yuv.slice_mut(0, yuv.len()))? }
+        draw += b - a
+        convert += now_ms() - b
+    }
+    if card != 0 { gpu_close(card) }
+    if args.len() > 3 { std.sys.Fs.write(args[3], yuv)? }
+    let k = n.to_f64()
+    std.sys.Stdio.write_out("draw ${draw / k} ms/frame, convert ${convert / k} ms/frame\n")?
+}

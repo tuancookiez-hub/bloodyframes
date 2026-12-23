@@ -1,0 +1,261 @@
+/// Groups drawn on their own and then laid down as one: opacity, clips, masks, filters, blend modes.
+namespace bloodyframes
+
+@derive(Copy, Eq, Show)
+priv enum Blend {
+    Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight,
+    Difference, Exclusion, Hue, Saturation, Color, Luminosity, PlusLighter,
+}
+
+/// A finished group. Its body goes through the effects, then the mattes, then `opacity` and `blend`.
+@derive(Copy)
+priv struct Layer {
+    from: u64, to: u64,
+    /// The only pixels it can touch. A clip to whole pixels is no more than this.
+    area: Area,
+    opacity: f64, blend: Blend,
+    mattes_from: u64, mattes_to: u64,
+    effects_from: u64, effects_to: u64,
+}
+
+/// A clip path or mask: runs of `nested` whose alpha, or luminance times alpha, a layer is multiplied by.
+@derive(Copy)
+priv struct Matte { from: u64, to: u64, area: Area, luminance: bool }
+
+/// Where a group began among the runs.
+@derive(Copy)
+priv struct Mark { at: u64, floor: u64 }
+
+/// What a group asks for beyond drawing its children.
+priv struct Look {
+    opacity: f64 = 1.0,
+    blend: Blend = .Normal,
+    /// Blend modes inside stop at the group's edge.
+    alone: bool = false,
+    clip: Option<Area> = .None,
+    mattes: Vec<Matte> = [],
+    effects: Vec<Effect> = [],
+}
+
+priv fn start_group(mut p: Painter) -> Mark {
+    let m = Mark { at: p.runs.len(), floor: p.floor }
+    p.floor = m.at
+    m
+}
+
+/// Takes the runs since `m` out of the drawing and returns where they are in `nested`.
+priv fn take_group(mut p: Painter, m: Mark) -> (u64, u64) {
+    let from = p.nested.len()
+    for i in m.at..p.runs.len() { p.nested.push(p.runs[i]) }
+    p.runs.truncate(m.at)
+    p.floor = m.floor
+    (from, p.nested.len())
+}
+
+/// Pixels `run` may touch.
+priv fn run_area(p: Painter, run: Run) -> Area {
+    if run.text { return if run.ink is .Layer { p.layers[run.at].area } else { area_of(loose_box(p.texts[run.from], run.view)) } }
+    let out = NO_AREA
+    for i in run.from..run.to {
+        let d = p.waiting[i]
+        let (x, y) = (d.view.a * d.cx + d.view.c * d.cy + d.view.e, d.view.b * d.cx + d.view.d * d.cy + d.view.f)
+        let (rx, ry) = (d.r * (mag(d.view.a) + mag(d.view.c)), d.r * (mag(d.view.b) + mag(d.view.d)))
+        out = out.join(area_of(svg.BBox { valid: true, min_x: x - rx, min_y: y - ry, max_x: x + rx, max_y: y + ry }))
+    }
+    out
+}
+
+priv fn runs_area(p: Painter, from: u64) -> Area {
+    let out = NO_AREA
+    for i in from..p.runs.len() { out = out.join(run_area(p, p.runs[i])) }
+    out
+}
+
+priv fn blends_inside(p: Painter, from: u64) -> bool {
+    for i in from..p.runs.len() { if p.runs[i].ink is .Layer && !(p.layers[p.runs[i].at].blend is .Normal) { return true } }
+    false
+}
+
+/// Fades a lone run without a layer. False when it can't be: several circles may overlap.
+priv fn fade_one(mut p: Painter, at: u64, opacity: f64) -> bool {
+    let run = p.runs[at]
+    let k = byte_of(opacity).to_u32()
+    if !run.text {
+        if run.to - run.from != 1 { return false }
+        p.waiting[run.from].color = faded(p.waiting[run.from].color, k)
+        return true
+    }
+    if run.ink is .Layer {
+        if !(p.layers[run.at].blend is .Normal) { return false }
+        p.layers[run.at].opacity = p.layers[run.at].opacity * opacity
+    } else { p.runs[at].color = faded(run.color, k) }
+    true
+}
+
+/// Ends the group begun at `m`. It becomes a layer only when it can't be had more cheaply.
+priv fn end_group(mut p: Painter, m: Mark, look: Look) {
+    let n = p.runs.len() - m.at
+    let plain = look.effects.len() == 0 && look.mattes.len() == 0 && look.blend is .Normal && !(look.alone && blends_inside(p, m.at))
+    if look.opacity <= 0.0 || (n == 0 && look.effects.len() == 0) { p.runs.truncate(m.at); p.floor = m.floor; return }
+    let area = runs_area(p, m.at)
+    let clipped = if look.clip is .Some(c) { area.meet(c) != area } else { false }
+    if plain && !clipped && (look.opacity >= 1.0 || (n == 1 && fade_one(mut p, m.at, look.opacity))) { p.floor = m.floor; return }
+    let effects_from = p.effects.len()
+    for e in look.effects { area = e.bounds; p.effects.push(e.clone()) }
+    if look.clip is .Some(c) { area = area.meet(c) }
+    let mattes_from = p.mattes.len()
+    for k in look.mattes { area = area.meet(k.area); p.mattes.push(k) }
+    let (from, to) = take_group(mut p, m)
+    if area.is_empty() { return }
+    p.layers.push(Layer { from, to, area, opacity: look.opacity, blend: look.blend, mattes_from, mattes_to: p.mattes.len(), effects_from, effects_to: p.effects.len() })
+    p.runs.push(Run { text: true, from: 0, to: 0, color: 0u32, view: svg.tf_identity(), rule: .NonZero, ink: .Layer, at: p.layers.len() - 1 })
+}
+
+priv fn paint_nested(mut p: Painter, from: u64, to: u64, area: Area) -> Sheet {
+    let s = take_sheet(mut p, area)
+    for i in from..to {
+        let run = p.nested[i]
+        paint_run(mut p, run, mut s)
+    }
+    s
+}
+
+priv fn paint_layer(mut p: Painter, at: u64, mut s: Sheet) {
+    let l = p.layers[at]
+    let area = l.area.meet(s.area())
+    if area.is_empty() { return }
+    let body = if l.effects_to > l.effects_from { remembered(mut p, l, area) } else { paint_nested(mut p, l.from, l.to, area) }
+    for i in l.mattes_from..l.mattes_to {
+        let k = p.mattes[i]
+        let matte = paint_nested(mut p, k.from, k.to, area)
+        multiply(mut body.canvas.pixels.slice_mut(0, body.canvas.pixels.len()), matte.canvas.pixels, k.luminance)
+        give_back(mut p, move matte)
+    }
+    let alpha = byte_of(l.opacity).to_u32()
+    let wide = area.width() * 4
+    for y in area.y0..area.y1 {
+        let (to, from) = (s.offset(area, y), body.offset(area, y))
+        if l.blend is .Normal { lay_row(mut s.canvas.pixels.slice_mut(to, to + wide), body.canvas.pixels.view_of()[from..from + wide], alpha) }
+        else { mix_row(mut s.canvas.pixels.slice_mut(to, to + wide), body.canvas.pixels.view_of()[from..from + wide], alpha, l.blend) }
+    }
+    give_back(mut p, move body)
+}
+
+@overflow(wrap)
+priv fn multiply(mut out: [u8], matte: [u8], luminance: bool) {
+    let n = std.num.min(out.len, matte.len)
+    let i: u64 = 0
+    let none = std.simd.u32x8.splat(0u32)
+    while i + 32 <= n {
+        let v = std.simd.u32x8.load(out, i)
+        if (v != none).bitmask() != 0u32 {
+            let m = std.simd.u32x8.load(matte, i)
+            // The colours are premultiplied, so their luminance has the alpha in it already.
+            let k = if luminance { ((m & 255u32) * 54u32 + ((m >> 8u32) & 255u32) * 183u32 + ((m >> 16u32) & 255u32) * 19u32 + 128u32) >> 8u32 } else { m >> 24u32 }
+            std.simd.u32x8.store(faded8(v, k), mut out, i)
+        }
+        i += 32
+    }
+    while i + 4 <= n {
+        let m = std.bytes.load_u32_le(matte, i)
+        let k = if luminance { ((m & 255u32) * 54u32 + ((m >> 8u32) & 255u32) * 183u32 + ((m >> 16u32) & 255u32) * 19u32 + 128u32) >> 8u32 } else { m >> 24u32 }
+        std.bytes.store_u32_le_slice(mut out, i, faded(std.bytes.load_u32_le(out, i), k))
+        i += 4
+    }
+}
+
+priv fn lum(r: f64, g: f64, b: f64) -> f64 { 0.3 * r + 0.59 * g + 0.11 * b }
+
+/// Shifts a colour to luminance `l`, pulling it back towards grey where it leaves 0 to 1.
+priv fn with_lum(c: [f64; 3], l: f64) -> [f64; 3] {
+    let d = l - lum(c[0], c[1], c[2])
+    let (r, g, b) = (c[0] + d, c[1] + d, c[2] + d)
+    let low = std.f64.min(r, std.f64.min(g, b))
+    let high = std.f64.max(r, std.f64.max(g, b))
+    let k = 1.0
+    if low < 0.0 { k = std.f64.min(k, l / (l - low)) }
+    if high > 1.0 { k = std.f64.min(k, (1.0 - l) / (high - l)) }
+    [l + (r - l) * k, l + (g - l) * k, l + (b - l) * k]
+}
+
+priv fn sat(c: [f64; 3]) -> f64 { std.f64.max(c[0], std.f64.max(c[1], c[2])) - std.f64.min(c[0], std.f64.min(c[1], c[2])) }
+
+priv fn with_sat(c: [f64; 3], s: f64) -> [f64; 3] {
+    let low = std.f64.min(c[0], std.f64.min(c[1], c[2]))
+    let span = sat(c)
+    if span <= 0.0 { return [0.0, 0.0, 0.0] }
+    [(c[0] - low) * s / span, (c[1] - low) * s / span, (c[2] - low) * s / span]
+}
+
+/// One channel of the separable modes; `b` is behind, `s` in front. From the W3C compositing spec.
+priv fn mixed(mode: Blend, b: f64, s: f64) -> f64 {
+    match mode {
+        .Multiply => b * s,
+        .Screen => b + s - b * s,
+        .Overlay => mixed(.HardLight, s, b),
+        .Darken => std.f64.min(b, s),
+        .Lighten => std.f64.max(b, s),
+        .ColorDodge => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f64.min(1.0, b / (1.0 - s)) },
+        .ColorBurn => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f64.min(1.0, (1.0 - b) / s) },
+        .HardLight => if s <= 0.5 { b * 2.0 * s } else { mixed(.Screen, b, 2.0 * s - 1.0) },
+        .SoftLight => {
+            if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else {
+                let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f64.sqrt(b) }
+                b + (2.0 * s - 1.0) * (d - b)
+            }
+        }
+        .Difference => std.f64.abs(b - s),
+        .Exclusion => b + s - 2.0 * b * s,
+        _ => s,
+    }
+}
+
+priv fn channels(px: u32) -> ([f64; 3], f64) {
+    let a = (px >> 24u32).to_f64() / 255.0
+    if a <= 0.0 { return ([0.0, 0.0, 0.0], 0.0) }
+    let k = 1.0 / (255.0 * a)
+    ([(px & 255u32).to_f64() * k, ((px >> 8u32) & 255u32).to_f64() * k, ((px >> 16u32) & 255u32).to_f64() * k], a)
+}
+
+/// Lays premultiplied `top` over `under` with a blend mode.
+@overflow(wrap)
+priv fn blend_px(mode: Blend, under: u32, top: u32) -> u32 {
+    if top >> 24u32 == 0u32 { return under }
+    if mode is .PlusLighter {
+        let out = 0u32
+        for shift in [0u32, 8u32, 16u32, 24u32] { out |= std.num.min(((under >> shift) & 255u32) + ((top >> shift) & 255u32), 255u32) << shift }
+        return out
+    }
+    let (b, ab) = channels(under)
+    let (s, a) = channels(top)
+    let m: [f64; 3] = match mode {
+        .Hue => with_lum(with_sat(s, sat(b)), lum(b[0], b[1], b[2])),
+        .Saturation => with_lum(with_sat(b, sat(s)), lum(b[0], b[1], b[2])),
+        .Color => with_lum(s, lum(b[0], b[1], b[2])),
+        .Luminosity => with_lum(b, lum(s[0], s[1], s[2])),
+        _ => [mixed(mode, b[0], s[0]), mixed(mode, b[1], s[1]), mixed(mode, b[2], s[2])],
+    }
+    let out = (byte_of(a + ab - a * ab).to_u32()) << 24u32
+    for i in 0..3 { out |= byte_of((1.0 - ab) * a * s[i] + (1.0 - a) * ab * b[i] + a * ab * m[i]).to_u32() << (i.to_u32() * 8u32) }
+    out
+}
+
+@overflow(wrap)
+priv fn mix_row(mut out: [u8], row: [u8], alpha: u32, mode: Blend) {
+    let i: u64 = 0
+    while i + 4 <= out.len && i + 4 <= row.len {
+        let top = faded(std.bytes.load_u32_le(row, i), alpha)
+        if top != 0u32 { std.bytes.store_u32_le_slice(mut out, i, blend_px(mode, std.bytes.load_u32_le(out, i), top)) }
+        i += 4
+    }
+}
+
+priv fn blend_of(v: str) -> Blend {
+    match v.trim() {
+        "multiply" => .Multiply, "screen" => .Screen, "overlay" => .Overlay, "darken" => .Darken, "lighten" => .Lighten,
+        "color-dodge" => .ColorDodge, "color-burn" => .ColorBurn, "hard-light" => .HardLight, "soft-light" => .SoftLight,
+        "difference" => .Difference, "exclusion" => .Exclusion, "hue" => .Hue, "saturation" => .Saturation,
+        "color" => .Color, "luminosity" => .Luminosity, "plus-lighter" => .PlusLighter,
+        _ => .Normal,
+    }
+}

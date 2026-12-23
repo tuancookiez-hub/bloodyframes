@@ -5,9 +5,9 @@ namespace bloodyframes
 pub shareable extern service GpuSys {
     priv fn open(w: u32, h: u32) -> u64 = "bf_gpu_open";
     priv fn close(id: u64) = "bf_gpu_close";
-    priv fn clear(id: u64, color: u32) -> i32 = "bf_gpu_clear";
-    priv fn discs(id: u64, heads: [u32], nodes: [u32], discs: [f32]) -> i32 = "bf_gpu_discs";
+    priv fn draw(id: u64, back: u32, fresh: u32, heads: [u32], nodes: [u32], items: [f32], fills: [u32], edges: [u32]) -> i32 = "bf_gpu_draw";
     priv fn over(id: u64, rows: [u8], y0: u32) -> i32 = "bf_gpu_over";
+    priv fn pixels(id: u64, mut out: [u8]) -> i32 = "bf_gpu_pixels";
     priv fn yuv(id: u64, mut out: [u8]) -> i32 = "bf_gpu_yuv";
 }
 
@@ -27,18 +27,55 @@ priv fn went(code: i32) fails { GpuError } { if code != 0i32 { fail .Failed } }
 
 /// Draws everything `p` has recorded and writes the frame to `out` as 4:2:0.
 pub fn gpu_frame(id: u64, mut p: Painter, mut out: [u8]) needs { GpuSys } fails { GpuError } {
-    went(GpuSys.clear(id, p.back))?
-    for i in 0..p.runs.len() {
-        let run = p.runs[i]
-        if run.text {
-            let (y0, y1) = text_layer(mut p, run)
-            let row = p.canvas.width * 4
-            went(GpuSys.over(id, p.canvas.pixels.view_of()[y0 * row..y1 * row], y0.to_u32()))?
-        } else {
-            sort_discs(mut p, run)
-            went(GpuSys.discs(id, p.heads.view_of(), p.nodes.view_of(), p.placed.view_of()))?
+    gpu_draw(id, mut p)?
+    went(GpuSys.yuv(id, mut out))?
+}
+
+/// Like `Painter.flush`, but drawn on the card: leaves the picture in `p.canvas`.
+pub fn gpu_flush(id: u64, mut p: Painter) needs { GpuSys } fails { GpuError } {
+    gpu_draw(id, mut p)?
+    went(GpuSys.pixels(id, mut p.canvas.pixels.slice_mut(0, p.canvas.pixels.len())))?
+}
+
+/// Whether the card can draw `run`. Anything else is drawn by the processor and laid over the picture.
+priv fn on_card(run: Run) -> bool { !run.text || (run.ink is .Solid && !run.crisp) }
+
+/// Neighbouring runs the card can draw share one upload and one launch.
+priv fn gpu_draw(id: u64, mut p: Painter) needs { GpuSys } fails { GpuError } {
+    let n = p.runs.len()
+    let from: u64 = 0
+    let fresh = true
+    while from < n || fresh {
+        let to = from
+        while to < n && on_card(p.runs[to]) { to += 1 }
+        if to > from || fresh {
+            let b = bin_runs(p, from, to)
+            went(GpuSys.draw(id, p.back, if fresh { 1u32 } else { 0u32 }, b.heads.view_of(), b.nodes.view_of(), b.items.view_of(), b.fills.view_of(), b.edges.view_of()))?
+            fresh = false
+        }
+        if to < n { lay_over(id, mut p, p.runs[to])?; to += 1 }
+        from = to
+    }
+    forget(mut p)
+}
+
+/// Draws one run on the processor and sends only the rows it may touch.
+priv fn lay_over(id: u64, mut p: Painter, run: Run) needs { GpuSys } fails { GpuError } {
+    let (y0, y1) = text_layer(mut p, run)
+    let row = p.canvas.width * 4
+    went(GpuSys.over(id, p.canvas.pixels.view_of()[y0 * row..y1 * row], y0.to_u32()))?
+}
+
+/// Sorts runs `from..to` into tiles, last drawn first.
+priv fn bin_runs(p: Painter, from: u64, to: u64) -> Bins {
+    let b = Bins.new(p.canvas.width, p.canvas.height)
+    for back in 0..to - from {
+        let run = p.runs[to - 1 - back]
+        if run.text { b.fill(p.texts[run.from], run.view, run.rule, run.color); continue }
+        for i in 0..run.to - run.from {
+            let d = p.waiting[run.to - 1 - i]
+            b.disc(d.cx, d.cy, d.r, d.view, d.color)
         }
     }
-    went(GpuSys.yuv(id, mut out))?
-    forget(mut p)
+    b
 }

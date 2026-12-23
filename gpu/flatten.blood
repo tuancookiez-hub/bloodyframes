@@ -1,0 +1,82 @@
+/// Paths to straight lines in pixels, for sorting into tiles.
+namespace bloodyframes
+
+priv fn within(v: f64) -> f64 { if v > FARTHEST { FARTHEST } else if v < -FARTHEST { -FARTHEST } else { v } }
+
+/// Places a point, kept near enough that arithmetic on it stays exact. `None` if it isn't a number.
+priv fn place_point(v: svg.Transform, x: f64, y: f64) -> Option<svg.Pt> {
+    let p = v.apply(x, y)
+    if !p.x.is_finite() || !p.y.is_finite() { return .None }
+    .Some(svg.Pt { x: within(p.x), y: within(p.y) })
+}
+
+@inline
+priv fn add_line(mut out: Vec<f64>, a: svg.Pt, b: svg.Pt) {
+    out.push(a.x)
+    out.push(a.y)
+    out.push(b.x)
+    out.push(b.y)
+}
+
+priv fn third_way(from: svg.Pt, to: svg.Pt) -> svg.Pt { svg.Pt { x: from.x + (to.x - from.x) * 2.0 / 3.0, y: from.y + (to.y - from.y) * 2.0 / 3.0 } }
+
+/// Appends `path` as closed outlines of lines, four numbers each. Returns false when a coordinate isn't
+/// a number; like the processor's renderer, the card then draws none of the path.
+priv fn flatten(mut out: Vec<f64>, path: svg.PathBuf, v: svg.Transform, wide: f64, tall: f64) -> bool {
+    let start = svg.Pt { x: 0.0, y: 0.0 }
+    let pen = start
+    let open = false
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } => {
+                let .Some(p) = place_point(v, x, y) else { return false }
+                if open { add_line(mut out, pen, start) }
+                start = p
+                pen = p
+                open = true
+            }
+            .Line { x, y } => {
+                let .Some(p) = place_point(v, x, y) else { return false }
+                if open { add_line(mut out, pen, p); pen = p }
+            }
+            .Quad { cx, cy, x, y } => {
+                let .Some(c) = place_point(v, cx, cy) else { return false }
+                let .Some(p) = place_point(v, x, y) else { return false }
+                if open { add_curve(mut out, pen, third_way(pen, c), third_way(p, c), p, wide, tall); pen = p }
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let .Some(c1) = place_point(v, c1x, c1y) else { return false }
+                let .Some(c2) = place_point(v, c2x, c2y) else { return false }
+                let .Some(p) = place_point(v, x, y) else { return false }
+                if open { add_curve(mut out, pen, c1, c2, p, wide, tall); pen = p }
+            }
+            .Close => {
+                if open { add_line(mut out, pen, start); pen = start }
+            }
+        }
+    }
+    if open { add_line(mut out, pen, start) }
+    true
+}
+
+/// Splits a curve into as many equal steps as Wang's bound asks for. Off the picture one line will do.
+priv fn add_curve(mut out: Vec<f64>, a: svg.Pt, b: svg.Pt, c: svg.Pt, d: svg.Pt, wide: f64, tall: f64) {
+    let off = (a.y <= 0.0 && b.y <= 0.0 && c.y <= 0.0 && d.y <= 0.0) || (a.y >= tall && b.y >= tall && c.y >= tall && d.y >= tall) ||
+        (a.x < 0.0 && b.x < 0.0 && c.x < 0.0 && d.x < 0.0) || (a.x > wide && b.x > wide && c.x > wide && d.x > wide)
+    if off { add_line(mut out, a, d); return }
+    let (ux, uy) = (a.x - 2.0 * b.x + c.x, a.y - 2.0 * b.y + c.y)
+    let (vx, vy) = (b.x - 2.0 * c.x + d.x, b.y - 2.0 * c.y + d.y)
+    let bend = std.f64.sqrt(larger(ux * ux + uy * uy, vx * vx + vy * vy))
+    let want = std.f64.sqrt(0.75 * bend / CURVE_ERROR)
+    let steps: u64 = if want < 1000.0 { want.to_u64() + 1 } else { 1000 }
+    let last = a
+    for i in 1..steps {
+        let t = i.to_f64() / steps.to_f64()
+        let s = 1.0 - t
+        let (k0, k1, k2, k3) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t)
+        let p = svg.Pt { x: k0 * a.x + k1 * b.x + k2 * c.x + k3 * d.x, y: k0 * a.y + k1 * b.y + k2 * c.y + k3 * d.y }
+        add_line(mut out, last, p)
+        last = p
+    }
+    add_line(mut out, last, d)
+}

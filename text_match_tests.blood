@@ -1,0 +1,68 @@
+namespace bloodyframes
+
+priv fn weights(list: [u64]) -> Fonts fails { FontError } {
+    let f = Fonts { list: [] }
+    for w in list { f.list.push(Font.parse(tiny_font("Tiny", w, "a", []))?) }
+    f.own = f.list.len()
+    f
+}
+
+priv fn chosen(f: Fonts, weight: u64) -> u64 { f.list[font_choices(f, TextStyle { weight, ..tiny_style("tiny") })[0]].face.light }
+
+test "weights are matched the way CSS does" {
+    let f = weights([300, 500, 700, 900])?
+    assert chosen(f, 700) == 700
+    assert chosen(f, 400) == 500
+    assert chosen(f, 350) == 300
+    assert chosen(f, 600) == 700
+    assert chosen(f, 800) == 900
+    assert chosen(weights([300, 700])?, 400) == 300
+}
+
+test "family lists, quotes and keywords" {
+    assert family_names("'DM Sans', \"Noto Sans\" ,Arial") == ["dm sans", "noto sans", "arial"]
+    assert family_names("monospace").contains("consolas")
+    assert weight_of("bold") == 700 && weight_of("650") == 650 && weight_of("1001") == 400
+}
+
+test "font names are found in attributes and in style text" {
+    assert value_after("<text font-family=\"'DM Sans', Arial\" x=\"1\">", 17) == "'DM Sans', Arial"
+    assert value_after("<text style=\"font-family: 'DM Sans'; fill: red\">", 24) == "'DM Sans'"
+    assert value_after("<text style=\"font-weight:700\">", 24) == "700"
+    assert value_after("<style>text{font-family:Inter}</style>", 23) == "Inter"
+    assert value_after("font-family", 11) == ""
+}
+
+test "a character comes from the same font whatever earlier frames opened" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/fonts/deep")?
+        std.sys.Fs.write("/fonts/a-odd.ttf", tiny_font("Odd", 400, "é☺", []))?
+        std.sys.Fs.write("/fonts/deep/named.ttf", tiny_font("Named", 400, "é", []))?
+        std.sys.Fs.write("/fonts/deep/bold.ttf", tiny_font("Named", 700, "é", []))?
+        std.sys.Fs.write("/fonts/broken.ttf", zeros(2000))?
+        let fresh = Fonts { list: [Font.parse(tiny_font("Mine", 400, "a", []))?], own: 1, folders: ["/fonts", "/missing"] }
+        let st = TextStyle { weight: 700, ..tiny_style("Mine, Named") }
+        let doc = "<text font-family=\"Mine, Named\" font-weight=\"700\">aé</text>"
+        let used = fresh.clone()
+        used.prepare("<text>☺</text>")
+        used.prepare(doc)
+        fresh.prepare(doc)
+        for f in [fresh, used.clone()] {
+            let glyphs = f.shape(st, "aé")
+            assert f.list[glyphs[0].font].face.names[0] == "mine"
+            let second: view Font = f.list[glyphs[1].font]
+            assert second.face.names[0] == "named" && second.face.light == 700
+        }
+        assert used.list[used.shape(st, "☺")[0].font].face.names[0] == "odd"
+        // Nothing has this one: it is drawn as the first font's empty box, not refused.
+        used.prepare("<text>語</text>")
+        assert used.shape(st, "語")[0].id == 0
+    }
+}
+
+test "no fonts at all still measures and draws nothing" {
+    let f = Fonts { list: [] }
+    assert f.width(tiny_style("Any"), "abc") == 0.0
+    assert f.fit(tiny_style("Any"), "abc", 5.0, "…", false) == "abc"
+    assert f.metrics(tiny_style("Any")).ascent == 8.0
+}

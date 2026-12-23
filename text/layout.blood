@@ -1,0 +1,137 @@
+/// Measuring, shortening and breaking text, for scenes that lay text out themselves.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+pub enum TextAlign { Left, Center, Right }
+
+/// How to break text into lines. `line_height` is a multiple of the font size.
+@derive(Copy)
+pub struct LineRules { pub width: f64, pub line_height: f64 = 1.1, pub align: TextAlign = .Left, pub whole: bool = false }
+
+/// A line of broken text: where it goes relative to the text's own place.
+pub struct TextLine { pub text: str, pub width: f64, pub dx: f64, pub dy: f64 }
+
+/// The width of `s`. With `whole`, every character is rounded down to whole units and kerning is left out, as fframes does.
+pub fn Fonts.measure(f: Fonts, st: TextStyle, s: str, whole: bool) -> f64 {
+    if !whole { return f.width(st, s) }
+    let choices = font_choices(f, st)
+    if choices.len() == 0 { return 0.0 }
+    let font: view Font = f.list[choices[0]]
+    let sum = 0.0
+    for cp in s.chars() { sum += whole_advance(font, st, cp.to_u64()) }
+    sum
+}
+
+priv fn whole_advance(font: Font, st: TextStyle, cp: u64) -> f64 {
+    let glyph = font.glyph(if font.face.fixed { 109 } else { cp })
+    if glyph == 0 || cp == 10 || cp == 13 { 0.0 } else { std.f64.floor(st.size * advance_units(font, glyph, []) / font.units) }
+}
+
+/// Shortens `s` to fit `room`, ending it with `marker` when something had to go.
+pub fn Fonts.fit(f: Fonts, st: TextStyle, s: str, room: f64, marker: str, whole: bool) -> str {
+    // Adding widths leaves tiny errors behind; they must not cost a letter.
+    let room = room + 0.000001
+    if f.measure(st, s, whole) <= room { return s.clone() }
+    let left = room - f.measure(st, marker, whole)
+    if left < 0.0 { return "" }
+    // Where each visible letter ends, so the longest start that fits is found by halving.
+    let ends: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < s.len() { at = std.text.next_grapheme(s, at); ends.push(at) }
+    let (lo, hi): (u64, u64) = (0, ends.len() - 1)
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if f.measure(st, s[0..ends[mid]], whole) <= left { lo = mid } else { hi = mid - 1 }
+    }
+    let kept: view str = s[0..ends[lo]]
+    if marker == "" { return kept.to_owned() }
+    // A marker right after a space reads as a mistake.
+    "${std.text.trim_end(kept)}$marker"
+}
+
+/// Breaks `s` at spaces so that lines fit, and at every line break. A word wider than a line gets its own.
+pub fn Fonts.break_lines(f: Fonts, st: TextStyle, s: str, rules: LineRules) -> Vec<TextLine> {
+    let out: Vec<TextLine> = []
+    let step = rules.line_height * st.size
+    for part in s.split("\n") {
+        let line = ""
+        let wide = 0.0
+        for word in words_of(part) {
+            let longer = if line == "" { word.clone() } else { "$line $word" }
+            let size = f.measure(st, longer, rules.whole)
+            if line != "" && size > rules.width + 0.000001 {
+                push_line(mut out, move line, wide, rules, step)
+                line = word.clone()
+                wide = f.measure(st, word, rules.whole)
+            } else { line = longer; wide = size }
+        }
+        if line != "" { push_line(mut out, move line, wide, rules, step) }
+    }
+    out
+}
+
+priv fn words_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in s.chars() {
+        if std.text.is_whitespace(c) { if word != "" { out.push(std.mem.take(mut word)) } } else { std.text.push_scalar(mut word, c) }
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+priv fn push_line(mut out: Vec<TextLine>, move text: str, width: f64, rules: LineRules, step: f64) {
+    let spare = std.f64.max(rules.width - width, 0.0)
+    let dx = match rules.align { .Left => 0.0, .Center => spare * 0.5, .Right => spare }
+    let dy = out.len().to_f64() * step
+    if rules.whole { dx = std.f64.floor(dx); dy = std.f64.floor(dy) }
+    out.push(TextLine { text, width, dx, dy })
+}
+
+/// A question about text from a scene, as JSON. `ask` is `width`, `fit`, `lines` or `metrics`.
+@derive(std.Json)
+priv struct TextAsk {
+    ask: str,
+    @std.Json(default: true) text: str,
+    @std.Json(default: true) family: str,
+    size: f64 = 16.0,
+    weight: f64 = 400.0,
+    @std.Json(default: true) italic: bool,
+    @std.Json(default: true) spacing: f64,
+    @std.Json(rename: "wordSpacing", default: true) word_spacing: f64,
+    stretch: f64 = 100.0,
+    /// The room there is, for `fit` and `lines`.
+    @std.Json(default: true) width: f64,
+    marker: str = "…",
+    @std.Json(rename: "lineHeight") line_height: f64 = 1.1,
+    align: str = "left",
+    @std.Json(default: true) whole: bool,
+}
+
+@derive(std.Json)
+priv struct LineAnswer { text: str, width: f64, dx: f64, dy: f64 }
+
+@derive(std.Json)
+priv struct MetricsAnswer { ascent: f64, descent: f64, xHeight: f64, capHeight: f64 }
+
+/// Answers one question from a scene: a number for `width`, a string for `fit`, a list for `lines`.
+/// Opens the fonts it needs. `null` when there is no font or the question makes no sense.
+pub fn Fonts.answer(mut f: Fonts, ask: str) -> str needs { std.sys.Fs } {
+    let q: TextAsk = std.json.decode<TextAsk>(ask) catch { std.json.Bad { .. } => { return "null" } }
+    let weight = if q.weight >= 1.0 && q.weight <= 1000.0 { q.weight.to_u64() } else { 400 }
+    let st = TextStyle { family: q.family.clone(), size: q.size, weight, italic: q.italic, spacing: q.spacing, word_spacing: q.word_spacing, stretch: q.stretch }
+    f.prepare_text(st, "${q.text}${q.marker}")
+    if f.list.len() == 0 { return "null" }
+    match q.ask {
+        "width" => std.json.encode(f.measure(st, q.text, q.whole))
+        "fit" => std.json.encode(f.fit(st, q.text, q.width, q.marker, q.whole))
+        "metrics" => { let m = f.metrics(st); std.json.encode(MetricsAnswer { ascent: m.ascent, descent: m.descent, xHeight: m.x_height, capHeight: m.cap_height }) }
+        "lines" => {
+            let align = match q.align { "center" => TextAlign.Center, "right" => TextAlign.Right, _ => TextAlign.Left }
+            let lines: Vec<LineAnswer> = []
+            for l in f.break_lines(st, q.text, LineRules { width: q.width, line_height: q.line_height, align, whole: q.whole }) { lines.push(LineAnswer { text: l.text.clone(), width: l.width, dx: l.dx, dy: l.dy }) }
+            std.json.encode(lines)
+        }
+        _ => "null"
+    }
+}

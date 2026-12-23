@@ -1,0 +1,201 @@
+/// 3D models as the drawing needs them: parts inside parts, the shapes on them, skins, morph targets, lights and clips.
+/// three_gltf.blood reads them from files; three.c keeps their shapes and textures, and the rest as words.
+namespace bloodyframes
+
+@derive(Copy)
+priv struct Quat { x: f64, y: f64, z: f64, w: f64 }
+priv fn quat_unit(q: Quat) -> Quat {
+    let l = std.f64.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if l > 1e-12 { Quat { x: q.x / l, y: q.y / l, z: q.z / l, w: q.w / l } } else { Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+/// From `a` to `b` the short way round, at an even pace.
+priv fn quat_mix(a: Quat, b: Quat, t: f64) -> Quat {
+    let raw = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let side = if raw < 0.0 { -1.0 } else { 1.0 }
+    let d = std.f64.min(raw * side, 1.0)
+    let (k, l) = (1.0 - t, t)
+    if d < 0.9995 { let angle = std.f64.acos(d); k = std.f64.sin(angle * (1.0 - t)) / std.f64.sin(angle); l = std.f64.sin(angle * t) / std.f64.sin(angle) }
+    l = l * side
+    quat_unit(Quat { x: a.x * k + b.x * l, y: a.y * k + b.y * l, z: a.z * k + b.z * l, w: a.w * k + b.w * l })
+}
+/// The turn that takes the three axes to these.
+priv fn quat_of(x: V3, y: V3, z: V3) -> Quat {
+    let t = x.x + y.y + z.z
+    quat_unit(if t > 0.0 { Quat { x: y.z - z.y, y: z.x - x.z, z: x.y - y.x, w: t + 1.0 } }
+    else if x.x > y.y && x.x > z.z { Quat { x: 1.0 + x.x - y.y - z.z, y: x.y + y.x, z: z.x + x.z, w: y.z - z.y } }
+    else if y.y > z.z { Quat { x: x.y + y.x, y: 1.0 + y.y - x.x - z.z, z: y.z + z.y, w: z.x - x.z } }
+    else { Quat { x: z.x + x.z, y: y.z + z.y, z: 1.0 + z.z - x.x - y.y, w: x.y - y.x } })
+}
+priv fn pose_from(at: V3, q: Quat, s: V3) -> Pose {
+    Pose {
+        x: v3_times(v3(1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y + q.z * q.w), 2.0 * (q.x * q.z - q.y * q.w)), s.x),
+        y: v3_times(v3(2.0 * (q.x * q.y - q.z * q.w), 1.0 - 2.0 * (q.x * q.x + q.z * q.z), 2.0 * (q.y * q.z + q.x * q.w)), s.y),
+        z: v3_times(v3(2.0 * (q.x * q.z + q.y * q.w), 2.0 * (q.y * q.z - q.x * q.w), 1.0 - 2.0 * (q.x * q.x + q.y * q.y)), s.z),
+        at,
+    }
+}
+
+/// A part of a model. What it is inside of comes before it in the list.
+priv struct ModelPart { name: str, inside: i64, at: V3, turn: Quat, scale: V3 }
+/// A shape on a part. `look` is a material as LOOK numbers.
+priv struct PartShape { part: u64, shape: u64, look: Vec<f64>, skin: i64, weights: Vec<f64> }
+priv struct Skin { bones: Vec<u64>, back: Vec<Pose> }
+/// `kind` is 0 for a sun, 1 for a lamp and 2 for a spot. `outer` and `inner` are the cosines of its cone.
+priv struct PartLight { part: u64, kind: u64, color: V3, far: f64, outer: f64, inner: f64 }
+/// Keyframes of one part. `what` is 0 place, 1 turn, 2 scale or 3 morph weights; `how` is 0 straight, 1 jumping or 2 curved.
+/// The times and then the values are in the model's words from `from` on, `wide` values for a key.
+@derive(Copy)
+priv struct Channel { part: u64, what: u64, how: u64, keys: u64, wide: u64, from: u64 }
+priv struct ModelClip { name: str, seconds: f64, channels: Vec<Channel> }
+priv struct Model { b: Vec<u8>, shapes: u64, textures: u64, low: V3, high: V3, parts: Vec<ModelPart>, uses: Vec<PartShape>, skins: Vec<Skin>, lights: Vec<PartLight>, clips: Vec<ModelClip> }
+
+/// How many numbers a material is: 21, then for each of 5 textures its place in the list or -1, its repeat and its offset.
+priv const LOOK: u64 = 46
+
+/// The words that `open_model` reads. `clips` is their count and what `put_clip` wrote.
+priv fn model_words(shapes: u64, textures: u64, low: V3, high: V3, parts: Vec<ModelPart>, uses: Vec<PartShape>, skins: Vec<Skin>, lights: Vec<PartLight>, clips: Packet) -> Packet {
+    let out = Packet { b: [] }
+    put_u(mut out, shapes)
+    put_u(mut out, textures)
+    put_v(mut out, low)
+    put_v(mut out, high)
+    put_u(mut out, parts.len())
+    for p in parts {
+        put_str(mut out, p.name)
+        put_i(mut out, p.inside)
+        put_v(mut out, p.at)
+        for v in [p.turn.x, p.turn.y, p.turn.z, p.turn.w] { put_f(mut out, v) }
+        put_v(mut out, p.scale)
+    }
+    put_u(mut out, uses.len())
+    for u in uses {
+        put_u(mut out, u.part)
+        put_u(mut out, u.shape)
+        put_i(mut out, u.skin)
+        for v in u.look { put_f(mut out, v) }
+        put_u(mut out, u.weights.len())
+        for v in u.weights { put_f(mut out, v) }
+    }
+    put_u(mut out, skins.len())
+    for s in skins { put_u(mut out, s.bones.len()); for b in s.bones { put_u(mut out, b) }; for m in s.back { put_pose(mut out, m) } }
+    put_u(mut out, lights.len())
+    for l in lights { put_u(mut out, l.part); put_u(mut out, l.kind); put_v(mut out, l.color); put_f(mut out, l.far); put_f(mut out, l.outer); put_f(mut out, l.inner) }
+    out.b.push_bytes(clips.b.view_of())
+    out
+}
+
+priv fn open_model(move words: Vec<u8>) -> Model {
+    let p = Unpack { b: move words, at: 0 }
+    let (shapes, textures) = (get_u(mut p), get_u(mut p))
+    let (low, high) = (get_v(mut p), get_v(mut p))
+    let parts: Vec<ModelPart> = []
+    let n = get_u(mut p)
+    for _i in 0..n {
+        let name = get_str(mut p)
+        let (inside, at) = (get_i(mut p), get_v(mut p))
+        let (x, y, z, w) = (get_f(mut p), get_f(mut p), get_f(mut p), get_f(mut p))
+        parts.push(ModelPart { name, inside, at, turn: Quat { x, y, z, w }, scale: get_v(mut p) })
+    }
+    let uses: Vec<PartShape> = []
+    n = get_u(mut p)
+    for _i in 0..n {
+        let (part, shape, skin) = (get_u(mut p), get_u(mut p), get_i(mut p))
+        let (look, weights): (Vec<f64>, Vec<f64>) = ([], [])
+        for _k in 0..LOOK { look.push(get_f(mut p)) }
+        let m = get_u(mut p)
+        for _k in 0..m { weights.push(get_f(mut p)) }
+        uses.push(PartShape { part, shape, look, skin, weights })
+    }
+    let skins: Vec<Skin> = []
+    n = get_u(mut p)
+    for _i in 0..n {
+        let s = Skin { bones: [], back: [] }
+        let m = get_u(mut p)
+        for _k in 0..m { s.bones.push(get_u(mut p)) }
+        for _k in 0..m { s.back.push(get_pose(mut p)) }
+        skins.push(s)
+    }
+    let lights: Vec<PartLight> = []
+    n = get_u(mut p)
+    for _i in 0..n {
+        let (part, kind, color) = (get_u(mut p), get_u(mut p), get_v(mut p))
+        let (far, outer, inner) = (get_f(mut p), get_f(mut p), get_f(mut p))
+        lights.push(PartLight { part, kind, color, far, outer, inner })
+    }
+    let clips: Vec<ModelClip> = []
+    n = get_u(mut p)
+    for _i in 0..n {
+        let c = ModelClip { name: get_str(mut p), seconds: get_f(mut p), channels: [] }
+        let m = get_u(mut p)
+        for _k in 0..m {
+            let (part, what, how, keys, wide) = (get_u(mut p), get_u(mut p), get_u(mut p), get_u(mut p), get_u(mut p))
+            c.channels.push(Channel { part, what, how, keys, wide, from: p.at })
+            p.at += keys * 4 * (1 + wide * (if how == 2 { 3 } else { 1 }))
+        }
+        clips.push(c)
+    }
+    Model { b: move p.b, shapes, textures, low, high, parts, uses, skins, lights, clips }
+}
+
+priv fn quat_at(b: Vec<u8>, at: u64) -> Quat { Quat { x: f_at(b, at), y: f_at(b, at + 4), z: f_at(b, at + 8), w: f_at(b, at + 12) } }
+
+/// The values of a channel at `t`, `wide` of them. Before the first key and after the last they stay as they are there.
+priv fn channel_at(b: Vec<u8>, c: Channel, t: f64) -> Vec<f64> {
+    let (next, last): (u64, u64) = (0, c.keys)
+    while next < last { let middle = (next + last) / 2; if f_at(b, c.from + middle * 4) <= t { next = middle + 1 } else { last = middle } }
+    let k = if next == 0 { 0 } else { next - 1 }
+    let step = c.wide * 4
+    // A curved key is three groups of values: the slope before it, the value, and the slope after it.
+    let (group, own): (u64, u64) = if c.how == 2 { (3, 1) } else { (1, 0) }
+    let a = c.from + c.keys * 4 + (k * group + own) * step
+    let out: Vec<f64> = []
+    if next == 0 || next >= c.keys || c.how == 1 { for i in 0..c.wide { out.push(f_at(b, a + i * 4)) }; return out }
+    let gap = std.f64.max(f_at(b, c.from + next * 4) - f_at(b, c.from + k * 4), 1e-9)
+    let s = (t - f_at(b, c.from + k * 4)) / gap
+    let z = c.from + c.keys * 4 + (next * group + own) * step
+    if c.how == 0 && c.what == 1 { let m = quat_mix(quat_unit(quat_at(b, a)), quat_unit(quat_at(b, z)), s); return [m.x, m.y, m.z, m.w] }
+    let (s2, s3) = (s * s, s * s * s)
+    for i in 0..c.wide {
+        let (from, to) = (f_at(b, a + i * 4), f_at(b, z + i * 4))
+        out.push(if c.how == 0 { from + (to - from) * s } else { from * (2.0 * s3 - 3.0 * s2 + 1.0) + f_at(b, a + step + i * 4) * gap * (s3 - 2.0 * s2 + s) + to * (3.0 * s2 - 2.0 * s3) + f_at(b, z - step + i * 4) * gap * (s3 - s2) })
+    }
+    out
+}
+
+/// Moves the parts to where clip `n` has them at `seconds`, over and over, `weight` of the way from where they are.
+priv fn play_clip(mut m: Model, n: u64, seconds: f64, weight: f64) {
+    let length = m.clips[n].seconds
+    let t = if length > 0.0 { seconds - std.f64.floor(seconds / length) * length } else { 0.0 }
+    for i in 0..m.clips[n].channels.len() {
+        let c = m.clips[n].channels[i]
+        let v = channel_at(m.b, c, t)
+        let p = c.part
+        if c.what == 0 { let to = v3_mix(m.parts[p].at, v3(v[0], v[1], v[2]), weight); m.parts[p].at = to }
+        else if c.what == 1 { let to = quat_mix(m.parts[p].turn, quat_unit(Quat { x: v[0], y: v[1], z: v[2], w: v[3] }), weight); m.parts[p].turn = to }
+        else if c.what == 2 { let to = v3_mix(m.parts[p].scale, v3(v[0], v[1], v[2]), weight); m.parts[p].scale = to }
+        else { for u in 0..m.uses.len() { if m.uses[u].part == p { for k in 0..std.num.min<u64>(v.len(), m.uses[u].weights.len()) { let was = m.uses[u].weights[k]; m.uses[u].weights[k] = was + (v[k] - was) * weight } } } }
+    }
+}
+
+/// Where every part is, in the space of the model.
+priv fn part_poses(parts: Vec<ModelPart>) -> Vec<Pose> {
+    let out: Vec<Pose> = []
+    for p in parts { let own = pose_from(p.at, p.turn, p.scale); let at = if p.inside < 0 { own } else { pose_in(out[p.inside.to_u64()], own) }; out.push(at) }
+    out
+}
+
+/// Some of `names` for a message.
+priv fn some_of(names: Vec<str>) -> str {
+    let out = ""
+    for i in 0..std.num.min<u64>(names.len(), 30) { if i > 0 { out.push(", ") }; out.push(names[i]) }
+    if names.len() > 30 { out.push(" and more") }
+    if out == "" { "none" } else { out }
+}
+priv fn part_named(m: Model, name: str, file: str) -> u64 fails { SceneError } {
+    for i in 0..m.parts.len() { if m.parts[i].name == name { return i } }
+    fail SceneError { message: "$file has no part \"$name\". It has: ${some_of([p.name.clone() for p in m.parts if p.name != ""])}" }
+}
+priv fn clip_named(m: Model, name: str, file: str) -> u64 fails { SceneError } {
+    for i in 0..m.clips.len() { if m.clips[i].name == name || name == "#$i" { return i } }
+    fail SceneError { message: "$file has no clip \"$name\". It has: ${some_of([c.name.clone() for c in m.clips])}" }
+}

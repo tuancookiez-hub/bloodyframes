@@ -1,0 +1,31 @@
+namespace bloodyframes
+
+priv fn run_cff(code: Vec<u8>) -> svg.PathBuf {
+    let none = CffIndex { count: 0, ends: 0, width: 0 }
+    let pen = CffPen { stack: [], x: 0.0, y: 0.0, stems: 0, open: false, sized: false, done: false, steps: 0 }
+    let out = svg.path_buf_new(8)
+    cff_run(code.view_of(), none, none, 0, code.len(), Place { xx: 1.0, xy: 0.0, yx: 0.0, yy: 1.0, dx: 0.0, dy: 0.0 }, 0, mut pen, mut out)
+    out
+}
+
+test "PostScript outlines: width, hints, lines and curves" {
+    // width 5, move 10 20; stems and a mask byte; 30 across, 40 up; a curve that starts flat and ends upright
+    let p = run_cff([144u8, 149u8, 159u8, 21u8, 140u8, 141u8, 18u8, 142u8, 143u8, 19u8, 255u8, 169u8, 179u8, 6u8, 149u8, 150u8, 151u8, 152u8, 31u8, 14u8])
+    assert p.cmds.len() == 4
+    assert p.cmds[0] == svg.PathCmd.Move { x: 10.0, y: 20.0 }
+    assert p.cmds[2] == svg.PathCmd.Line { x: 40.0, y: 60.0 }
+    assert p.cmds[3] == svg.PathCmd.Cubic { c1x: 50.0, c1y: 60.0, c2x: 61.0, c2y: 72.0, x: 61.0, y: 85.0 }
+}
+
+test "points a variable font leaves out follow their neighbours" {
+    let v: Vec<f64> = [10.0, 0.0, 0.0, 30.0, 0.0]
+    spread_steps([0.0, 50.0, 100.0, 100.0, -5.0], [true, false, false, true, false], 0, 4, mut v)
+    assert v == [10.0, 20.0, 30.0, 30.0, 10.0]
+}
+
+test "an axis applies a change in proportion" {
+    assert axis_share(0.5, 0.0, 1.0, 1.0) == 0.5
+    assert axis_share(-0.5, 0.0, 1.0, 1.0) == 0.0
+    assert axis_share(0.75, 0.0, 0.5, 1.0) == 0.5
+    assert axis_share(0.3, 0.0, 0.0, 0.0) == 1.0
+}

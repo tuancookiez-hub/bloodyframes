@@ -1,0 +1,30 @@
+namespace bloodyframes
+
+test "the first place inside the scene's own files is told, with the lines around it" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/part.jsx", "one\n\ttwo\nthree\nfour\n")?
+        let m = explain("TypeError: x is not a function\n    at map (native)\n    at Part (/part.jsx:2:9)\n    at render (/scene.jsx:7:3)", ["/scene.jsx", "/part.jsx"], "/scene.jsx")
+        assert m.what == "TypeError: x is not a function"
+        assert m.file == "/part.jsx" && m.line == 2
+        assert m.source == [" 1  one", ">2    two", " 3  three"]
+        assert panelled(m).starts_with("TypeError: x is not a function\n/part.jsx, line 2\n 1")
+    }
+}
+
+test "a JSX mistake is in the file read last" {
+    provide { std.sys.MemFs } {
+        let m = explain("SyntaxError: <g> has no closing tag (line 12)\n    at fail (jsx.js:4:40)", ["/scene.jsx", "/part.jsx"], "/scene.jsx")
+        assert m.what == "SyntaxError: <g> has no closing tag" && m.file == "/part.jsx" && m.line == 12
+    }
+}
+
+test "a place on the first line is not told twice" {
+    provide { std.sys.MemFs } {
+        let m = explain("SyntaxError: <g> is not closed (/scene.jsx:3)", ["/part.jsx", "/scene.jsx"], "/scene.jsx")
+        assert m.what == "SyntaxError: <g> is not closed" && m.file == "/scene.jsx" && m.line == 3
+    }
+}
+
+test "an error without a place is still told" {
+    provide { std.sys.MemFs } { assert told(explain("Odd", [], "/scene.jsx")) == "Odd" }
+}

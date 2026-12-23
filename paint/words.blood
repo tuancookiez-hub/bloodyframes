@@ -1,0 +1,278 @@
+/// Text elements: tspans, position lists, anchors, baselines, lines under words, and text on a path.
+namespace bloodyframes
+
+/// One character with any marks on it, and where the document puts it.
+priv struct Letter {
+    text: str, style: u64,
+    x: Option<f64>, y: Option<f64>, dx: f64, dy: f64, turn: Option<f64>,
+    /// The `textPath` it is on.
+    path: u64,
+}
+
+/// A text element while it is read: letters in order, and the styles they point into.
+priv struct Story { letters: Vec<Letter>, styles: Vec<Style>, space: bool }
+
+/// Where the pen is.
+@derive(Copy)
+priv struct Pen { x: f64, y: f64 }
+
+/// A mark that sits on the character before it, or joins it to the next.
+priv fn is_mark(c: u32) -> bool {
+    (c >= 0x300u32 && c < 0x370u32) || (c >= 0x1AB0u32 && c < 0x1B00u32) || (c >= 0x20D0u32 && c < 0x2100u32) || (c >= 0xFE00u32 && c < 0xFE30u32) || c == 0x200Du32 || (c >= 0x1F3FBu32 && c < 0x1F400u32)
+}
+
+priv fn add_letters(mut st: Story, words: str, style: u64, path: u64) {
+    let keep = st.styles[style].keep_spaces
+    let joined = false
+    for each in words.chars() {
+        let c = each.to_u64().to_u32()
+        let one = if c == 10u32 || c == 13u32 || c == 9u32 { 32u32 } else { c }
+        if one == 32u32 {
+            if st.space && !keep { continue }
+            st.space = true
+        } else { st.space = false }
+        let bytes: Vec<u8> = []
+        bytes.push_scalar(one)
+        let text = std.text.from_utf8_slice(bytes) ?? ""
+        let n = st.letters.len()
+        if (is_mark(one) || joined) && n > 0 { st.letters[n - 1].text.push(text) }
+        else { st.letters.push(Letter { text, style, x: .None, y: .None, dx: 0.0, dy: 0.0, turn: .None, path }) }
+        joined = one == 0x200Du32
+    }
+}
+
+/// `x`, `y`, `dx` or `dy`: one length for each letter.
+priv fn list_of(n: Node, name: str, whole_size: f64, em: f64) -> Vec<f64> {
+    let v = n.attr(name) ?? ""
+    [length_of(w, whole_size, em) ?? 0.0 for w in v.replace(",", " ").replace("\n", " ").split(" ") if w != ""]
+}
+
+priv fn read_story(d: Doc, at: u64, s: Style, path: u64, mut st: Story) {
+    let n = d.t.nodes[at]
+    let from = st.letters.len()
+    st.styles.push(s.clone())
+    let style = st.styles.len() - 1
+    for c in n.children {
+        let k = d.t.nodes[c]
+        match k.tag {
+            "" => add_letters(mut st, k.text, style, path)
+            "tspan" | "a" | "textPath" => {
+                let (inner, own) = styled(d, k, s)
+                if own.gone { continue }
+                inner.fill_opacity = inner.fill_opacity * own.opacity
+                inner.stroke_opacity = inner.stroke_opacity * own.opacity
+                read_story(d, c, inner, if k.tag == "textPath" { c } else { path }, mut st)
+            }
+            _ => {}
+        }
+    }
+    // Inner elements were read first, and what they say about a letter stands.
+    let em = s.look.size
+    let (xs, ys) = (list_of(n, "x", s.wide, em), list_of(n, "y", s.high, em))
+    let (dxs, dys) = (list_of(n, "dx", s.wide, em), list_of(n, "dy", s.high, em))
+    let turns = numbers_of(n.attr("rotate") ?? "")
+    for i in from..st.letters.len() {
+        let k = i - from
+        if n.tag != "textPath" {
+            if k < xs.len() && st.letters[i].x is .None { st.letters[i].x = .Some(xs[k]) }
+            if k < ys.len() && st.letters[i].y is .None { st.letters[i].y = .Some(ys[k]) }
+        }
+        if k < dxs.len() && st.letters[i].dx == 0.0 { st.letters[i].dx = dxs[k] }
+        if k < dys.len() && st.letters[i].dy == 0.0 { st.letters[i].dy = dys[k] }
+        if turns.len() > 0 && st.letters[i].turn is .None { st.letters[i].turn = .Some(turns[std.num.min(k, turns.len() - 1)]) }
+    }
+}
+
+/// How far below the baseline the chosen baseline puts it, y down.
+priv fn drop_of(d: Doc, s: Style) -> f64 {
+    let em = s.look.size
+    let down = match s.baseline {
+        "middle" => em * 0.26,
+        "central" => (d.fonts.ascent(s.look) - d.fonts.descent(s.look)) * 0.5,
+        "hanging" => d.fonts.ascent(s.look) * 0.8,
+        "mathematical" => d.fonts.ascent(s.look) * 0.5,
+        "text-before-edge" | "text-top" | "before-edge" | "top" => d.fonts.ascent(s.look),
+        "text-after-edge" | "text-bottom" | "after-edge" | "ideographic" | "bottom" => -d.fonts.descent(s.look),
+        _ => 0.0,
+    }
+    down - s.lift
+}
+
+/// Letters `from..to` are written in one go: same style, side by side.
+priv struct Phrase { from: u64, to: u64, text: str, wide: f64 }
+
+priv fn draw_text(mut p: Painter, d: Doc, at: u64, s: Style) {
+    let st = Story { letters: [], styles: [], space: true }
+    read_story(d, at, s, NOWHERE, mut st)
+    while st.letters.len() > 0 && !s.keep_spaces && st.letters[st.letters.len() - 1].text == " " { st.letters.truncate(st.letters.len() - 1) }
+    let n = st.letters.len()
+    if n == 0 { return }
+    let wanted = length_of(d.t.nodes[at].attr("textLength") ?? "", s.wide, s.look.size) ?? -1.0
+    let stretch = d.t.nodes[at].attr("lengthAdjust") == .Some("spacingAndGlyphs")
+    let extra = 0.0
+    let squeeze = 1.0
+    if wanted >= 0.0 {
+        let long = 0.0
+        for ph in phrases_of(d, st, 0, n, false) { long += ph.wide }
+        for l in st.letters { long += l.dx }
+        if stretch && long > 0.0 { squeeze = wanted / long } else if n > 1 { extra = (wanted - long) / (n - 1).to_f64() }
+    }
+    // Outlines by style, so gradients and strokes go over a whole tspan at once.
+    let inks: Vec<svg.PathBuf> = [svg.path_buf_new(64) for _i in 0..st.styles.len()]
+    let extent = svg.path_buf_new(16)
+    let pen = Pen { x: 0.0, y: 0.0 }
+    let i: u64 = 0
+    while i < n {
+        // A chunk runs to the next letter with a place of its own, and is anchored as one.
+        let to = i + 1
+        while to < n && st.letters[to].x is .None && st.letters[to].y is .None && st.letters[to].path == st.letters[i].path { to += 1 }
+        if st.letters[i].x is .Some(x) { pen.x = x }
+        if st.letters[i].y is .Some(y) { pen.y = y }
+        chunk(d, st, i, to, extra, squeeze, mut pen, mut inks, mut extent)
+        i = to
+    }
+    if s.mode is .Measure { p.view = s.view; p.fill(extent, .NonZero, 0xFFFF_FFFFu32); return }
+    let box = tight_box(extent, svg.tf_identity())
+    for k in 0..st.styles.len() { paint(mut p, d, Style { clip_rule: .NonZero, fill_rule: .NonZero, ..st.styles[k].clone() }, inks[k], false, .Some(box), 0.0) }
+}
+
+/// Splits letters into phrases. `alone` makes each letter its own.
+priv fn phrases_of(d: Doc, st: Story, from: u64, to: u64, alone: bool) -> Vec<Phrase> {
+    let out: Vec<Phrase> = []
+    for i in from..to {
+        let l = st.letters[i]
+        let fresh = i == from || alone || l.style != st.letters[i - 1].style || l.dx != 0.0 || l.dy != 0.0 || l.turn.is_some() || (st.styles[l.style].word_gap != 0.0 && st.letters[i - 1].text == " ")
+        if fresh { out.push(Phrase { from: i, to: i + 1, text: l.text.clone(), wide: 0.0 }) } else {
+            let k = out.len() - 1
+            out[k].text.push(l.text)
+            out[k].to = i + 1
+        }
+    }
+    for ph in mut out {
+        let look = st.styles[st.letters[ph.from].style]
+        ph.wide = d.fonts.width(look.look, ph.text)
+        if st.letters[ph.to - 1].text == " " { ph.wide += look.word_gap }
+    }
+    out
+}
+
+/// Places one chunk and moves the pen past it.
+priv fn chunk(d: Doc, st: Story, from: u64, to: u64, extra: f64, squeeze: f64, mut pen: Pen, mut inks: Vec<svg.PathBuf>, mut extent: svg.PathBuf) {
+    let on = st.letters[from].path
+    let list = phrases_of(d, st, from, to, on != NOWHERE || extra != 0.0)
+    if on != NOWHERE || extra != 0.0 { kern(d, st, mut list) }
+    let long = 0.0
+    for ph in list { long += (ph.wide + st.letters[ph.from].dx) * squeeze + extra * (ph.to - ph.from).to_f64() }
+    if extra != 0.0 { long -= extra }
+    let back = match st.styles[st.letters[from].style].anchor { .Start => 0.0, .Middle => long * 0.5, .End => long }
+    if on != NOWHERE { along(d, st, list, on, back, mut pen, mut inks, mut extent); return }
+    pen.x -= back
+    for ph in list {
+        let l = st.letters[ph.from]
+        let s = st.styles[l.style]
+        pen.x += l.dx * squeeze
+        pen.y += l.dy
+        let y = drop_of(d, s)
+        let place = svg.tf_mul(svg.tf_translate(pen.x, pen.y), svg.tf_mul(svg.tf_rotate_deg(l.turn ?? 0.0), svg.tf_mul(svg.tf_scale(squeeze, 1.0), svg.tf_translate(0.0, y))))
+        write_phrase(d, s, ph, place, mut inks[l.style], mut extent)
+        pen.x += ph.wide * squeeze + extra * (ph.to - ph.from).to_f64()
+    }
+}
+
+/// Sets the widths of single letters so that they add up to the kerned width of the whole.
+priv fn kern(d: Doc, st: Story, mut list: Vec<Phrase>) {
+    let i: u64 = 0
+    while i < list.len() {
+        let style = st.letters[list[i].from].style
+        let look = st.styles[style]
+        let so_far = ""
+        let before = 0.0
+        let k = i
+        while k < list.len() && st.letters[list[k].from].style == style {
+            so_far.push(list[k].text)
+            let now = d.fonts.width(look.look, so_far)
+            list[k].wide = now - before + (if list[k].text == " " { look.word_gap } else { 0.0 })
+            before = now
+            k += 1
+        }
+        i = k
+    }
+}
+
+/// Adds a phrase's outlines, its lines, and the box it takes up.
+priv fn write_phrase(d: Doc, s: Style, ph: Phrase, place: svg.Transform, mut ink: svg.PathBuf, mut extent: svg.PathBuf) {
+    let raw = svg.path_buf_new(64)
+    let straight = place.b == 0.0 && place.a == 1.0
+    if straight { d.fonts.write(s.look, ph.text, place.e, place.f, mut ink) } else {
+        d.fonts.write(s.look, ph.text, 0.0, 0.0, mut raw)
+        add_placed(raw, place, mut ink)
+    }
+    let em = s.look.size
+    let thick = em * 0.06
+    if s.lines.contains("underline") { bar(0.0, em * 0.11, ph.wide, thick, place, mut ink) }
+    if s.lines.contains("overline") { bar(0.0, -d.fonts.ascent(s.look), ph.wide, thick, place, mut ink) }
+    if s.lines.contains("line-through") { bar(0.0, -em * 0.3, ph.wide, thick, place, mut ink) }
+    bar(0.0, -d.fonts.ascent(s.look), ph.wide, d.fonts.ascent(s.look) + d.fonts.descent(s.look), place, mut extent)
+}
+
+priv fn bar(x: f64, y: f64, w: f64, h: f64, place: svg.Transform, mut out: svg.PathBuf) {
+    let r = svg.path_buf_new(5)
+    svg.build_rect_path(mut r, x, y, w, h, 0.0, 0.0)
+    add_placed(r, place, mut out)
+}
+
+/// The path a `textPath` follows, in the text's own units.
+priv fn track_of(d: Doc, at: u64, s: Style) -> svg.PathBuf {
+    let out = svg.path_buf_new(16)
+    let n = d.t.nodes[at]
+    if n.attr("path") is .Some(v) {
+        let b = std.bytes.of_str(v)
+        svg.parse_path_d(b.view_of(), whole(b), mut out)
+        return out
+    }
+    let link = n.link() ?? ""
+    if !link.starts_with("#") { return out }
+    let to = d.t.ids.lookup(link[1..link.len()].clone()) ?? { return out }
+    let raw = svg.path_buf_new(16)
+    shape_path(d.t.nodes[to], s, mut raw)
+    add_placed(raw, transform_of(d.t.nodes[to].attr("transform") ?? ""), mut out)
+    out
+}
+
+/// Sets letters along a path, each upright on it at its middle; those past either end are not drawn.
+priv fn along(d: Doc, st: Story, list: Vec<Phrase>, on: u64, back: f64, mut pen: Pen, mut inks: Vec<svg.PathBuf>, mut extent: svg.PathBuf) {
+    let first = st.styles[st.letters[list[0].from].style]
+    let points: Vec<svg.Pt> = []
+    for strip in strips_of(track_of(d, on, first), 0.05) { for q in strip.points { points.push(q) } }
+    if points.len() < 2 { return }
+    let long = length_along(points)
+    let at = (length_of(d.t.nodes[on].attr("startOffset") ?? "0", long, first.look.size) ?? 0.0) - back
+    let (seg, gone, rise): (u64, f64, f64) = (1, 0.0, 0.0)
+    for ph in list {
+        let l = st.letters[ph.from]
+        let s = st.styles[l.style]
+        at += l.dx
+        rise += l.dy
+        let mid = at + ph.wide * 0.5
+        at += ph.wide
+        if mid < 0.0 || mid > long { continue }
+        // Letters only move forwards, except by a negative dx.
+        if mid < gone { seg = 1; gone = 0.0 }
+        while seg + 1 < points.len() {
+            let size = std.f64.hypot(points[seg].x - points[seg - 1].x, points[seg].y - points[seg - 1].y)
+            if gone + size >= mid && size > 0.0 { break }
+            gone += size
+            seg += 1
+        }
+        let (a, b) = (points[seg - 1], points[seg])
+        let size = std.f64.max(std.f64.hypot(b.x - a.x, b.y - a.y), 1e-12)
+        let (c, k) = ((b.x - a.x) / size, (b.y - a.y) / size)
+        let turn = svg.Transform { a: c, b: k, c: -k, d: c, e: a.x + c * (mid - gone), f: a.y + k * (mid - gone) }
+        let place = svg.tf_mul(svg.tf_mul(turn, svg.tf_translate(-ph.wide * 0.5, rise + drop_of(d, s))), svg.tf_rotate_deg(l.turn ?? 0.0))
+        write_phrase(d, s, ph, place, mut inks[l.style], mut extent)
+    }
+    // Text after the path goes on from its end.
+    let end = points[points.len() - 1]
+    pen.x = end.x
+    pen.y = end.y
+}

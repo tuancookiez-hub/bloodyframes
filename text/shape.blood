@@ -1,0 +1,605 @@
+/// Turns characters into placed glyphs: ligatures and other swaps from `GSUB`, kerning and accents from `GPOS` or `kern`.
+namespace bloodyframes
+
+/// A glyph while a run is being shaped, in font units.
+@derive(Copy)
+priv struct ShapedGlyph {
+    id: u64,
+    cp: u64,
+    /// Byte offset of its first character in the text.
+    at: u64,
+    advance: f64 = 0.0,
+    dx: f64 = 0.0,
+    dy: f64 = 0.0,
+    /// 1 a letter, 2 a ligature, 3 an accent, 0 unknown.
+    kind: u64 = 0,
+    /// Which ligature made it or swallowed its letter, and which letter of that.
+    joined: u64 = 0,
+    piece: u64 = 0,
+    /// 1 + the glyph this accent sits on; `dx`, `dy` are then measured from that glyph.
+    holds: u64 = 0,
+    /// A rule made it, so it is drawn even where its character is not.
+    made: bool = false,
+    /// Arabic shapes this letter may take: 1 alone, 2 last, 4 middle, 8 first.
+    forms: u64 = 0,
+}
+
+priv struct ShapeRun { list: Vec<ShapedGlyph>, joins: u64 }
+
+/// A lookup to apply, only to glyphs with one of `forms` unless that is 0.
+@derive(Copy)
+priv struct LookupUse { index: u64, forms: u64 }
+
+/// What a rule needs to know about the font. `sub` picks between `GSUB` and `GPOS`.
+@derive(Copy)
+priv struct RuleBook { table: u64, sub: bool }
+
+priv fn shape_plain(f: Font, s: str) -> Vec<ShapedGlyph> {
+    let run: Vec<ShapedGlyph> = []
+    let at: u64 = 0
+    for cp in s.chars() { run.push(ShapedGlyph { id: 0, cp: cp.to_u64(), at }); at += utf8_len(cp.to_u64()) }
+    shape_run(f, move run, [], false, false)
+}
+
+priv fn utf8_len(cp: u64) -> u64 { if cp < 0x80 { 1 } else if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 } }
+
+/// Shapes characters of one script and direction. The result is in drawing order, left to right.
+/// `spaced`: letter spacing is on, which switches optional ligatures off.
+priv fn shape_run(f: Font, move chars: Vec<ShapedGlyph>, axes: [f64], rtl: bool, spaced: bool) -> Vec<ShapedGlyph> {
+    let d = f.data.view_of()
+    let script: u64 = 0
+    let run = ShapeRun { list: move chars, joins: 0 }
+    for g in mut run.list {
+        if script == 0 { script = script_tag(g.cp) }
+        g.id = f.glyph(if g.cp < 32 { 32 } else if rtl { mirrored(g.cp) } else { g.cp })
+        g.kind = glyph_kind(f, g.id, g.cp)
+    }
+    if script == 0x6172_6162 { join_letters(mut run.list) }
+    if f.at.gsub != 0 {
+        let (uses, _kerns) = lookups_for(d, f.at.gsub, script, axes, true, spaced)
+        let book = RuleBook { table: f.at.gsub, sub: true }
+        for u in uses { apply_lookup(f, book, u, axes, mut run) }
+    }
+    for g in mut run.list { g.advance = advance_units(f, g.id, axes) }
+    let kerned = run.list.len() < 2
+    if f.at.gpos != 0 {
+        let (uses, kerns) = lookups_for(d, f.at.gpos, script, axes, false, spaced)
+        let book = RuleBook { table: f.at.gpos, sub: false }
+        for u in uses { apply_lookup(f, book, u, axes, mut run) }
+        if kerns { kerned = true }
+    }
+    if !kerned && f.at.kern != 0 { old_kerning(d, f.at.kern, mut run.list) }
+    for g in mut run.list { if g.kind == 3 || hidden(g) { g.advance = 0.0 } }
+    settle(move run.list, rtl)
+}
+
+/// Puts glyphs in drawing order and accents on their letters.
+priv fn settle(move list: Vec<ShapedGlyph>, rtl: bool) -> Vec<ShapedGlyph> {
+    let n = list.len()
+    let pens = Vec.filled<f64>(n, 0.0)
+    let pen = 0.0
+    for k in 0..n {
+        let i = if rtl { n - 1 - k } else { k }
+        pens[i] = pen
+        pen += list[i].advance
+    }
+    for i in 0..n {
+        let g = list[i]
+        if g.holds == 0 { continue }
+        let base = list[g.holds - 1]
+        list[i].dx = pens[g.holds - 1] + base.dx + g.dx - pens[i]
+        list[i].dy = base.dy + g.dy
+    }
+    if rtl { list.reverse() }
+    list
+}
+
+/// Characters that steer shaping but are never drawn.
+priv fn unseen(cp: u64) -> bool {
+    cp == 0xAD || cp == 0x34F || cp == 0x61C || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F)
+        || (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0xFEFF || (cp >= 0xE0000 && cp <= 0xE0FFF)
+}
+
+priv fn hidden(g: ShapedGlyph) -> bool { !g.made && unseen(g.cp) }
+
+/// The OpenType tag of the script a character belongs to, or 0 for shared ones such as digits and punctuation.
+priv fn script_tag(cp: u64) -> u64 {
+    if (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A) || (cp >= 0xC0 && cp < 0x250 && cp != 0xD7 && cp != 0xF7) || (cp >= 0x1E00 && cp < 0x1F00) { 0x6C61_746E }
+    else if (cp >= 0x370 && cp < 0x400) || (cp >= 0x1F00 && cp < 0x2000) { 0x6772_656B }
+    else if cp >= 0x400 && cp < 0x530 { 0x6379_726C }
+    else if (cp >= 0x5D0 && cp < 0x5F5) || (cp >= 0xFB1D && cp < 0xFB50) { 0x6865_6272 }
+    else if (cp >= 0x620 && cp < 0x660) || (cp >= 0x66E && cp < 0x6F0) || (cp >= 0x6FA && cp < 0x700) || (cp >= 0x750 && cp < 0x780) || (cp >= 0x8A0 && cp < 0x900) || (cp >= 0xFB50 && cp < 0xFE00) || (cp >= 0xFE70 && cp < 0xFEFF) { 0x6172_6162 }
+    else if cp >= 0xE00 && cp < 0xE80 { 0x7468_6169 }
+    else if cp >= 0x3040 && cp < 0x3100 { 0x6B61_6E61 }
+    else if (cp >= 0x1100 && cp < 0x1200) || (cp >= 0xAC00 && cp < 0xD7B0) { 0x6861_6E67 }
+    else if (cp >= 0x3400 && cp < 0xA000) || (cp >= 0xF900 && cp < 0xFB00) || (cp >= 0x20000 && cp < 0x32000) { 0x6861_6E69 }
+    else { 0 }
+}
+
+priv fn mirrored(cp: u64) -> u64 {
+    match cp { 0x28 => 0x29, 0x29 => 0x28, 0x5B => 0x5D, 0x5D => 0x5B, 0x7B => 0x7D, 0x7D => 0x7B, 0x3C => 0x3E, 0x3E => 0x3C, 0xAB => 0xBB, 0xBB => 0xAB, _ => cp }
+}
+
+/// 0: joins nothing. 1: joins the letter before it. 2: joins both neighbours. 3: an accent, looked through.
+priv fn joining(cp: u64) -> u64 {
+    if (cp >= 0x610 && cp <= 0x61A) || (cp >= 0x64B && cp <= 0x65F) || cp == 0x670 || (cp >= 0x6D6 && cp <= 0x6DC) || (cp >= 0x6DF && cp <= 0x6E4) || cp == 0x6E7 || cp == 0x6E8 || (cp >= 0x6EA && cp <= 0x6ED) { return 3 }
+    if cp == 0x200D { return 2 }
+    if cp < 0x620 || cp >= 0x780 || cp == 0x621 || cp == 0x674 || cp == 0x6D4 || cp == 0x6DD || cp == 0x6DE || cp == 0x6E9 || (cp >= 0x660 && cp < 0x66E) || (cp >= 0x6F0 && cp < 0x6FA) || (cp >= 0x700 && cp < 0x750) { return 0 }
+    if (cp >= 0x622 && cp <= 0x625) || cp == 0x627 || cp == 0x629 || (cp >= 0x62F && cp <= 0x632) || cp == 0x648 || (cp >= 0x671 && cp <= 0x677) || (cp >= 0x688 && cp <= 0x699) || cp == 0x6C0 || (cp >= 0x6C3 && cp <= 0x6CB) || cp == 0x6CD || cp == 0x6CF || cp == 0x6D2 || cp == 0x6D3 || cp == 0x6D5 || cp == 0x6EE || cp == 0x6EF || (cp >= 0x759 && cp <= 0x75B) || cp == 0x76B || cp == 0x76C || cp == 0x771 || cp == 0x773 || cp == 0x774 || cp == 0x778 || cp == 0x779 { return 1 }
+    2
+}
+
+/// Chooses the Arabic shape of every letter from its neighbours.
+priv fn join_letters(mut list: Vec<ShapedGlyph>) {
+    let last: Option<u64> = .None
+    for i in 0..list.len() {
+        let kind = joining(list[i].cp)
+        if kind == 3 { continue }
+        list[i].forms = 1
+        if last is .Some(b) {
+            if kind != 0 && joining(list[b].cp) == 2 {
+                list[b].forms = if list[b].forms == 2 { 4 } else { 8 }
+                list[i].forms = 2
+            }
+        }
+        last = .Some(i)
+    }
+}
+
+/// `init`, `medi` and so on: the forms a feature is for.
+priv fn feature_forms(tag: u64) -> u64 {
+    match tag { 0x6973_6F6C => 1, 0x6669_6E61 => 2, 0x6D65_6469 => 4, 0x696E_6974 => 8, _ => 0 }
+}
+
+priv fn feature_on(tag: u64, sub: bool, spaced: bool) -> bool {
+    if !sub {
+        // kern, mark, mkmk, dist, abvm, blwm
+        return tag == 0x6B65_726E || tag == 0x6D61_726B || tag == 0x6D6B_6D6B || tag == 0x6469_7374 || tag == 0x6162_766D || tag == 0x626C_776D
+    }
+    // liga, clig, calt
+    if tag == 0x6C69_6761 || tag == 0x636C_6967 || tag == 0x6361_6C74 { return !spaced }
+    // ccmp, locl, rlig, rclt, rvrn
+    tag == 0x6363_6D70 || tag == 0x6C6F_636C || tag == 0x726C_6967 || tag == 0x7263_6C74 || tag == 0x7276_726E || feature_forms(tag) != 0
+}
+
+/// The lookups that are on for a script, in order, and whether kerning is among them.
+priv fn lookups_for(d: [u8], table: u64, script: u64, axes: [f64], sub: bool, spaced: bool) -> (Vec<LookupUse>, bool) {
+    let out: Vec<LookupUse> = []
+    let scripts = table + u16_at(d, table + 4)
+    let found: u64 = 0
+    for want in [script, 0x4446_4C54, 0x6C61_746E] {
+        for i in 0..u16_at(d, scripts) {
+            if found == 0 && u32_at(d, scripts + 2 + i * 6) == want { found = scripts + u16_at(d, scripts + 6 + i * 6) }
+        }
+    }
+    if found == 0 { return (out, false) }
+    let usual = u16_at(d, found)
+    if usual == 0 { return (out, false) }
+    let language = found + usual
+    let features = table + u16_at(d, table + 6)
+    let swaps = feature_swaps(d, table, axes)
+    let kerns = false
+    let required = u16_at(d, language + 2)
+    for i in 0..u16_at(d, language + 4) + 1 {
+        let n = if i == 0 { required } else { u16_at(d, language + 4 + i * 2) }
+        if n >= u16_at(d, features) { continue }
+        let tag = u32_at(d, features + 2 + n * 6)
+        if i != 0 && !feature_on(tag, sub, spaced) { continue }
+        if tag == 0x6B65_726E { kerns = true }
+        let feature = features + u16_at(d, features + 6 + n * 6)
+        for s in 0..(if swaps == 0 { 0 } else { u16_at(d, swaps + 4) }) {
+            if u16_at(d, swaps + 6 + s * 6) == n { feature = swaps + u32_at(d, swaps + 8 + s * 6) }
+        }
+        for k in 0..u16_at(d, feature + 2) {
+            let index = u16_at(d, feature + 4 + k * 2)
+            let forms = feature_forms(tag)
+            let known = false
+            for u in mut out { if u.index == index { known = true; u.forms = if u.forms == 0 || forms == 0 { 0 } else { u.forms | forms } } }
+            if !known { out.push(LookupUse { index, forms }) }
+        }
+    }
+    out.sort_by { a, b => a.index.cmp(b.index) }
+    (out, kerns)
+}
+
+/// A variable font may swap features at some weights (a dollar sign losing its bar when bold). 0 when none apply.
+priv fn feature_swaps(d: [u8], table: u64, axes: [f64]) -> u64 {
+    if axes.len == 0 || u16_at(d, table + 2) == 0 || u32_at(d, table + 10) == 0 { return 0 }
+    let all = table + u32_at(d, table + 10)
+    for i in 0..u32_at(d, all + 4) {
+        let set = all + u32_at(d, all + 8 + i * 8)
+        let fits = true
+        for c in 0..u16_at(d, set) {
+            let rule = set + u32_at(d, set + 2 + c * 4)
+            let axis = u16_at(d, rule + 2)
+            if u16_at(d, rule) != 1 || axis >= axes.len || axes[axis] < f2dot14(d, rule + 4) || axes[axis] > f2dot14(d, rule + 6) { fits = false }
+        }
+        if fits { return all + u32_at(d, all + 12 + i * 8) }
+    }
+    0
+}
+
+/// The place of a glyph in a coverage list.
+priv fn covered(d: [u8], at: u64, glyph: u64) -> Option<u64> {
+    let (lo, hi): (u64, u64) = (0, u16_at(d, at + 2))
+    let ranges = u16_at(d, at) == 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if ranges {
+            let r = at + 4 + mid * 6
+            if glyph < u16_at(d, r) { hi = mid } else if glyph > u16_at(d, r + 2) { lo = mid + 1 } else { return .Some(u16_at(d, r + 4) + glyph - u16_at(d, r)) }
+        } else {
+            let g = u16_at(d, at + 4 + mid * 2)
+            if glyph < g { hi = mid } else if glyph > g { lo = mid + 1 } else { return .Some(mid) }
+        }
+    }
+    .None
+}
+
+priv fn class_of(d: [u8], at: u64, glyph: u64) -> u64 {
+    if u16_at(d, at) == 1 {
+        let first = u16_at(d, at + 2)
+        return if glyph < first || glyph >= first + u16_at(d, at + 4) { 0 } else { u16_at(d, at + 6 + (glyph - first) * 2) }
+    }
+    let (lo, hi): (u64, u64) = (0, u16_at(d, at + 2))
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let r = at + 4 + mid * 6
+        if glyph < u16_at(d, r) { hi = mid } else if glyph > u16_at(d, r + 2) { lo = mid + 1 } else { return u16_at(d, r + 4) }
+    }
+    0
+}
+
+priv fn glyph_kind(f: Font, glyph: u64, cp: u64) -> u64 {
+    let d = f.data.view_of()
+    let classes = u16_at(d, f.at.gdef + 4)
+    if f.at.gdef != 0 && classes != 0 { return class_of(d, f.at.gdef + classes, glyph) }
+    if cp >= 0x300 && !unseen(cp) && cells(cp) == 0 { 3 } else { 1 }
+}
+
+/// Where lookup `n` is, its kind and its flags (with the accent set it filters by in the high half).
+priv fn lookup_head(d: [u8], table: u64, n: u64) -> (u64, u64, u64) {
+    let list = table + u16_at(d, table + 8)
+    if n >= u16_at(d, list) { return (0, 0, 0) }
+    let look = list + u16_at(d, list + 2 + n * 2)
+    let flags = u16_at(d, look + 2)
+    if flags & 0x10 != 0 { flags = flags | (u16_at(d, look + 6 + u16_at(d, look + 4) * 2) << 16) }
+    (look, u16_at(d, look), flags)
+}
+
+/// Whether a lookup with these flags looks through the glyph.
+priv fn passed_over(f: Font, g: ShapedGlyph, flags: u64) -> bool {
+    if flags & 0xFF1E == 0 { return false }
+    if (g.kind == 1 && flags & 2 != 0) || (g.kind == 2 && flags & 4 != 0) || (g.kind == 3 && flags & 8 != 0) { return true }
+    if g.kind != 3 { return false }
+    let d = f.data.view_of()
+    if flags & 0x10 != 0 {
+        let sets = f.at.gdef + u16_at(d, f.at.gdef + 12)
+        return covered(d, sets + u32_at(d, sets + 4 + (flags >> 16) * 4), g.id) is .None
+    }
+    let want = (flags >> 8) & 255
+    want != 0 && class_of(d, f.at.gdef + u16_at(d, f.at.gdef + 10), g.id) != want
+}
+
+/// The neighbour of `i` that a placing rule sees, before or after it.
+priv fn neighbour(f: Font, run: ShapeRun, i: u64, flags: u64, back: bool) -> Option<u64> { fitting(f, run, i, flags, back, GlyphTest { how: 0, base: 0 }, 0) }
+
+/// The same when it must also fit `want`. Characters that are never drawn may stand between, but can be asked for too.
+priv fn fitting(f: Font, run: ShapeRun, i: u64, flags: u64, back: bool, want: GlyphTest, value: u64) -> Option<u64> {
+    let d = f.data.view_of()
+    let j = i
+    while if back { j > 0 } else { j + 1 < run.list.len() } {
+        j = if back { j - 1 } else { j + 1 }
+        let g = run.list[j]
+        if passed_over(f, g, flags) { continue }
+        if want.how != 0 && want.fits(d, g.id, value) { return .Some(j) }
+        // A zero width non-joiner is there to keep letters apart.
+        if hidden(g) && (want.how == 0 || g.cp != 0x200C) { continue }
+        return if want.how == 0 { Option<u64>.Some(j) } else { Option<u64>.None }
+    }
+    .None
+}
+
+priv fn apply_lookup(f: Font, book: RuleBook, u: LookupUse, axes: [f64], mut run: ShapeRun) {
+    let (look, _kind, flags) = lookup_head(f.data.view_of(), book.table, u.index)
+    if look == 0 { return }
+    let i: u64 = 0
+    while i < run.list.len() {
+        let next: u64 = 0
+        if (u.forms == 0 || run.list[i].forms & u.forms != 0) && !passed_over(f, run.list[i], flags) { next = apply_at(f, book, u.index, axes, i, 0, mut run) }
+        i = if next > i { next } else { i + 1 }
+    }
+}
+
+/// Applies lookup `n` to the glyph at `i`. Returns where to go on, or 0 when no rule fits.
+priv fn apply_at(f: Font, book: RuleBook, n: u64, axes: [f64], i: u64, depth: u64, mut run: ShapeRun) -> u64 {
+    if depth > 6 || i >= run.list.len() { return 0 }
+    let d = f.data.view_of()
+    let (look, kind, flags) = lookup_head(d, book.table, n)
+    if look == 0 { return 0 }
+    for s in 0..u16_at(d, look + 4) {
+        let at = look + u16_at(d, look + 6 + s * 2)
+        let rule = kind
+        if rule == (if book.sub { 7 } else { 9 }) { rule = u16_at(d, at + 2); at += u32_at(d, at + 4) }
+        let first: u64 = if rule == (if book.sub { 5 } else { 7 }) { 1 } else if rule == (if book.sub { 6 } else { 8 }) { 2 } else { 0 }
+        let next = if first != 0 { context_rule(f, book, first == 2, at, flags, axes, i, depth, mut run) } else if book.sub { swap_rule(f, rule, at, flags, i, mut run) } else { place_rule(f, rule, at, flags, axes, i, mut run) }
+        if next != 0 { return next }
+    }
+    0
+}
+
+/// Single, multiple and ligature substitution.
+priv fn swap_rule(f: Font, rule: u64, at: u64, flags: u64, i: u64, mut run: ShapeRun) -> u64 {
+    let d = f.data.view_of()
+    let g = run.list[i]
+    let .Some(place) = covered(d, at + u16_at(d, at + 2), g.id) else { return 0 }
+    if rule == 1 {
+        let id = if u16_at(d, at) == 1 { (g.id + u16_at(d, at + 4)) & 0xFFFF } else { u16_at(d, at + 6 + place * 2) }
+        run.list[i].id = id
+        run.list[i].kind = glyph_kind(f, id, g.cp)
+        run.list[i].made = true
+        return i + 1
+    }
+    if rule == 2 {
+        let set = at + u16_at(d, at + 6 + place * 2)
+        let count = u16_at(d, set)
+        let tail = run.list.slice(i + 1, run.list.len())
+        run.list.truncate(i)
+        for k in 0..count {
+            let id = u16_at(d, set + 2 + k * 2)
+            run.list.push(ShapedGlyph { id, kind: glyph_kind(f, id, g.cp), made: true, ..g })
+        }
+        for t in tail { run.list.push(t) }
+        return if i + count > 0 { i + count } else { 0 }
+    }
+    if rule != 4 { return 0 }
+    let set = at + u16_at(d, at + 6 + place * 2)
+    for l in 0..u16_at(d, set) {
+        let lig = set + u16_at(d, set + 2 + l * 2)
+        let count = u16_at(d, lig + 2)
+        let used: Vec<u64> = [i]
+        for k in 1..count {
+            let .Some(j) = fitting(f, run, used[used.len() - 1], flags, false, GlyphTest { how: 1, base: 0 }, u16_at(d, lig + 4 + (k - 1) * 2)) else { break }
+            used.push(j)
+        }
+        if used.len() == count && count > 0 { join_glyphs(f, u16_at(d, lig), used.view_of(), mut run); return i + 1 }
+    }
+    0
+}
+
+/// Replaces the glyphs at `used` by one. Accents between them stay, and remember their letter.
+priv fn join_glyphs(f: Font, id: u64, used: [u64], mut run: ShapeRun) {
+    run.joins += 1
+    let kept: Vec<ShapedGlyph> = []
+    let piece: u64 = 0
+    for j in 0..run.list.len() {
+        let g = run.list[j]
+        if j == used[0] {
+            // Accents that joined form an accent, not a ligature.
+            kept.push(ShapedGlyph { id, kind: if g.kind == 3 { 3 } else { glyph_kind(f, id, g.cp) }, joined: run.joins, piece: 0, made: true, ..g })
+            continue
+        }
+        if piece + 1 < used.len && j == used[piece + 1] { piece += 1; continue }
+        if j > used[0] && j < used[used.len - 1] { g.joined = run.joins; g.piece = piece }
+        kept.push(g)
+    }
+    run.list = move kept
+}
+
+/// Rules that look at neighbours, then apply other lookups to some of the glyphs they matched.
+priv fn context_rule(f: Font, book: RuleBook, chained: bool, at: u64, flags: u64, axes: [f64], i: u64, depth: u64, mut run: ShapeRun) -> u64 {
+    let d = f.data.view_of()
+    let format = u16_at(d, at)
+    let g = run.list[i].id
+    if format == 3 {
+        let p = at + 2
+        let (backs, back, mids, mid, aheads, ahead): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+        if chained {
+            backs = u16_at(d, p); back = p + 2; p = back + backs * 2
+            mids = u16_at(d, p); mid = p + 2; p = mid + mids * 2
+            aheads = u16_at(d, p); ahead = p + 2; p = ahead + aheads * 2
+        } else { mids = u16_at(d, p); mid = p + 4; p = mid + mids * 2 - 2 }
+        if mids == 0 || covered(d, at + u16_at(d, mid), g) is .None { return 0 }
+        let same = GlyphTest { how: 3, base: at }
+        let .Some(used) = context_match(f, run, i, flags, same, same, same, backs, back, mids, mid + 2, aheads, ahead) else { return 0 }
+        return if chained { run_actions(f, book, axes, depth, u16_at(d, p), p + 2, move used, mut run) } else { run_actions(f, book, axes, depth, u16_at(d, at + 4), p + 2, move used, mut run) }
+    }
+    if format != 1 && format != 2 { return 0 }
+    let .Some(place) = covered(d, at + u16_at(d, at + 2), g) else { return 0 }
+    let (tests, set): ([GlyphTest; 3], u64) = if format == 1 { ([GlyphTest { how: 1, base: 0 }, GlyphTest { how: 1, base: 0 }, GlyphTest { how: 1, base: 0 }], u16_at(d, at + 6 + place * 2)) } else if chained {
+        ([GlyphTest { how: 2, base: at + u16_at(d, at + 4) }, GlyphTest { how: 2, base: at + u16_at(d, at + 6) }, GlyphTest { how: 2, base: at + u16_at(d, at + 8) }], u16_at(d, at + 12 + class_of(d, at + u16_at(d, at + 6), g) * 2))
+    } else {
+        let c = GlyphTest { how: 2, base: at + u16_at(d, at + 4) }
+        ([c, c, c], u16_at(d, at + 8 + class_of(d, c.base, g) * 2))
+    }
+    if set == 0 { return 0 }
+    set += at
+    for r in 0..u16_at(d, set) {
+        let p = set + u16_at(d, set + 2 + r * 2)
+        let (backs, back, aheads, ahead): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        if chained { backs = u16_at(d, p); back = p + 2; p = back + backs * 2 }
+        let mids = u16_at(d, p)
+        if mids == 0 { continue }
+        let mid = if chained { p + 2 } else { p + 4 }
+        let count = if chained { 0 } else { u16_at(d, p + 2) }
+        p = mid + (mids - 1) * 2
+        if chained { aheads = u16_at(d, p); ahead = p + 2; p = ahead + aheads * 2; count = u16_at(d, p); p += 2 }
+        if context_match(f, run, i, flags, tests[0], tests[1], tests[2], backs, back, mids, mid, aheads, ahead) is .Some(used) { return run_actions(f, book, axes, depth, count, p, used.clone(), mut run) }
+    }
+    0
+}
+
+/// How a rule names a neighbour: 0 any, 1 by glyph, 2 by class, 3 by a coverage list.
+@derive(Copy)
+priv struct GlyphTest { how: u64, base: u64 }
+
+priv fn GlyphTest.fits(t: GlyphTest, d: [u8], glyph: u64, value: u64) -> bool {
+    match t.how { 1 => glyph == value, 2 => class_of(d, t.base, glyph) == value, _ => covered(d, t.base + value, glyph).is_some() }
+}
+
+/// The glyphs a rule covers from `i` on, when everything around it fits too. `mid` starts at the second glyph.
+priv fn context_match(f: Font, run: ShapeRun, i: u64, flags: u64, before: GlyphTest, inside: GlyphTest, after: GlyphTest, backs: u64, back: u64, mids: u64, mid: u64, aheads: u64, ahead: u64) -> Option<Vec<u64>> {
+    let d = f.data.view_of()
+    let used: Vec<u64> = [i]
+    let j = i
+    for k in 1..mids {
+        let .Some(n) = fitting(f, run, j, flags, false, inside, u16_at(d, mid + (k - 1) * 2)) else { return .None }
+        used.push(n)
+        j = n
+    }
+    for k in 0..aheads {
+        let .Some(n) = fitting(f, run, j, flags, false, after, u16_at(d, ahead + k * 2)) else { return .None }
+        j = n
+    }
+    j = i
+    for k in 0..backs {
+        let .Some(n) = fitting(f, run, j, flags, true, before, u16_at(d, back + k * 2)) else { return .None }
+        j = n
+    }
+    .Some(used)
+}
+
+priv fn run_actions(f: Font, book: RuleBook, axes: [f64], depth: u64, count: u64, at: u64, move used: Vec<u64>, mut run: ShapeRun) -> u64 {
+    let d = f.data.view_of()
+    let end = used[used.len() - 1] + 1
+    for k in 0..count {
+        let which = u16_at(d, at + k * 4)
+        if which >= used.len() { continue }
+        let before = run.list.len()
+        apply_at(f, book, u16_at(d, at + k * 4 + 2), axes, used[which], depth + 1, mut run)
+        let after = run.list.len()
+        // A swap that grew or shrank the text moves the glyphs behind it.
+        for j in which + 1..used.len() { used[j] = if used[j] + after > before { used[j] + after - before } else { 0 } }
+        end = if end + after > before { end + after - before } else { 0 }
+    }
+    if end > used[0] { end } else { used[0] + 1 }
+}
+
+/// A change of place and width: dx, dy, advance.
+priv fn value_at(f: Font, axes: [f64], base: u64, at: u64, format: u64) -> (f64, f64, f64) {
+    let d = f.data.view_of()
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let p = at
+    for bit in 0..4 { if format & (1u64 << bit) != 0 { v[bit] = i16_at(d, p).to_f64(); p += 2 } }
+    for bit in 0..4 {
+        if format & (16u64 << bit) == 0 { continue }
+        let off = u16_at(d, p)
+        p += 2
+        if off != 0 { v[bit] += device_change(f, axes, base + off) }
+    }
+    (v[0], v[1], v[2])
+}
+
+/// How a variable font moves a value; other fonts keep hints for tiny sizes here, which we ignore.
+priv fn device_change(f: Font, axes: [f64], at: u64) -> f64 {
+    let d = f.data.view_of()
+    if axes.len == 0 || u16_at(d, at + 4) != 0x8000 || u16_at(d, f.at.gdef + 2) < 3 { return 0.0 }
+    store_change(d, f.at.gdef + u32_at(d, f.at.gdef + 14), u16_at(d, at), u16_at(d, at + 2), axes)
+}
+
+priv fn anchor_at(f: Font, axes: [f64], at: u64) -> (f64, f64) {
+    let d = f.data.view_of()
+    let (x, y) = (i16_at(d, at + 2).to_f64(), i16_at(d, at + 4).to_f64())
+    if u16_at(d, at) == 3 {
+        if u16_at(d, at + 6) != 0 { x += device_change(f, axes, at + u16_at(d, at + 6)) }
+        if u16_at(d, at + 8) != 0 { y += device_change(f, axes, at + u16_at(d, at + 8)) }
+    }
+    (x, y)
+}
+
+priv fn value_size(format: u64) -> u64 {
+    let n: u64 = 0
+    for bit in 0..8 { if format & (1u64 << bit) != 0 { n += 2 } }
+    n
+}
+
+priv fn nudge(mut g: ShapedGlyph, v: (f64, f64, f64)) {
+    g.dx += v.0
+    g.dy += v.1
+    g.advance += v.2
+}
+
+/// Single and pair adjustment, and accents on letters, ligatures and other accents.
+priv fn place_rule(f: Font, rule: u64, at: u64, flags: u64, axes: [f64], i: u64, mut run: ShapeRun) -> u64 {
+    let d = f.data.view_of()
+    let g = run.list[i]
+    let .Some(place) = covered(d, at + u16_at(d, at + 2), g.id) else { return 0 }
+    if rule == 1 {
+        let format = u16_at(d, at + 4)
+        let from = if u16_at(d, at) == 1 { at + 6 } else { at + 8 + place * value_size(format) }
+        nudge(mut run.list[i], value_at(f, axes, at, from, format))
+        return i + 1
+    }
+    if rule == 2 {
+        let .Some(j) = neighbour(f, run, i, flags, false) else { return 0 }
+        let (one, two) = (u16_at(d, at + 4), u16_at(d, at + 6))
+        let (size_one, size) = (value_size(one), value_size(one) + value_size(two))
+        let next = run.list[j].id
+        let found: u64 = 0
+        let base = at
+        if u16_at(d, at) == 1 {
+            base = at + u16_at(d, at + 10 + place * 2)
+            let (lo, hi): (u64, u64) = (0, u16_at(d, base))
+            while lo < hi && found == 0 {
+                let mid = (lo + hi) / 2
+                let entry = base + 2 + mid * (size + 2)
+                if next < u16_at(d, entry) { hi = mid } else if next > u16_at(d, entry) { lo = mid + 1 } else { found = entry + 2 }
+            }
+        } else {
+            let (a, b) = (class_of(d, at + u16_at(d, at + 8), g.id), class_of(d, at + u16_at(d, at + 10), next))
+            if a < u16_at(d, at + 12) && b < u16_at(d, at + 14) { found = at + 16 + (a * u16_at(d, at + 14) + b) * size }
+        }
+        if found == 0 { return 0 }
+        nudge(mut run.list[i], value_at(f, axes, base, found, one))
+        if two != 0 { nudge(mut run.list[j], value_at(f, axes, base, found + size_one, two)) }
+        return if two != 0 { j + 1 } else { j }
+    }
+    if rule < 4 || rule > 6 { return 0 }
+    // Letters are found by looking past accents; an accent only sits on the one right before it.
+    let .Some(j) = neighbour(f, run, i, if rule == 6 { flags } else { 8 }, true) else { return 0 }
+    let base = run.list[j]
+    if rule == 6 && (base.kind != 3 || (g.joined != base.joined && g.joined != 0 && base.joined != 0) || (g.joined == base.joined && g.joined != 0 && g.piece != base.piece)) { return 0 }
+    let .Some(spot) = covered(d, at + u16_at(d, at + 4), base.id) else { return 0 }
+    let classes = u16_at(d, at + 6)
+    let marks = at + u16_at(d, at + 8)
+    let (class, mine) = (u16_at(d, marks + 2 + place * 4), marks + u16_at(d, marks + 4 + place * 4))
+    let list = at + u16_at(d, at + 10)
+    let theirs = if rule == 5 {
+        let lig = list + u16_at(d, list + 2 + spot * 2)
+        let pieces = u16_at(d, lig)
+        if pieces == 0 { return 0 }
+        let piece = if g.joined == base.joined && g.joined != 0 && g.piece < pieces { g.piece } else { pieces - 1 }
+        let off = u16_at(d, lig + 2 + (piece * classes + class) * 2)
+        if off == 0 { 0 } else { lig + off }
+    } else {
+        let off = u16_at(d, list + 2 + (spot * classes + class) * 2)
+        if off == 0 { 0 } else { list + off }
+    }
+    if class >= classes || theirs == 0 { return 0 }
+    let (from, to) = (anchor_at(f, axes, mine), anchor_at(f, axes, theirs))
+    run.list[i].dx = to.0 - from.0
+    run.list[i].dy = to.1 - from.1
+    run.list[i].holds = j + 1
+    i + 1
+}
+
+/// Pairs from the older `kern` table.
+priv fn old_kerning(d: [u8], kern: u64, mut list: Vec<ShapedGlyph>) {
+    if u16_at(d, kern) != 0 { return }
+    let at = kern + 4
+    for _t in 0..u16_at(d, kern + 2) {
+        let (size, kind) = (u16_at(d, at + 2), u16_at(d, at + 4))
+        if kind & 0xFF07 == 1 {
+            for i in 1..list.len() {
+                let want = (list[i - 1].id << 16) | list[i].id
+                let (lo, hi): (u64, u64) = (0, u16_at(d, at + 6))
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    let pair = u32_at(d, at + 14 + mid * 6)
+                    if want < pair { hi = mid } else if want > pair { lo = mid + 1 } else { list[i - 1].advance += i16_at(d, at + 18 + mid * 6).to_f64(); break }
+                }
+            }
+        }
+        at += size
+    }
+}

@@ -1,0 +1,68 @@
+/// Right-to-left text: which way each character runs, and the order pieces are drawn in.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+priv enum Heading { Left, Right, Number, Either }
+
+priv fn heading(cp: u64) -> Heading {
+    let script = script_tag(cp)
+    if script == 0x6172_6162 || script == 0x6865_6272 || cp == 0x200F || (cp >= 0x590 && cp < 0x660) || (cp >= 0x700 && cp < 0x8A0) { return .Right }
+    if (cp >= 0x30 && cp < 0x3A) || (cp >= 0x660 && cp < 0x66A) || (cp >= 0x6F0 && cp < 0x6FA) { return .Number }
+    if script != 0 || cp == 0x200E || (cp >= 0x900 && cp < 0x2000) || (cp >= 0x3040 && cp < 0xFB00) { return .Left }
+    .Either
+}
+
+/// A level per character: even runs left to right, odd right to left. A short form of Unicode's rules,
+/// without its explicit embedding marks.
+priv fn text_levels(chars: [ShapedGlyph], rtl: bool) -> Vec<u64> {
+    let outer: u64 = if rtl { 1 } else { 0 }
+    let levels = Vec.filled<u64>(chars.len, outer)
+    let turns = rtl
+    for c in chars { if c.cp >= 0x590 && heading(c.cp) is .Right { turns = true; break } }
+    if !turns { return levels }
+    let ways: Vec<Heading> = [heading(c.cp) for c in chars]
+    for i in 1..chars.len {
+        // A dot or colon between two digits belongs to the number.
+        let c = chars[i].cp
+        if i + 1 < chars.len && ways[i - 1] == .Number && ways[i + 1] == .Number && (c == 0x2C || c == 0x2E || c == 0x3A || c == 0x2F) { ways[i] = .Number }
+    }
+    let last = if rtl { Heading.Right } else { Heading.Left }
+    let i: u64 = 0
+    while i < chars.len {
+        match ways[i] {
+            .Left => { levels[i] = outer * 2; last = .Left }
+            .Right => { levels[i] = 1; last = .Right }
+            .Number => { levels[i] = if last is .Right { 2 } else { outer * 2 } }
+            .Either => {
+                let end = i
+                while end < chars.len && ways[end] == .Either { end += 1 }
+                let after = if end < chars.len { ways[end] } else if rtl { Heading.Right } else { Heading.Left }
+                // Numbers follow whatever they stand in.
+                let next = if after is .Number { last } else { after }
+                let level: u64 = if next == last { if last is .Right { 1 } else { outer * 2 } } else { outer }
+                for k in i..end { levels[k] = level }
+                i = end
+                continue
+            }
+        }
+        i += 1
+    }
+    levels
+}
+
+/// Reverses every stretch of pieces at or above each level, highest first.
+priv fn order_pieces(mut list: Vec<TextPiece>) {
+    let top: u64 = 0
+    for p in list { if p.level > top { top = p.level } }
+    while top > 0 {
+        let i: u64 = 0
+        while i < list.len() {
+            let end = i
+            while end < list.len() && list[end].level >= top { end += 1 }
+            let (a, b) = (i, end)
+            while a + 1 < b { list.swap(a, b - 1); a += 1; b -= 1 }
+            i = end + 1
+        }
+        top -= 1
+    }
+}

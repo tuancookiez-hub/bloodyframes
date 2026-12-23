@@ -1,0 +1,61 @@
+/// Words and options of one command, in any order: `render scene.jsx --scale 0.5 --range=1s..2s`.
+namespace bloodyframes
+
+pub struct Args { pub words: Vec<str>, pub options: Vec<Attr> }
+
+/// Options that stand alone. Every other known option takes a value.
+priv const SWITCHES: str = " paused no-loop mute no-focus json draft force every-frame silent alpha web "
+priv const VALUES: str = " out at range scale codec bitrate crf preset segment encoder draw jobs ffmpeg every count columns width port "
+
+pub fn Args.parse(list: Vec<str>) -> Args fails { SceneError } {
+    let a = Args { words: [], options: [] }
+    let i: u64 = 0
+    while i < list.len() {
+        let word = if list[i] == "-o" { "--out" } else { list[i].clone() }
+        i += 1
+        if !word.starts_with("--") { a.words.push(word); continue }
+        let joined = word.contains("=")
+        let halves = std.text.split_once(word, "=") ?? std.text.Pair { before: word.clone(), after: "" }
+        let name = std.text.strip_prefix(halves.before, "--") ?? ""
+        let value = halves.after.clone()
+        if SWITCHES.contains(" $name ") && !joined { a.options.push(Attr { name, value: "yes" }); continue }
+        if !VALUES.contains(" $name ") { fail SceneError { message: "There is no option $word. `help COMMAND` lists them." } }
+        if !joined {
+            if i >= list.len() { fail SceneError { message: "--$name needs a value" } }
+            value = list[i].clone()
+            i += 1
+        }
+        a.options.push(Attr { name, value })
+    }
+    a
+}
+
+pub fn Args.has(a: Args, name: str) -> bool { a.get(name, "") != "" }
+
+pub fn Args.get(a: Args, name: str, fallback: str) -> str {
+    for o in a.options { if o.name == name { return o.value.clone() } }
+    fallback.clone()
+}
+
+pub fn Args.whole(a: Args, name: str, fallback: u64) -> u64 fails { SceneError } {
+    if !a.has(name) { return fallback }
+    let text = a.get(name, "")
+    let n = std.num.parse_u64(text) ?? 0
+    if n == 0 { fail SceneError { message: "--$name needs a whole number above 0, not $text" } }
+    n
+}
+
+pub fn Args.number(a: Args, name: str, fallback: f64) -> f64 fails { SceneError } {
+    if !a.has(name) { return fallback }
+    let text = a.get(name, "")
+    let n = std.num.parse_f64(text) ?? 0.0
+    if !(n > 0.0 && n < 1000000.0) { fail SceneError { message: "--$name needs a number above 0, not $text" } }
+    n
+}
+
+/// The value of `name`, which must be one of `allowed`; the first of them when it is not given.
+pub fn Args.pick(a: Args, name: str, allowed: Vec<str>) -> str fails { SceneError } {
+    let v = a.get(name, allowed[0])
+    if !allowed.contains(v) { fail SceneError { message: "--$name can be ${std.text.join(allowed, ", ")}, not $v" } }
+    v
+}

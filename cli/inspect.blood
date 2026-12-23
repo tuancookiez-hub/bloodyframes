@@ -1,0 +1,133 @@
+/// Commands that report on a scene without drawing it.
+namespace bloodyframes
+
+/// `timeline SCENE`.
+priv fn print_timeline(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+    let path = scene_path(a, "timeline SCENE")?
+    let m = Media.open(media_of(path), reading_ffmpeg(a))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    script_close(r.id)
+    let (i, fps) = (r.info, r.info.fps.to_f64())
+    let out = ""
+    if a.has("json") {
+        out = "{\"width\":${i.width},\"height\":${i.height},\"fps\":${i.fps},\"frames\":${i.frames},\"scenes\":["
+        for n in 0..r.times.scenes.len() {
+            let s = r.times.scenes[n]
+            out.push("${if n > 0 { "," } else { "" }}{\"name\":${std.json.encode(s.name)},\"start\":${s.start},\"end\":${s.end}}")
+        }
+        out.push("]}\n")
+    } else {
+        out = "${i.width}x${i.height}, ${i.fps} fps, ${i.frames} frames, ${seconds_text(i.frames.to_f64() / fps)}\n"
+        for n in 0..r.times.scenes.len() {
+            let s = r.times.scenes[n]
+            out.push("#$n ${s.name}: frames ${s.start}..${s.end}, ${seconds_text(s.start.to_f64() / fps)}..${seconds_text(s.end.to_f64() / fps)}\n")
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+/// One kind of problem and the frames it was seen in.
+@derive(Eq, Show)
+priv struct Finding { error: bool, text: str, first: u64, count: u64 }
+
+priv fn note(mut list: Vec<Finding>, error: bool, text: str, frame: u64) {
+    for f in mut list { if f.text == text { if f.first != frame { f.count += 1 }; return } }
+    list.push(Finding { error, text: text.clone(), first: frame, count: 1 })
+}
+
+/// `inspect SCENE [RANGE]`: 2 when an error was found, otherwise 0.
+priv fn inspect(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+    let path = scene_path(a, "inspect SCENE [RANGE]")?
+    let m = Media.open(media_of(path), reading_ffmpeg(a))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let (from, to) = r.times.frames_in(if a.words.len() > 1 { a.words[1].clone() } else { a.get("range", "all") })?
+    let every = if a.has("every-frame") { 1 } else { std.num.max(r.times.frame_at(a.get("every", "250ms")) ?? 1, 1) }
+    let frames: Vec<u64> = []
+    for f in from..to {
+        let edge = f + 1 == to || r.times.scenes.any { s => f == s.start || f + 1 == s.end }
+        if (f - from) % every == 0 || edge { frames.push(f) }
+    }
+    let list: Vec<Finding> = []
+    for f in frames {
+        let doc = scene_markup(r.id, f, mut fonts, m) catch { SceneError { message } => { note(mut list, true, told(explain(message, r.files, path)), f); continue } }
+        let tree = Tree.parse(doc) catch { _ => { note(mut list, true, "The frame is not valid SVG", f); continue } }
+        check_tree(tree, r.info, fonts, media_of(path), f, mut list)
+    }
+    script_close(r.id)
+    let errors: u64 = 0
+    let out = ""
+    for x in list {
+        if x.error { errors += 1 }
+        if a.has("json") {
+            out.push("${if out == "" { "[" } else { "," }}{\"error\":${x.error},\"message\":${std.json.encode(x.text)},\"frame\":${x.first},\"count\":${x.count}}")
+        } else {
+            let more = if x.count > 1 { ", and ${x.count - 1} more" } else { "" }
+            out.push("${if x.error { "error" } else { "warning" }}, frame ${x.first}$more: ${x.text}\n")
+        }
+    }
+    if a.has("json") { out.push(if out == "" { "[]\n" } else { "]\n" }) }
+    else { out.push("Checked ${frames.len()} of ${to - from} frames: $errors errors, ${list.len() - errors} warnings\n") }
+    std.sys.Stdio.write_out(out)?
+    if errors > 0 { 2u8 } else { 0u8 }
+}
+
+priv fn check_tree(t: Tree, info: SceneInfo, fonts: Fonts, media: str, frame: u64, mut list: Vec<Finding>) needs { std.sys.Fs } {
+    for n in t.nodes {
+        for x in n.attrs {
+            if x.value.contains("NaN") || x.value.contains("undefined") || x.value.contains("Infinity") {
+                note(mut list, true, "<${n.tag}> has ${x.name}=\"${x.value}\"", frame)
+            }
+            if (x.name == "fill" || x.name == "stroke") && !paint_known(x.value) { note(mut list, false, "<${n.tag}> has a ${x.name} that is not a colour: ${x.value}", frame) }
+        }
+        if n.tag != "image" { continue }
+        let link = n.attr("href") ?? n.attr("xlink:href") ?? ""
+        if link == "" || link.starts_with("data:") || link.starts_with("bf-") { continue }
+        let file = (std.text.split_once(link, "#") ?? std.text.Pair { before: link.clone(), after: "" }).before
+        if !(std.sys.Fs.exists("$media/$file") ?? false) { note(mut list, true, "There is no $file in $media", frame) }
+    }
+    if t.nodes.len() > 0 { check_text(t, 0, TextPlace { view: svg.tf_identity(), size: 16.0, anchor: "start" }, info, fonts, frame, mut list) }
+}
+
+priv fn paint_known(v: str) -> bool {
+    match v.trim() { "none" | "currentColor" | "inherit" | "transparent" | "context-fill" | "context-stroke" => { return true }, _ => {} }
+    v.starts_with("url(") || color_of(v) is .Some(_)
+}
+
+/// What decides where a text ends up.
+priv struct TextPlace { view: svg.Transform, size: f64, anchor: str }
+
+/// Warns about text that is partly outside the picture. Text wholly outside is usually on its way in or out.
+priv fn check_text(t: Tree, at: u64, from: TextPlace, info: SceneInfo, fonts: Fonts, frame: u64, mut list: Vec<Finding>) {
+    let n = t.nodes[at]
+    if n.tag == "defs" || n.tag == "" || n.tag == "clipPath" || n.tag == "mask" || n.tag == "pattern" { return }
+    let here = TextPlace { view: from.view, size: n.number("font-size", from.size), anchor: n.attr("text-anchor") ?? from.anchor.clone() }
+    if n.attr("transform") is .Some(v) {
+        let b = std.bytes.of_str(v)
+        here.view = svg.tf_mul(from.view, svg.parse_transform(b.view_of(), whole(b)))
+    }
+    if n.tag != "text" {
+        for c in n.children { check_text(t, c, here, info, fonts, frame, mut list) }
+        return
+    }
+    let words = ""
+    text_in(t, at, mut words)
+    if words.trim() == "" { return }
+    let wide = fonts.width(TextStyle { family: n.attr("font-family") ?? "", size: here.size }, words)
+    let left = n.number("x", 0.0) - (match here.anchor { "middle" => wide * 0.5, "end" => wide, _ => 0.0 })
+    let y = n.number("y", 0.0)
+    let v = here.view
+    let (x0, x1) = (v.a * left + v.c * y + v.e, v.a * (left + wide) + v.c * y + v.e)
+    let (low, high) = (std.num.min(x0, x1), std.num.max(x0, x1))
+    let edge = info.width.to_f64()
+    if high > 0.0 && low < edge && (low < -1.0 || high > edge + 1.0) { note(mut list, false, "The text \"${words.trim()}\" is cut by the edge of the picture", frame) }
+}
+
+/// All text inside a node, in reading order.
+priv fn text_in(t: Tree, at: u64, mut out: str) {
+    out.push(t.nodes[at].text)
+    for c in t.nodes[at].children { text_in(t, c, mut out) }
+}

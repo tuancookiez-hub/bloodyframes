@@ -11,3 +11,5 @@
 *.mp4
 *.png
 *.ttf
+!docs/assets/*.png
+!examples/brand/media/*.ttf

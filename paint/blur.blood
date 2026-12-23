@@ -1,0 +1,129 @@
+/// Gaussian blur: three running sums above two pixels of deviation, as the filter spec allows, and
+/// the real kernel below. Works on two rows at a time and writes them as columns, so doing it twice
+/// blurs both ways and puts the picture upright again.
+namespace bloodyframes
+
+priv const SHIFTS: [u32; 8] = [0u32, 8u32, 16u32, 24u32, 0u32, 8u32, 16u32, 24u32]
+
+@inline(always)
+@overflow(wrap)
+priv fn spread2(a: u32, b: u32) -> simd<u32, 8> {
+    (std.simd.u32x8.from_array([a, a, a, a, b, b, b, b]) >> std.simd.u32x8.from_array(SHIFTS)) & std.simd.u32x8.splat(255u32)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pack2(v: simd<f32, 8>, mut out: [u8], at: u64, both: bool) {
+    let q = std.simd.u32x8.to_array(std.simd.f32x8.to_u32(v + std.simd.f32x8.splat(0.5f32)) << std.simd.u32x8.from_array(SHIFTS))
+    std.bytes.store_u32_le_slice(mut out, at, q[0] | q[1] | q[2] | q[3])
+    if both { std.bytes.store_u32_le_slice(mut out, at + 4, q[4] | q[5] | q[6] | q[7]) }
+}
+
+/// Replaces entry x of `line` by the sum of the `d` entries that end there.
+@overflow(wrap)
+priv fn run_sum(mut line: [u32], mut old: [u32], n: u64, d: u64) {
+    let sum = std.simd.u32x8.splat(0u32)
+    // `old` is a ring of the last d entries, since they are overwritten as we go.
+    for i in 0..d * 8 { old[i] = 0u32 }
+    let at: u64 = 0
+    for x in 0..n {
+        let v = std.simd.u32x8.load_slice(line, x * 8)
+        sum = sum + v - std.simd.u32x8.load_slice(old, at)
+        std.simd.u32x8.store_slice(v, mut old, at)
+        std.simd.u32x8.store_slice(sum, mut line, x * 8)
+        at += 8
+        if at == d * 8 { at = 0 }
+    }
+}
+
+/// Blurs the rows of a `w` x `h` picture and writes it to `out` turned on its side.
+@overflow(wrap)
+priv fn blur_rows(src: [u8], w: u64, h: u64, sigma: f64, mut out: [u8]) {
+    let small = sigma < 2.0
+    let d = std.num.max((sigma * 3.0 * std.f64.sqrt(std.f64.TAU) / 4.0 + 0.5).to_u64(), 1)
+    let last = if d % 2 == 0 { d + 1 } else { d }
+    let radius = if small { std.f64.ceil(sigma * 3.0).to_u64() } else if d % 2 == 0 { (3 * d - 2) / 2 } else { 3 * (d - 1) / 2 }
+    let n = w + 2 * radius
+    let line = Vec.filled<u32>((n + radius) * 8, 0u32)
+    let old = Vec.filled<u32>((last + 1) * 8, 0u32)
+    let taps: Vec<f32> = []
+    if small {
+        let all: f64 = 0.0
+        let raw: Vec<f64> = []
+        for i in 0..2 * radius + 1 { let x = i.to_f64() - radius.to_f64(); let k = std.f64.exp(-x * x / (2.0 * sigma * sigma)); raw.push(k); all += k }
+        for k in raw { taps.push((k / all).to_f32()) }
+    }
+    let scale = std.simd.f32x8.splat((1.0 / (d * d * last).to_f64()).to_f32())
+    let none = std.simd.u32x8.splat(0u32)
+    let y: u64 = 0
+    while y < h {
+        let both = y + 1 < h
+        let (row, next) = (y * w * 4, if both { (y + 1) * w * 4 } else { y * w * 4 })
+        let any = 0u32
+        let ring = old.slice_mut(0, (last + 1) * 8)
+        let cells = line.slice_mut(0, n * 8 + radius * 8)
+        for x in 0..w {
+            let (a, b) = (std.bytes.load_u32_le(src, row + x * 4), std.bytes.load_u32_le(src, next + x * 4))
+            any |= a | b
+            // The running sums end where they look, the kernel starts there: hence the two places.
+            let place = if small { x + radius } else { x }
+            let v = spread2(a, b)
+            std.simd.u32x8.store_slice(v, mut cells, place * 8)
+        }
+        if any == 0u32 {
+            for x in 0..w { std.bytes.store_u32_le_slice(mut out, (x * h + y) * 4, 0u32); if both { std.bytes.store_u32_le_slice(mut out, (x * h + y + 1) * 4, 0u32) } }
+        } else if small {
+            for x in 0..w {
+                let sum = std.simd.f32x8.splat(0.0f32)
+                for k in 0..taps.len() { sum = sum + std.simd.u32x8.to_f32(std.simd.u32x8.load_slice(cells, (x + k) * 8)) * std.simd.f32x8.splat(taps[k]) }
+                pack2(sum, mut out, (x * h + y) * 4, both)
+            }
+        } else {
+            for x in w..n { std.simd.u32x8.store_slice(none, mut cells, x * 8) }
+            run_sum(mut cells, mut ring, n, d)
+            run_sum(mut cells, mut ring, n, d)
+            run_sum(mut cells, mut ring, n, last)
+            for x in 0..w { pack2(std.simd.u32x8.to_f32(std.simd.u32x8.load_slice(cells, (x + radius) * 8)) * scale, mut out, (x * h + y) * 4, both) }
+        }
+        y += 2
+    }
+}
+
+priv fn turned(src: [u8], w: u64, h: u64, mut out: [u8]) {
+    for y in 0..h { for x in 0..w { std.bytes.store_u32_le_slice(mut out, (x * h + y) * 4, std.bytes.load_u32_le(src, (y * w + x) * 4)) } }
+}
+
+/// Past this the sums could overflow; a picture that blurred can be done at half size unseen.
+priv const WIDEST: f64 = 60.0
+
+/// Blurs premultiplied pixels in place. Outside the picture counts as clear.
+priv fn blur(mut pixels: Vec<u8>, w: u64, h: u64, across: f64, down: f64) {
+    if w == 0 || h == 0 || (across < 0.01 && down < 0.01) { return }
+    if across > WIDEST || down > WIDEST {
+        let small = halved(Picture { width: w, height: h, pixels: std.mem.replace(mut pixels, []) })
+        blur(mut small.pixels, small.width, small.height, across * 0.5, down * 0.5)
+        pixels = Vec.filled<u8>(w * h * 4, 0u8)
+        let lie = Lie { inv: svg.tf_scale(0.5, 0.5), smooth: true, wrap: false }
+        for y in 0..h { picture_row(small, lie, 0, y.to_i64(), mut pixels.slice_mut(y * w * 4, (y + 1) * w * 4)) }
+        return
+    }
+    let side = Vec.filled<u8>(w * h * 4, 0u8)
+    let n = w * h * 4
+    if across < 0.01 { turned(pixels, w, h, mut side.slice_mut(0, n)) } else { blur_rows(pixels, w, h, across, mut side.slice_mut(0, n)) }
+    if down < 0.01 { turned(side, h, w, mut pixels.slice_mut(0, n)) } else { blur_rows(side, h, w, down, mut pixels.slice_mut(0, n)) }
+}
+
+test "a blur keeps flat colour, total weight and symmetry" {
+    for sigma in [0.8f64, 3.0, 4.0, 11.0] {
+        let px = Vec.filled<u8>(121 * 121 * 4, 0u8)
+        px.put_u32_le((60 * 121 + 60) * 4, 0xFFFF_FFFFu32)
+        for y in 40..81 { for x in 40..81 { px.put_u32_le((y * 121 + x) * 4, 0xFFFF_FFFFu32) } }
+        blur(mut px, 121, 121, sigma, sigma)
+        let edge = px[(60 * 121 + 40) * 4]
+        assert px[(40 * 121 + 60) * 4] == edge && px[(60 * 121 + 80) * 4] == edge && px[(80 * 121 + 60) * 4] == edge
+        // Half of the kernel, and half of its middle pixel: 0.75 at a deviation of 0.8.
+        // At 11 the square is too narrow to hold the whole kernel.
+        assert edge > (if sigma < 5.0 { 127u8 } else { 119u8 }) && edge < 195u8
+        if sigma < 5.0 { assert px[(60 * 121 + 60) * 4] == 255u8 }
+    }
+}

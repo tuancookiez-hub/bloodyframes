@@ -1,0 +1,178 @@
+/// Pixels off to the side: rectangles in whole device pixels, and canvases that cover one.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+pub struct Area { x0: i64, y0: i64, x1: i64, y1: i64 }
+
+priv const NO_AREA: Area = Area { x0: 0, y0: 0, x1: 0, y1: 0 }
+
+pub fn Area.is_empty(a: Area) -> bool { a.x1 <= a.x0 || a.y1 <= a.y0 }
+pub fn Area.width(a: Area) -> u64 { if a.x1 > a.x0 { (a.x1 - a.x0).to_u64() } else { 0 } }
+pub fn Area.height(a: Area) -> u64 { if a.y1 > a.y0 { (a.y1 - a.y0).to_u64() } else { 0 } }
+
+/// What two areas share.
+pub fn Area.meet(a: Area, b: Area) -> Area {
+    let m = Area { x0: std.num.max(a.x0, b.x0), y0: std.num.max(a.y0, b.y0), x1: std.num.min(a.x1, b.x1), y1: std.num.min(a.y1, b.y1) }
+    if m.is_empty() { NO_AREA } else { m }
+}
+
+/// The smallest area around both.
+pub fn Area.join(a: Area, b: Area) -> Area {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    Area { x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0), x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1) }
+}
+
+pub fn Area.grow(a: Area, x: i64, y: i64) -> Area { Area { x0: a.x0 - x, y0: a.y0 - y, x1: a.x1 + x, y1: a.y1 + y } }
+
+/// Far outside any frame, but safe to do arithmetic with.
+priv const FAR: f64 = 1000000.0
+
+priv fn whole_pixel(v: f64) -> i64 { if v < -FAR { -1000000 } else if v < FAR { v.to_i64() } else { 1000000 } }
+
+/// Every pixel the box touches. A sliver under a thousandth of a pixel is rounding, not drawing.
+priv fn area_of(b: svg.BBox) -> Area {
+    if !b.valid { return NO_AREA }
+    Area {
+        x0: whole_pixel(std.f64.floor(b.min_x + 0.001)), y0: whole_pixel(std.f64.floor(b.min_y + 0.001)),
+        x1: whole_pixel(std.f64.ceil(b.max_x - 0.001)), y1: whole_pixel(std.f64.ceil(b.max_y - 0.001)),
+    }
+}
+
+/// The box around `b` after `v`.
+priv fn placed(b: svg.BBox, v: svg.Transform) -> svg.BBox {
+    let out = svg.bbox_empty()
+    if !b.valid { return out }
+    for x in [b.min_x, b.max_x] {
+        for y in [b.min_y, b.max_y] { let q = v.apply(x, y); svg.bbox_include(mut out, q.x, q.y) }
+    }
+    out
+}
+
+priv fn reach(mut b: svg.BBox, v: svg.Transform, x: f64, y: f64) { let q = v.apply(x, y); svg.bbox_include(mut b, q.x, q.y) }
+
+/// A box that surely holds `path` after `v`: curves count with their control points.
+priv fn loose_box(path: svg.PathBuf, v: svg.Transform) -> svg.BBox {
+    let b = svg.bbox_empty()
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } | .Line { x, y } => reach(mut b, v, x, y)
+            .Quad { cx, cy, x, y } => { reach(mut b, v, cx, cy); reach(mut b, v, x, y) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { reach(mut b, v, c1x, c1y); reach(mut b, v, c2x, c2y); reach(mut b, v, x, y) }
+            .Close => {}
+        }
+    }
+    b
+}
+
+/// A canvas whose top left pixel is device pixel (`x`, `y`).
+pub struct Sheet { canvas: svg.Canvas, x: i64, y: i64 }
+
+pub fn Sheet.area(s: Sheet) -> Area { Area { x0: s.x, y0: s.y, x1: s.x + s.canvas.width.to_i64(), y1: s.y + s.canvas.height.to_i64() } }
+
+/// `v` as this sheet sees it.
+pub fn Sheet.seen(s: Sheet, v: svg.Transform) -> svg.Transform {
+    if s.x == 0 && s.y == 0 { v } else { svg.Transform { e: v.e - s.x.to_f64(), f: v.f - s.y.to_f64(), ..v } }
+}
+
+/// Where the pixels of `a`, which must lie on the sheet, start in row `y`.
+pub fn Sheet.offset(s: Sheet, a: Area, y: i64) -> u64 { ((y - s.y).to_u64() * s.canvas.width + (a.x0 - s.x).to_u64()) * 4 }
+
+/// A clear sheet over `a`.
+priv fn take_sheet(mut p: Painter, a: Area) -> Sheet {
+    let pixels = p.spare.try_pop() ?? []
+    pixels.clear()
+    pixels.resize_u8(a.width() * a.height() * 4, 0u8)
+    Sheet { canvas: svg.Canvas { width: a.width(), height: a.height(), pixels }, x: a.x0, y: a.y0 }
+}
+
+priv fn give_back(mut p: Painter, move s: Sheet) { if p.spare.len() < 8 { p.spare.push(move s.canvas.pixels) } }
+
+priv fn fill_pixels(mut out: [u8], color: u32) {
+    let i: u64 = 0
+    let many = std.simd.u32x8.splat(color)
+    while i + 32 <= out.len { std.simd.u32x8.store(many, mut out, i); i += 32 }
+    while i + 4 <= out.len { std.bytes.store_u32_le_slice(mut out, i, color); i += 4 }
+}
+
+priv fn copy_pixels(mut out: [u8], to: u64, src: [u8], from: u64, bytes: u64) {
+    let i: u64 = 0
+    while i + 32 <= bytes { std.simd.u32x8.store(std.simd.u32x8.load(src, from + i), mut out, to + i); i += 32 }
+    while i + 4 <= bytes { std.bytes.store_u32_le_slice(mut out, to + i, std.bytes.load_u32_le(src, from + i)); i += 4 }
+}
+
+/// `px` times `k` / 255, all four channels at once.
+@inline(always)
+@overflow(wrap)
+priv fn faded(px: u32, k: u32) -> u32 {
+    let rb = (px & 0x00FF_00FFu32) * k + 0x0080_0080u32
+    let ag = ((px >> 8u32) & 0x00FF_00FFu32) * k + 0x0080_0080u32
+    (((rb + ((rb >> 8u32) & 0x00FF_00FFu32)) >> 8u32) & 0x00FF_00FFu32) | ((ag + ((ag >> 8u32) & 0x00FF_00FFu32)) & 0xFF00_FF00u32)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn faded8(px: simd<u32, 8>, k: simd<u32, 8>) -> simd<u32, 8> {
+    let low = std.simd.u32x8.splat(0x00FF_00FFu32)
+    let half = std.simd.u32x8.splat(0x0080_0080u32)
+    let rb = (px & low) * k + half
+    let ag = ((px >> 8u32) & low) * k + half
+    (((rb + ((rb >> 8u32) & low)) >> 8u32) & low) | ((ag + ((ag >> 8u32) & low)) & std.simd.u32x8.splat(0xFF00_FF00u32))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn over(under: u32, top: u32) -> u32 { top + faded(under, 255u32 - (top >> 24u32)) }
+
+/// Lays a row of colours over `out`, faded to `alpha` out of 255.
+@overflow(wrap)
+priv fn lay_row(mut out: [u8], row: [u8], alpha: u32) {
+    let n = std.num.min(out.len, row.len)
+    let i: u64 = 0
+    let full = std.simd.u32x8.splat(255u32)
+    let fade = std.simd.u32x8.splat(alpha)
+    let none = std.simd.u32x8.splat(0u32)
+    while i + 32 <= n {
+        let top = std.simd.u32x8.load(row, i)
+        if (top != none).bitmask() != 0u32 {
+            if alpha != 255u32 { top = faded8(top, fade) }
+            std.simd.u32x8.store(top + faded8(std.simd.u32x8.load(out, i), full - (top >> 24u32)), mut out, i)
+        }
+        i += 32
+    }
+    while i + 4 <= n {
+        std.bytes.store_u32_le_slice(mut out, i, over(std.bytes.load_u32_le(out, i), faded(std.bytes.load_u32_le(row, i), alpha)))
+        i += 4
+    }
+}
+
+/// Lays a row of colours over `out`, each faded by the alpha of its pixel in `cover`.
+@overflow(wrap)
+priv fn lay_covered(mut out: [u8], row: [u8], cover: [u8]) {
+    let n = std.num.min(out.len, std.num.min(row.len, cover.len))
+    let i: u64 = 0
+    let full = std.simd.u32x8.splat(255u32)
+    let none = std.simd.u32x8.splat(0u32)
+    while i + 32 <= n {
+        let k = std.simd.u32x8.load(cover, i) >> 24u32
+        if (k != none).bitmask() != 0u32 {
+            let top = faded8(std.simd.u32x8.load(row, i), k)
+            std.simd.u32x8.store(top + faded8(std.simd.u32x8.load(out, i), full - (top >> 24u32)), mut out, i)
+        }
+        i += 32
+    }
+    while i + 4 <= n {
+        let k = std.bytes.load_u32_le(cover, i) >> 24u32
+        if k != 0u32 { std.bytes.store_u32_le_slice(mut out, i, over(std.bytes.load_u32_le(out, i), faded(std.bytes.load_u32_le(row, i), k))) }
+        i += 4
+    }
+}
+
+test "rows of eight and single pixels blend alike" {
+    let row = Vec.filled<u8>(44, 0u8)
+    let out = Vec.filled<u8>(44, 0u8)
+    for i in 0..11 { row.put_u32_le(i * 4, 0x8040_2010u32); out.put_u32_le(i * 4, 0xFF80_FF33u32) }
+    lay_row(mut out.slice_mut(0, 44), row, 128u32)
+    let one = over(0xFF80_FF33u32, faded(0x8040_2010u32, 128u32))
+    for i in 0..11 { assert std.bytes.load_u32_le(out, i * 4) == one }
+}
