@@ -30,7 +30,7 @@ priv struct Order { from: u64, to: u64, draft: bool }
 priv linear struct Web { home: Home, program: str, port: u16, options: str, listener: std.os.Fd, media: Media, board: std.sync.Mutex<Board>, hands: std.sync.Semaphore }
 
 /// `preview SCENE [TIME] --web`. Runs until the program is stopped.
-priv fn web_preview(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, ScriptSys } fails { std.sys.IoError, SceneError } {
+priv fn web_preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, ScriptSys } fails { std.sys.IoError, SceneError } {
     let path = scene_path(a, "preview SCENE [TIME] --web")?
     if std.tasks.Tasks.width() < 2 { fail SceneError { message: "The preview needs at least two processor threads" } }
     let asked = if a.has("port") { a.whole("port", 0)? } else { 0 }
@@ -57,7 +57,7 @@ priv fn web_preview(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std
 
 /// Runs 16 workers. A list is only worked on by as many as there are processor threads, so they are split in two four
 /// times over: most of them just wait, and a waiting worker lends its thread's place to another.
-priv fn web_lanes(w: Web, start: str, open: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, ScriptSys } {
+priv fn web_lanes(w: Web, start: str, open: str) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, ScriptSys } {
     let two: Vec<u64> = [0, 1]
     let _ = std.tasks.par_map_dynamic(two.view_of(), 1) { a =>
         let _ = std.tasks.par_map_dynamic(two.view_of(), 1) { b =>
@@ -68,7 +68,7 @@ priv fn web_lanes(w: Web, start: str, open: str) needs { std.sys.Fs, std.sys.Clo
     }
 }
 
-priv fn web_lane(w: Web, n: u64, start: str, open: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, ScriptSys } {
+priv fn web_lane(w: Web, n: u64, start: str, open: str) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, ScriptSys } {
     match n {
         0 => web_watch(w, start)
         1 => web_make(w)
@@ -110,7 +110,7 @@ priv fn stamp_of_nothing() -> Stamp { Stamp { modified: 0i64, len: std.u64.MAX, 
 priv const WEB_LOOK_MS: i64 = 60
 
 /// Loads the scene and puts it on the board, again whenever a file changes.
-priv fn web_watch(w: Web, start: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ScriptSys } {
+priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, ScriptSys } {
     let dir = media_of(w.home.path)
     let kit = blank_kit(w.home)
     defer close_kit(move kit)

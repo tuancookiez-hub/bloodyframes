@@ -7,7 +7,7 @@ priv struct WebDesk { reel: Reel, painter: Painter, film: u64 }
 /// A connection that says nothing this long is closed: browsers open some in advance.
 priv const WEB_QUIET_MS: f64 = 5000.0
 
-priv fn web_serve(w: Web) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, ScriptSys } {
+priv fn web_serve(w: Web) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, ScriptSys } {
     let kit = blank_kit(w.home)
     defer close_kit(move kit)
     let desk: Vec<WebDesk> = []
@@ -52,7 +52,7 @@ priv fn comes(mut p: std.sys.Poller, fd: std.os.Fd) -> bool needs { std.sys.Poll
     n > 0
 }
 
-priv fn answer_ask(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ScriptSys } {
+priv fn answer_ask(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, ScriptSys } {
     if a.method == "GET" {
         match a.path {
             "/" => { return say_text(200, "text/html; charset=utf-8", PAGE_HTML) }
@@ -100,7 +100,7 @@ priv fn order_film(w: Web, a: Ask) -> Answer {
 }
 
 /// The film's sound, mixed from files opened anew: the page asks once for each change.
-priv fn mixed_sound(w: Web) -> Answer needs { std.sys.Process } {
+priv fn mixed_sound(w: Web) -> Answer needs { MediaSys, std.sys.Process } {
     let (sound, tracks, seconds) = w.board.with { mut b => (b.sound, b.mix.tracks.clone(), b.mix.seconds) }
     if tracks == "" { return say_text(404, "text/plain", "The film is silent") }
     let m = Media.open(media_of(w.home.path), w.home.ffmpeg)
@@ -115,7 +115,7 @@ priv fn mixed_sound(w: Web) -> Answer needs { std.sys.Process } {
 }
 
 /// Answers with a picture, its markup or the name of a saved still, or with the mistake that prevents it.
-priv fn drawn_answer(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { std.sys.Fs, std.sys.Process, ScriptSys } {
+priv fn drawn_answer(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys } {
     w.hands.acquire(1)
     let out = try { draw_for(w, a, mut kit, mut desk)? } catch { SceneError { message } => {
         let files: Vec<str> = if desk.len() > 0 { desk[0].reel.files.clone() } else { [w.home.path.clone()] }
@@ -125,7 +125,7 @@ priv fn drawn_answer(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> An
     out
 }
 
-priv fn draw_for(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { std.sys.Fs, std.sys.Process, ScriptSys } fails { SceneError } {
+priv fn draw_for(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys } fails { SceneError } {
     let film = w.board.with { mut b => b.film }
     // The page has already heard of a newer scene, or is about to.
     if film == 0 || ask_number(a, "film", 0) != film { return say_text(409, "text/plain", "The scene has changed") }

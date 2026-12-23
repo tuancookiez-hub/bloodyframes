@@ -16,7 +16,7 @@ pub shareable extern service PreviewSys {
 }
 
 /// `preview SCENE [TIME]`. Returns when the window closes.
-priv fn preview(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, ScriptSys, PreviewSys } fails { SceneError } {
+priv fn preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, ScriptSys, PreviewSys } fails { SceneError } {
     let path = scene_path(a, "preview SCENE [TIME]")?
     let cores = std.tasks.Tasks.width()
     if cores < 2 { fail SceneError { message: "The preview needs at least two processor threads" } }
@@ -97,13 +97,13 @@ priv fn open_kit(h: Home) -> Kit needs { std.sys.Fs } {
     Kit { fonts, clips: Clips.shared(), seen, trouble }
 }
 
-priv fn close_kit(move k: Kit) needs { std.sys.Process } {
+priv fn close_kit(move k: Kit) needs { MediaSys, std.sys.Process } {
     let Kit { fonts: _, clips, seen: _, trouble: _ } = move k
     clips.close()
 }
 
 /// Opens everything again when something in the folder changed.
-priv fn refresh_kit(mut k: Kit, h: Home) needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn refresh_kit(mut k: Kit, h: Home) needs { MediaSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let now: Vec<Stamp> = []
     stamps_in(media_of(h.path), mut now)
     if now != k.seen { close_kit(std.mem.replace(mut k, open_kit(h))) }
@@ -111,7 +111,7 @@ priv fn refresh_kit(mut k: Kit, h: Home) needs { std.sys.Fs, std.sys.Process } f
 }
 
 /// Loads the scene, shows its first picture, and does it again whenever a file changes.
-priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ScriptSys, PreviewSys } {
+priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, ScriptSys, PreviewSys } {
     let path = h.path.clone()
     let kit = open_kit(h)
     defer close_kit(move kit)
@@ -168,7 +168,7 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
 priv struct Mix { tracks: str, seconds: f64 }
 
 /// Mixes the sound of the newest scene, away from the pictures and from watching the files: it can take seconds.
-priv fn mix_on_request(h: Home, wanted: std.sync.Channel<Mix>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, PreviewSys } {
+priv fn mix_on_request(h: Home, wanted: std.sync.Channel<Mix>) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, PreviewSys } {
     let dir = media_of(h.path)
     // What the window has the sound of: the tracks, and their files as they were.
     let heard = ""
@@ -211,7 +211,7 @@ priv fn say(text: str) needs { PreviewSys } {
 
 /// Tells the window about a loaded scene and draws the picture it waits for. `start` is where to begin, or nothing to
 /// stay where the film is.
-priv fn show_scene(r: Reel, start: str, mut k: Kit, m: Media) needs { std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } {
+priv fn show_scene(r: Reel, start: str, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } {
     let from: u64 = std.u32.MAX.to_u64()
     if start != "" { from = r.times.frame_at(start) catch { SceneError { message } => { say(message); 0 } } }
     let names = ""
@@ -236,7 +236,7 @@ priv fn new_painter(w: u64, h: u64) -> Painter fails { SceneError } {
 }
 
 /// Draws the frame `job` asks for and hands it to the window.
-priv fn draw_picture(id: u64, info: SceneInfo, job: Vec<u32>, mut k: Kit, m: Media, mut p: Painter) needs { std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } fails { SceneError } {
+priv fn draw_picture(id: u64, info: SceneInfo, job: Vec<u32>, mut k: Kit, m: Media, mut p: Painter) needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } fails { SceneError } {
     record_frame(id, info, job[2].to_u64(), mut k.fonts, mut k.clips, m, mut p)?
     p.flush()
     PreviewSys.done(job.view_of(), p.canvas.pixels.view_of())
@@ -251,7 +251,7 @@ priv fn load_again(path: str, mut k: Kit, m: Media) -> Reel needs { ScriptSys, s
     load_reel(id, path, mut k.fonts, m) catch { SceneError { message } => { script_close(id); fail SceneError { message } } }
 }
 
-priv fn draw_on_request(h: Home, m: Media) needs { std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } {
+priv fn draw_on_request(h: Home, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } {
     let path = h.path.clone()
     let kit = open_kit(h)
     defer close_kit(move kit)
@@ -273,7 +273,7 @@ priv fn draw_on_request(h: Home, m: Media) needs { std.sys.Fs, std.sys.Process, 
 }
 
 /// `job` is described at bf_preview_next.
-priv fn draw_job(mut desk: Vec<Desk>, h0: Home, job: Vec<u32>, mut k: Kit, m: Media) needs { std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } fails { SceneError } {
+priv fn draw_job(mut desk: Vec<Desk>, h0: Home, job: Vec<u32>, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } fails { SceneError } {
     let path = h0.path.clone()
     let (frame, w, h) = (job[2].to_u64(), job[3].to_u64(), job[4].to_u64())
     if desk.len() == 0 || desk[0].film != job[1] {

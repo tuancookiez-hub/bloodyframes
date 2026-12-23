@@ -1,0 +1,43 @@
+/// A running ffmpeg that is written to or read from, a whole frame at a time.
+namespace bloodyframes
+
+pub shareable extern service MediaSys {
+    priv fn start(words: [u8], feeds: i32) -> u64 = "bf_media_start";
+    priv fn write(id: u64, from: [u8]) -> i32 = "bf_media_write";
+    priv fn read(id: u64, mut to: [u8]) -> u64 = "bf_media_read";
+    priv fn finish(id: u64, mut said: [u8]) -> i32 = "bf_media_finish";
+    priv fn abort(id: u64) = "bf_media_abort";
+}
+
+/// Give it back with `finish` or `abort`.
+pub linear struct Tool { priv id: u64 }
+
+/// Starts `program`. With `feeds` it is written to, otherwise its output is read.
+pub fn Tool.start(program: str, args: Vec<str>, feeds: bool) -> Tool needs { MediaSys } fails { std.sys.IoError } {
+    let words: Vec<u8> = []
+    for b in std.bytes.of_str(program) { words.push(b) }
+    words.push(0u8)
+    for a in args { for b in std.bytes.of_str(a) { words.push(b) }; words.push(0u8) }
+    let id = MediaSys.start(words, if feeds { 1i32 } else { 0i32 })
+    if id == 0 { fail std.sys.io(.NotFound, program) }
+    Tool { id }
+}
+
+pub fn Tool.write(t: Tool, bytes: [u8]) -> bool needs { MediaSys } { MediaSys.write(t.id, bytes) == 0i32 }
+
+/// Reads until `into` is full. Less only at the end of the output.
+pub fn Tool.read(t: Tool, mut into: [u8]) -> u64 needs { MediaSys } { MediaSys.read(t.id, mut into) }
+
+/// Ends its input and waits. Gives what went wrong, or nothing.
+pub fn Tool.finish(move t: Tool) -> str needs { MediaSys } {
+    let Tool { id } = move t
+    let said = Vec.filled<u8>(4096, 0u8)
+    let code = MediaSys.finish(id, mut said.slice_mut(0, 4096))
+    if code == 0i32 { return "" }
+    let n: u64 = 0
+    while n < said.len() && said[n] != 0u8 { n += 1 }
+    let text = std.bytes.to_str(said.view_of()[0..n]) ?? ""
+    if text == "" { "ffmpeg ended with code $code" } else { text }
+}
+
+pub fn Tool.abort(move t: Tool) needs { MediaSys } { let Tool { id } = move t; MediaSys.abort(id) }

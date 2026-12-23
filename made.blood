@@ -3,7 +3,7 @@
 namespace bloodyframes
 
 /// The picture `name` stands for, or nothing when it is an ordinary file.
-priv fn made_picture(name: str, m: Media, mut clips: Clips, mut p: Painter) -> Option<Picture> needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn made_picture(name: str, m: Media, mut clips: Clips, mut p: Painter) -> Option<Picture> needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     if name.starts_with("bf-shader:") { return .Some(shader_layer(name[10..name.len()].clone(), m, mut clips, mut p)?) }
     if name.starts_with("bf-3d:") { return .Some(three_film(name[6..name.len()].clone(), m, mut clips)?) }
     .None

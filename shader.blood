@@ -2,7 +2,7 @@
 namespace bloodyframes
 
 /// A shader from its address without `bf-shader:`, with pictures from `media/`, clips and other shaders. Files stay in the album of `p`.
-priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> Picture needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> Picture needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let bytes = plain_bytes(spec)
     let head = shader_head(bytes)?
     let out = std.bytes.Bytes.with_capacity(bytes.len() + 64)

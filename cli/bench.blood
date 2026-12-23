@@ -39,7 +39,7 @@ pub fn draw_grid(mut p: Painter, font: Font, frame: u64) {
 }
 
 /// Writes DIR/export.mp4 and prints the time from the first frame to the finished file.
-priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
     let e = Export { width: W, height: H, fps: 30, first: WARMUP, frames, ffmpeg: ffmpeg.clone(), nvenc, gpu, jobs }
     let began = now_ms()
     export_film(e, "", Fonts { list: [font] }, dir, "$dir/export.mp4")?
@@ -50,7 +50,7 @@ priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: 
 /// thread. `check FONT COUNT` compares the fast path with the plain one. `export FONT FRAMES DIR FFMPEG
 /// nvenc|x264 gpu|cpu JOBS` times a whole film.
 /// `bench scene SCENE FROM COUNT FFMPEG`: where the time of a scene's frames goes, on one core.
-priv fn time_scene(path: str, from: u64, count: u64, ffmpeg: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, SceneError } {
+priv fn time_scene(path: str, from: u64, count: u64, ffmpeg: str) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, SceneError } {
     let m = Media.open(media_of(path), ffmpeg)
     defer m.close()
     let fonts = Fonts.load(m.dir)?
@@ -90,7 +90,7 @@ priv fn time_scene(path: str, from: u64, count: u64, ffmpeg: str) needs { std.sy
     std.sys.Stdio.write_out("$out, ${size / count} bytes of SVG\n")?
 }
 
-priv fn bench(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError, SceneError } {
+priv fn bench(args: Vec<str>) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError, SceneError } {
     if args.len() < 3 || (args[0] == "frame" && args.len() < 4) || (args[0] == "export" && args.len() < 8) {
         fail SceneError { message: "frame FONT N OUT.png | time FONT COUNT | gputime FONT COUNT | check FONT COUNT\nexport FONT FRAMES DIR FFMPEG nvenc|x264 gpu|cpu JOBS" }
     }

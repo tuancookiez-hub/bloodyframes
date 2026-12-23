@@ -2,7 +2,7 @@
 namespace bloodyframes
 
 /// `timeline SCENE`.
-priv fn print_timeline(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+priv fn print_timeline(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
     let path = scene_path(a, "timeline SCENE")?
     let m = Media.open(media_of(path), reading_ffmpeg(a))
     defer m.close()
@@ -38,7 +38,7 @@ priv fn note(mut list: Vec<Finding>, error: bool, text: str, frame: u64) {
 }
 
 /// `inspect SCENE [RANGE]`: 2 when an error was found, otherwise 0.
-priv fn inspect(a: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+priv fn inspect(a: Args) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
     let path = scene_path(a, "inspect SCENE [RANGE]")?
     let m = Media.open(media_of(path), reading_ffmpeg(a))
     defer m.close()

@@ -1,32 +1,30 @@
 /// Sound and video files of a film. One `Media` serves all workers, so every file is examined once.
 namespace bloodyframes
 
-pub shareable extern service MediaSys {
-    priv fn ready() -> i32 = "bf_media_ready";
-}
-
 /// What has been read so far, by file name.
-priv struct Shelf { clips: Vec<(str, ClipIndex)>, sounds: Vec<(str, Sound)>, facts: Vec<(str, str)> }
+priv struct Shelf { sounds: Vec<(str, Sound)>, facts: Vec<(str, str)> }
 
-pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv pool: std.sync.Mutex<Clips> }
+pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips> }
 
 /// `dir` is the folder the scene's files are in, `ffmpeg` the program to read them with.
-pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media { dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { clips: [], sounds: [], facts: [] }), pool: std.sync.Mutex.new<Clips>(clip_pool()) } }
+pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media { dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()) } }
 
-pub fn Media.close(move m: Media) needs { std.sys.Process } {
-    let Media { dir: _, ffmpeg: _, shelf, pool } = move m
+pub fn Media.close(move m: Media) needs { MediaSys, std.sys.Process } {
+    let Media { dir: _, ffmpeg: _, shelf, films, pool } = move m
+    let _ = std.sync.Mutex.into_inner(move films)
     let _ = std.sync.Mutex.into_inner(move shelf)
     std.sync.Mutex.into_inner<Clips>(move pool).close()
 }
 
 /// Reads everything again when next asked: files have changed.
-pub fn Media.forget(m: Media) needs { std.sys.Process } {
-    m.shelf.with { mut s => s.clips.clear(); s.sounds.clear(); s.facts.clear() }
+pub fn Media.forget(m: Media) needs { MediaSys, std.sys.Process } {
+    m.shelf.with { mut s => s.sounds.clear(); s.facts.clear() }
+    m.films.with { mut f => f.clear() }
     m.pool.with { mut all => std.mem.replace(mut all, clip_pool()).close() }
 }
 
 /// Lets go of the shared decoders when nobody has used them since the last call, so that their files can be replaced.
-pub fn Media.rest(m: Media) needs { std.sys.Process } {
+pub fn Media.rest(m: Media) needs { MediaSys, std.sys.Process } {
     m.pool.with { mut all =>
         if all.rested == all.clock { std.mem.replace(mut all, clip_pool()).close() } else { all.rested = all.clock }
     }
@@ -34,17 +32,13 @@ pub fn Media.rest(m: Media) needs { std.sys.Process } {
 
 /// When the frames of a video file are shown, and its size.
 pub fn Media.clip(m: Media, file: str) -> ClipIndex needs { std.sys.Process } fails { SceneError } {
-    m.shelf.with_try { mut s =>
-        let at = shelve_clip(mut s, m, file)?
-        s.clips[at].1.clone()
+    // Not the lock of the sounds: a long one takes a while to read, and pictures need not wait for that.
+    m.films.with_try { mut films =>
+        for f in films { if f.0 == file { return f.1.clone() } }
+        let fresh = ClipIndex.read(m.ffmpeg, "${m.dir}/$file")?
+        films.push((file.clone(), fresh.clone()))
+        fresh
     }
-}
-
-priv fn shelve_clip(mut s: Shelf, m: Media, file: str) -> u64 needs { std.sys.Process } fails { SceneError } {
-    for i in 0..s.clips.len() { if s.clips[i].0 == file { return i } }
-    let fresh = ClipIndex.read(m.ffmpeg, "${m.dir}/$file")?
-    s.clips.push((file.clone(), move fresh))
-    s.clips.len() - 1
 }
 
 /// Puts the sound of `file` on the shelf and gives its place there.
@@ -66,10 +60,9 @@ pub fn Media.sound(m: Media, file: str) -> Sound needs { std.sys.Process } fails
 /// Length, size and sound of a file as JSON. The length is the picture's, if there is one.
 priv fn facts_of(mut s: Shelf, m: Media, file: str) -> str needs { std.sys.Process } fails { SceneError } {
     for f in s.facts { if f.0 == file { return f.1.clone() } }
-    let video: Option<u64> = (try shelve_clip(mut s, m, file)).ok()
+    let video: Option<ClipIndex> = (try m.clip(file)).ok()
     let out = match video {
-        .Some(at) => {
-            let c = s.clips[at].1
+        .Some(c) => {
             "{\"seconds\":${c.seconds},\"width\":${c.width},\"height\":${c.height},\"fps\":${json_number(c.fps())},\"sampleRate\":${c.sample_rate},\"channels\":${c.channels}}"
         }
         .None => {

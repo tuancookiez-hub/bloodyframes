@@ -22,14 +22,8 @@ priv fn can_nvenc(ffmpeg: str, codec: str) -> bool needs { std.sys.Process } {
     if ran is .Some(o) { o.status is .Code { code: 0u8 } } else { false }
 }
 
-priv fn card_answers(w: u64, h: u64) -> bool needs { GpuSys } {
-    let id = gpu_open(w, h) catch { _ => { return false } }
-    gpu_close(id)
-    true
-}
-
 /// `render SCENE [OUT]`.
-priv fn render(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
     let path = scene_path(a, "render SCENE [OUT]")?
     // The spelling scripts already use: SCENE OUT FFMPEG nvenc|x264 gpu|cpu JOBS.
     let fixed = a.words.len() == 6
@@ -48,7 +42,7 @@ priv fn render(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.
     }
     let ffmpeg = find_ffmpeg(if fixed { a.words[2].clone() } else { a.get("ffmpeg", "") })?
     let encoder = if fixed { a.words[3].clone() } else { a.pick("encoder", ["auto", "nvenc", "x264"])? }
-    let draw = if fixed { if a.words[4] == "gpu" { "card" } else { "processor" } } else { a.pick("draw", ["auto", "card", "processor"])? }
+    let draw = if fixed { if a.words[4] == "gpu" { "card" } else { "processor" } } else { a.pick("draw", ["auto", "processor", "card"])? }
 
     let m = Media.open(media_of(path), ffmpeg)
     defer m.close()
@@ -60,7 +54,8 @@ priv fn render(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.
     let (from, to) = times.frames_in(a.get("range", "all"))?
     let k = a.number("scale", if a.has("draft") { 0.5 } else { 1.0 })?
     let (w, h) = (even(info.width, k), even(info.height, k))
-    let card = draw == "card" || (draw == "auto" && card_answers(w, h))
+    // The processor keeps up with the encoder in ordinary films. The card is for very many plain shapes.
+    let card = draw == "card"
     if encoder == "nvenc" && on_card == "" { fail SceneError { message: "The card cannot encode this kind of file. Leave out --encoder." } }
     let nvenc = encoder == "nvenc" || (encoder == "auto" && on_card != "" && can_nvenc(ffmpeg, on_card))
     let jobs = if fixed { std.num.parse_u64(a.words[5]) ?? 4 } else { a.whole("jobs", jobs_for(card, nvenc, w, h))? }
@@ -103,30 +98,31 @@ priv fn quality(a: Args) -> Vec<str> {
     out
 }
 
-/// Drawing and encoding on the card share its memory.
+/// Every part drawn on the card takes some of its memory. More workers than real cores only take time from the encoder.
 priv fn jobs_for(card: bool, nvenc: bool, w: u64, h: u64) -> u64 needs { std.tasks.Tasks } {
     let cores = std.tasks.Tasks.width()
-    if card || nvenc { std.num.min(cores, encoders_for(w, h)) } else { cores }
+    if card { std.num.min(cores, encoders_for(w, h)) } else if nvenc { std.num.max<u64>(cores / 2, 1) } else { cores }
 }
 
 priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }
 
 /// Exports next to `out`, showing how far it is.
-priv fn export_shown(e: Export, path: str, fonts: Fonts, out: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+priv fn export_shown(e: Export, path: str, fonts: Fonts, out: str) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
     let dir = "$out.parts"
     let over = std.sync.Atomic.new(false)
+    let done = std.sync.Atomic.new(0u64)
     let result: Option<SceneError> = scope {
-        let film = fork { export_guarded(e, path, fonts, dir, out, over) }
-        show_progress(e, dir, over)
+        let film = fork { export_guarded(e, path, fonts, dir, out, done, over) }
+        show_progress(e, done, over)
         film.join_ok()
     }
     std.sys.Fs.remove_tree(dir) ?? ()
     if result is .Some(x) { fail SceneError { message: x.message.clone() } }
 }
 
-priv fn export_guarded(e: Export, path: str, fonts: Fonts, dir: str, out: str, over: std.sync.Atomic<bool>) -> Option<SceneError> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } {
+priv fn export_guarded(e: Export, path: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>, over: std.sync.Atomic<bool>) -> Option<SceneError> needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } {
     let wrong: Option<SceneError> = .None
-    try { export_film(e, path, fonts, dir, out)? } catch {
+    try { export_film_counting(e, path, fonts, dir, out, done)? } catch {
         SceneError { message } => { wrong = .Some(SceneError { message }) }
         std.sys.IoError { path: where, .. } => { wrong = .Some(SceneError { message: "Could not write $where" }) }
     }
@@ -134,19 +130,13 @@ priv fn export_guarded(e: Export, path: str, fonts: Fonts, dir: str, out: str, o
     wrong
 }
 
-/// Each worker takes every `jobs`-th part, so a part is finished once the one `jobs` later has begun.
-priv fn show_progress(e: Export, dir: str, over: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn show_progress(e: Export, done: std.sync.Atomic<u64>, over: std.sync.Atomic<bool>) needs { std.sys.Stdio, std.sys.Clock } {
     let live = std.sys.Stdio.is_tty(2i32)
     let began = now_ms()
     let told: u64 = 0
     while !over.load(.Acquire) {
         std.sys.Clock.sleep(std.time.millis(100))
-        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
-        let done: u64 = 0
-        for x in entries {
-            if x.name.starts_with("part") && leading_number(x.name[4..x.name.len()]) >= e.jobs { done += 1 }
-        }
-        let percent = done * 100 / e.segments()
+        let percent = done.load(.Relaxed) * 100 / e.frames
         if percent == told { continue }
         // A terminal gets one line that moves; a log gets a line at each tenth.
         let left = (now_ms() - began) / 1000.0 * (100 - percent).to_f64() / percent.to_f64()

@@ -32,7 +32,7 @@ priv fn make_numbered(path: str, rate: str, frames: u64, more: Vec<str>) -> bool
 }
 
 /// Asks for frames in a mixed order and says which came out wrong. `late` is how many frames after 0 the file starts.
-priv fn wrong_frames(m: Media, file: str, rate: f64, late: u64, order: Vec<u64>, width: u64) -> str needs { std.sys.Process } fails { SceneError } {
+priv fn wrong_frames(m: Media, file: str, rate: f64, late: u64, order: Vec<u64>, width: u64) -> str needs { MediaSys, std.sys.Process } fails { SceneError } {
     let clips = Clips.new()
     defer clips.close()
     let wrong = ""
@@ -47,7 +47,7 @@ priv fn wrong_frames(m: Media, file: str, rate: f64, late: u64, order: Vec<u64>,
 }
 
 test "every seek lands on the numbered frame, in every kind of file" {
-    provide { std.sys.Host } {
+    provide { MediaSys, std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close()?
         let at = dir.path().clone()
@@ -70,7 +70,7 @@ test "every seek lands on the numbered frame, in every kind of file" {
 }
 
 test "a file cut without re-encoding starts at its cut" {
-    provide { std.sys.Host } {
+    provide { MediaSys, std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close()?
         let at = dir.path().clone()
@@ -102,7 +102,7 @@ test "uneven frame rates, ends and loops follow the times in the file" {
 }
 
 test "colours and transparency arrive as they were" {
-    provide { std.sys.Host } {
+    provide { MediaSys, std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close()?
         let at = dir.path().clone()
@@ -122,7 +122,7 @@ test "colours and transparency arrive as they were" {
 }
 
 test "a sound keeps its place beside the picture" {
-    provide { std.sys.Host } {
+    provide { MediaSys, std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close()?
         let at = dir.path().clone()

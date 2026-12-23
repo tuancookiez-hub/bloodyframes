@@ -2,7 +2,7 @@
 namespace bloodyframes
 
 /// `still SCENE [TIME] [OUT.png]`.
-priv fn still(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
+priv fn still(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
     let path = scene_path(a, "still SCENE [TIME] [OUT.png]")?
     let m = Media.open(media_of(path), reading_ffmpeg(a))
     defer m.close()
@@ -22,7 +22,7 @@ priv fn still(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.P
 }
 
 /// `paint_frame`, with a mistake in the scene told in words.
-priv fn paint_told(r: Reel, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter, frame: u64, path: str) needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn paint_told(r: Reel, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter, frame: u64, path: str) needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     paint_frame(r, mut fonts, mut clips, m, mut p, frame) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
 }
 
@@ -32,7 +32,7 @@ priv fn make_folder_for(out: str) needs { std.sys.Fs } fails { std.sys.IoError }
 }
 
 /// `svg SCENE [TIME]`: the frame as the scene wrote it.
-priv fn print_svg(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+priv fn print_svg(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
     let path = scene_path(a, "svg SCENE [TIME]")?
     let m = Media.open(media_of(path), reading_ffmpeg(a))
     defer m.close()
@@ -52,7 +52,7 @@ priv fn frames_across(from: u64, to: u64, count: u64) -> Vec<u64> {
 }
 
 /// `strip SCENE [RANGE]`: many frames on one labelled sheet.
-priv fn strip(a: Args) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
+priv fn strip(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
     let path = scene_path(a, "strip SCENE [RANGE]")?
     let m = Media.open(media_of(path), reading_ffmpeg(a))
     defer m.close()

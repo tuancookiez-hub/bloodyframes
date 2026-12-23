@@ -131,15 +131,15 @@ export const film = ({ W, H, titles, size, text, caption, step, row, code, piece
         ))}
         {wet(p, { soft: 12, ripple: (x, y) => 1.2 * Math.sin(x * 0.05 + y * 0.04 + t * 3) })}
         <Fade show={close}><Label words="FILM.MP4" x={MID - 88} y={joined + high + 58} size={34} seed={4} show={close} /></Fade>
-        <Caption t={t} words="each worker draws and encodes|its own seconds." />
-        <Caption t={t} from={3.3} line={1} words="then the pieces are joined|into one film." />
+        <Caption t={t} words="several workers draw frames|at the same time." />
+        <Caption t={t} from={3.3} line={1} words="one encoder puts them in order,|and that is the film." />
       </>
     )
   }
 
   const Race = ({ t }) => {
     const { small, x, names, second, high, gap, groups, notes } = race
-    const p = pool(x - 12, groups[0].y - 12, Math.max(races.gpu.ours, races.circles.ours) * second + 40, groups[1].y - groups[0].y + high + 50, 3)
+    const p = pool(x - 12, groups[0].y - 12, Math.max(races.gpu.ours, races.processor.ours) * second + 40, groups[1].y - groups[0].y + high + 50, 3)
     const drawn = groups.map(({ words, y, times, from, long }) => {
       const clock = clamp((t - from) / long) * Math.max(times.ours, times.theirs), over = t > from + long
       const bar = (mine, top) => {
@@ -162,7 +162,7 @@ export const film = ({ W, H, titles, size, text, caption, step, row, code, piece
         {notes.map(([words, y]) => <Mono words={words} x={MID} y={y} size={text * 0.85} fill={ink.quiet} anchor="middle" />)}
         {drawn}
         {wet(p, { soft: 11, ripple: (a, b) => 1.5 * Math.sin(a * 0.05 + b * 0.05 + t * 3) })}
-        <Caption t={t} from={4.1} words="the second scene suits us:|hidden circles are skipped." />
+        <Caption t={t} from={4.1} words="the same film, the same PC.|seven rounds, seven wins." />
       </>
     )
   }
@@ -214,7 +214,7 @@ export const film = ({ W, H, titles, size, text, caption, step, row, code, piece
 
 export default film({
   W: 960, H: 540, size: 56, text: 26, caption: 474,
-  titles: [['A VIDEO IS A ROW OF PICTURES'], ['YOU WRITE ONE FUNCTION'], ['SAVE IT. SEE IT.'], ['MANY PIECES AT ONCE'], ['ONE RACE TIED, ONE WON']],
+  titles: [['A VIDEO IS A ROW OF PICTURES'], ['YOU WRITE ONE FUNCTION'], ['SAVE IT. SEE IT.'], ['MANY FRAMES AT ONCE'], ['FASTER THAN FFRAMES']],
   row: { screen: { x: 300, y: 118, width: 360 }, y: 350, across: 8, wide: 106, gap: 6 },
   code: {
     editor: { x: 48, y: 132, width: 500, size: 23 }, screen: { x: 576, y: 132, width: 336 },
@@ -222,8 +222,8 @@ export default film({
   },
   pieces: { text: 22, x: 48, left: 190, wide: 728, top: 130, down: 66, high: 52 },
   race: {
-    small: 22, names: 48, x: 222, second: 17, high: 38, gap: 8, notes: [['seconds to export. middle of five runs, busy PC, RTX 3070', 128]],
-    groups: [{ words: 'an ordinary film, 28 s long', y: 188, times: races.gpu, from: 0.7, long: 1.2 }, { words: '99,000 circles at 4K', y: 332, times: races.circles, from: 2.3, long: 1.6 }],
+    small: 22, names: 48, x: 222, second: 34, high: 38, gap: 8, notes: [['seconds to export. middle of seven runs, busy PC, RTX 3070', 128]],
+    groups: [{ words: 'a real film, encoded on the graphics card', y: 188, times: races.gpu, from: 0.7, long: 1.2 }, { words: 'the same film, encoded with x264', y: 332, times: races.processor, from: 2.3, long: 1.6 }],
   },
   end: { lines: ['BLOODYFRAMES'], high: 118, top: 250, leading: 0, notes: [['videos from code. a rewrite of fframes, in Blood.', 410, ink.text], ['early work. Windows first. MIT licence.', 456, ink.quiet]] },
 })

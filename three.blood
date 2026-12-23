@@ -7,7 +7,7 @@ priv fn three_picture(spec: str, m: Media) -> Picture needs { ScriptSys, std.sys
 }
 
 /// The same for scenes whose surfaces show films too.
-priv fn three_film(spec: str, m: Media, mut clips: Clips) -> Picture needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn three_film(spec: str, m: Media, mut clips: Clips) -> Picture needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     three_drawn(spec, m.dir, { name => try { .Ok(clips.picture(m, name)?) } catch { SceneError { message } => .Err(message) } })?
 }
 

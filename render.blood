@@ -30,12 +30,12 @@ pub fn scene_markup(id: u64, index: u64, mut fonts: Fonts, m: Media) -> str need
 }
 
 /// Records frame `index` of a loaded scene, over the whole canvas of the painter whatever its size.
-pub fn record_frame(id: u64, info: SceneInfo, index: u64, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter) needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+pub fn record_frame(id: u64, info: SceneInfo, index: u64, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter) needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     record_markup(scene_markup(id, index, mut fonts, m)?, info, index, fonts, mut clips, m, mut p)?
 }
 
 /// Records a frame from its markup.
-priv fn record_markup(markup: str, info: SceneInfo, index: u64, fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter) needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn record_markup(markup: str, info: SceneInfo, index: u64, fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter) needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let doc = sized(markup, info, p.canvas.width, p.canvas.height)
     let tree = Tree.parse(doc) catch { _ => { fail SceneError { message: "Frame $index is not valid SVG" } } }
     while p.album.spare.len() > 0 { clips.reuse(p.album.spare.try_pop() ?? []) }

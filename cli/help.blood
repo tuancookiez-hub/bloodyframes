@@ -37,12 +37,12 @@ priv fn help_text(command: str) -> str {
               --crf 18                quality instead of a bitrate, with --preset slow and the like
               --silent                without the scene's sound
               --encoder auto          or nvenc (NVIDIA), x264
-              --draw auto             or card, processor
-              --jobs N                parts drawn at once
+              --draw processor        or card, for very many plain shapes
+              --jobs N                frames drawn at once
               --ffmpeg PATH           otherwise FFMPEG, then the one on PATH
 
             The ending of OUT chooses the kind of file: .mp4, .mov, .mkv, .webm, .gif, .webp, or .png
-            pictures. auto uses the graphics card when there is one with room, and the processor otherwise.
+            pictures. auto encodes on the graphics card when there is one with room, and on the processor otherwise.
 
             """,
         "still" => """

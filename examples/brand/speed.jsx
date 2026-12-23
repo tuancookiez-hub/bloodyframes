@@ -37,11 +37,10 @@ export const speed = ({ width, height, left, x, scale, bar, gap, text, big, grou
 })
 
 export default speed({
-  width: 1280, height: 716, left: 48, x: 260, scale: 25, bar: 46, gap: 10, text: 25, big: 38, title: 'SECONDS TO EXPORT, SHORTER IS BETTER',
+  width: 1280, height: 542, left: 48, x: 260, scale: 46, bar: 46, gap: 10, text: 25, big: 38, title: 'SECONDS TO EXPORT, SHORTER IS BETTER',
   groups: [
-    { words: 'an ordinary film, encoded on the graphics card', y: 132, times: races.gpu },
+    { words: 'a real film, encoded on the graphics card', y: 132, times: races.gpu },
     { words: 'the same film, encoded with x264', y: 306, times: races.processor },
-    { words: 'a stress test: 99,000 circles at 4K, on the graphics card', y: 480, times: races.circles },
   ],
-  notes: [['the film: 28 s, 1080x1920, 836 frames, with captions, footage and sound.', 636], ['middle of five runs on a busy PC with an RTX 3070.', 670]],
+  notes: [['the film: 28 s, 1080x1920, 836 frames, with captions, footage and sound.', 462], ['middle of seven runs on a busy PC with an RTX 3070.', 496]],
 })

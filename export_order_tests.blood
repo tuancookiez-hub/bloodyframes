@@ -1,0 +1,52 @@
+/// A whole export: many workers, shared decoders and one encoder must still give every frame in its place.
+namespace bloodyframes
+
+priv const ORDER_SCENE: str = "import { Clip } from 'bloodyframes'\nconst c = new Clip('n.mp4')\n"
+
+/// The frames the scene shows: forwards, a jump back, forwards again.
+priv fn order_shown(n: u64) -> u64 { if n < 70 { n + 40 } else { n - 60 } }
+
+priv fn order_export(dir: str, body: str, frames: u64, options: Vec<str>) -> str needs { MediaSys, ScriptSys, GpuSys, std.tasks.Tasks, std.sys.Fs, std.sys.Process } {
+    try {
+        std.sys.write_text("$dir/s.jsx", "${ORDER_SCENE}export default { fps: 30, width: 256, height: 32, duration: ${frames.to_f64() / 30.0}, render: (f) => { $body } }")?
+        let e = Export { width: 256, height: 32, fps: 30, first: 0, frames, media: dir.clone(), jobs: 6, bitrate: "", options: options.clone(), matrix: .Bt601 }
+        export_film(e, "$dir/s.jsx", Fonts { list: [] }, "$dir/parts", "$dir/out.mp4")?
+        ""
+    } catch { SceneError { message } => message, std.sys.IoError { path, .. } => path }
+}
+
+test "every frame of an export is in its place, also around cuts in a clip" {
+    provide { MediaSys, ScriptSys, GpuSys, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            assert make_numbered("$at/n.mp4", "30", 150, ["-c:v", "libx264", "-g", "60", "-bf", "3", "-qp", "5"])
+            let said = order_export(at, "const n = f.index; const k = n < 70 ? n + 40 : n - 60; return <image href={'n.mp4#t=' + k / 30} width=\"256\" height=\"32\"/>", 140, ["-qp", "5"])
+            assert said == ""
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            assert m.clip("out.mp4")?.frames() == 140
+            let clips = Clips.new()
+            defer clips.close()
+            let wrong = ""
+            for n in 0u64..140 {
+                let .Some(f) = clips.picture(m, "out.mp4#t=${n.to_f64() / 30.0}&w=256")? else { wrong.push(" $n missing;"); continue }
+                if frame_number(f.pixels, 256) != order_shown(n) { wrong.push(" $n shows ${frame_number(f.pixels, 256)};") }
+            }
+            assert wrong == ""
+        }
+    }
+}
+
+test "a mistake in the middle of a film ends the export and is told" {
+    provide { MediaSys, ScriptSys, GpuSys, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            assert order_export(at, "if (f.index === 50) throw new Error('frame fifty'); return <rect width=\"9\" height=\"9\"/>", 90, []).contains("frame fifty")
+            assert order_export(at, "return <rect width=\"9\" height=\"9\"/>", 90, ["-preset", "nonsense"]) != ""
+        }
+    }
+}

@@ -21,13 +21,13 @@ An independent project, not affiliated with the Blood or fframes teams.
   <source media="(prefers-reduced-motion: reduce) and (max-width: 640px)" srcset="docs/assets/explainer-mobile.png">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/explainer.png">
   <source media="(max-width: 640px)" srcset="docs/assets/explainer-mobile.webp">
-  <img src="docs/assets/explainer.webp" width="100%" alt="Silent film in five steps. A video is a row of pictures: eight pictures of a runner, shown quickly, run. You write one function: a frame number goes in, a picture comes out. Save a change and the preview shows it, with no build step. Four workers each draw and encode their own seconds, and the pieces are joined into one film. Two races against fframes: a tie at an ordinary film, and bloodyframes is faster at a stress test that suits it. The numbers are in the table under Speed.">
+  <img src="docs/assets/explainer.webp" width="100%" alt="Silent film in five steps. A video is a row of pictures: eight pictures of a runner, shown quickly, run. You write one function: a frame number goes in, a picture comes out. Save a change and the preview shows it, with no build step. Several workers draw frames at the same time, and one encoder puts them in order into one film. A race against fframes: bloodyframes exports the same film faster, on the graphics card and with x264. The numbers are in the table under Speed.">
 </picture>
 
 1. A video is a row of pictures.
 2. You write one function. A frame number goes in, a picture comes out.
 3. Save a change and the preview shows it. There is nothing to compile.
-4. The film is cut into pieces, and several are drawn and encoded at once.
+4. Several frames are drawn at once, and one encoder puts them in order.
 
 This film, the banner and every other picture on this page are bloodyframes scenes. Their code is in [`examples/brand`](examples/brand).
 
@@ -102,26 +102,24 @@ More to copy from: [`hello`](examples/hello/scene.jsx) moves things, [`scenes`](
 
 ## Speed
 
-As fast as fframes at an ordinary film, and faster at one stress test.
+About 1.3 times as fast as fframes at a real film.
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/assets/speed-mobile.png">
-  <img src="docs/assets/speed.png" width="100%" alt="Bar chart of export times, shorter is better. An ordinary film is close to a tie, with graphics card encoding and with x264. bloodyframes is faster at the stress test of 99,000 circles. The table below has the numbers.">
+  <img src="docs/assets/speed.png" width="100%" alt="Bar chart of export times, shorter is better. bloodyframes is faster than fframes at the same film, with graphics card encoding and with x264. The table below has the numbers.">
 </picture>
 
 <!-- The numbers are here and in examples/brand/numbers.js, nowhere else. Change both, then draw speed and explainer again. -->
 
 | Seconds to export | bloodyframes | fframes |
 |---|---|---|
-| Ordinary film, encoded on the graphics card | 9.8 | 8.7 |
-| Ordinary film, encoded with x264 | 17.3 | 16.7 |
-| Stress test, drawn and encoded on the graphics card | **8.2** | 25.8 |
-| From an edit to a new still of the ordinary film | about 0.2, no build | not measured |
+| A real film, encoded on the graphics card | **6.0** | 7.8 |
+| The same film, encoded with x264 | **10.7** | 13.9 |
+| From an edit to a new still of that film | about 0.2, no build | not measured |
 
-- **The ordinary film** is 28 s long, 1080x1920, 836 frames, with captions, footage and sound. Each won some rounds: call it
-  a tie. fframes was handed its frames as finished SVG, which gave it a small head start.
-- **The stress test** is fframes' own: 99,000 circles at 4K, 300 frames. It suits bloodyframes, which skips hidden circles.
-- **Each time is the middle of five runs,** on a busy 6-core desktop PC with an RTX 3070. In the film race the two took turns.
+- **The film** is a real one: 1080x1920, 836 frames, with captions, footage and sound. bloodyframes won all
+  seven rounds, both ways, although fframes was handed its frames as finished SVG, a small head start.
+- **Each time is the middle of seven runs,** on a busy 6-core desktop PC with an RTX 3070. The two took turns.
 - **This compares two designs, not two languages.** The code that draws on the graphics card is C.
 
 ## Install
@@ -210,28 +208,28 @@ Then make the film and tell me where it is:
 - **Your scene runs in QuickJS,** a small JavaScript engine inside `bf.exe`. That is why nothing has to be compiled.
 - **SVG is the only thing that passes between a scene and the renderer,** so you can write what you already know.
 - **Shapes are written down first and drawn later.** Circles that others cover completely are skipped.
-- **The film is cut into pieces of 60 frames.** Each worker draws and encodes some of them, and FFmpeg joins them without encoding again.
+- **Workers draw frames at the same time, and one FFmpeg encodes them in order.** Clips are opened before the film reaches them.
 
 ## Limits
 
 - It is version 0.1.0, and Blood itself is an early pre-alpha. Expect both to change.
-- A frame must depend only on its number. Pieces are drawn at the same time and out of order.
+- A frame must depend only on its number. Frames are drawn at the same time and out of order.
 - SVG it does not know is left out without a warning.
 - Width and height must be even.
 - Only NVIDIA cards can draw SVG or encode. Shaders and 3D run on any card with OpenGL 3.3.
 - JavaScript that computes many points in each frame is slow. Use a shader for that.
 - When a clip starts in the middle of a long recording, the preview can stand still for a moment.
-- On the graphics card, plain shapes are drawn fastest. Gradients, masks and filters are still drawn by the processor.
+- Drawing on the graphics card (`--draw card`) only pays off with a great many plain shapes. Gradients, masks and filters are still drawn by the processor.
 
 ## Developing
 
 - After changing `runtime/*.js`, run `python tools/embed.py`. After changing `gpu_kernel.c`, run `python tools/kernel.py`.
 - To draw the pictures on this page again, see [`examples/brand`](examples/brand/README.md).
-- The stress test: `./bf.exe bench export FONT.ttf 300 out path/to/ffmpeg.exe nvenc gpu 4`
+- fframes' speed test with 99,000 circles: `./bf.exe bench export FONT.ttf 300 out path/to/ffmpeg.exe nvenc gpu 4`
 
 ## Credits
 
-- [fframes](https://github.com/dmtrKovalenko/fframes) by Dmitriy Kovalenko (MIT): the design, the colour conversion and the stress test.
+- [fframes](https://github.com/dmtrKovalenko/fframes) by Dmitriy Kovalenko (MIT): the design, the colour conversion and a speed test.
 - [QuickJS-ng](https://github.com/quickjs-ng/quickjs) (MIT) runs the scenes.
 - [lottie-web](https://github.com/airbnb/lottie-web) (MIT): the formulas in `runtime/lottie.js`.
 - [Blood](https://github.com/anomalyco/blood) by Anomaly: the language, and its `svg`, `image` and `xml` packages. The look of this page follows

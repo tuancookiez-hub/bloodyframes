@@ -10,7 +10,7 @@ priv const NEAR: u64 = 24
 /// Decoders one worker keeps running.
 priv const MOST: u64 = 6
 /// Frames a decoder keeps when several workers share it: they ask slightly out of order.
-priv const SHARED: u64 = 20
+priv const SHARED: u64 = 40
 /// Bytes of frames kept while a clip plays backwards.
 priv const KEEP: u64 = 256 << 20
 
@@ -18,7 +18,7 @@ priv const KEEP: u64 = 256 << 20
 priv struct Kept { frame: u64, pixels: Vec<u8> }
 
 priv linear struct Reader {
-    child: std.sys.ReadPipeChild,
+    child: Tool,
     file: u64,
     width: u64,
     height: u64,
@@ -27,20 +27,19 @@ priv linear struct Reader {
     /// The frame that comes out of the pipe next, and the one last asked for.
     next: u64,
     last: u64,
-    waiting: std.bytes.Bytes,
     kept: Vec<Kept>,
     /// How many passed frames to hold on to. 0: only the last one.
     hold: u64,
     used: u64,
 }
 
-pub linear struct Clips { priv files: Vec<(str, ClipIndex)>, priv readers: Vec<Reader>, priv clock: u64, priv spare: Vec<Vec<u8>>, priv mode: Sharing, priv rested: u64 }
+pub linear struct Clips { priv files: Vec<(str, ClipIndex)>, priv readers: Vec<Reader>, priv clock: u64, priv spare: Vec<Vec<u8>>, priv raw: Vec<u8>, priv mode: Sharing, priv rested: u64 }
 
 /// Whose decoders these are: this worker's own, those of all workers, or a stand-in that asks the ones in `Media`.
 @derive(Copy, Eq, Show)
 priv enum Sharing { Own, Pool, Asks }
 
-pub fn Clips.new() -> Clips { Clips { files: [], readers: Vec.new_linear<Reader>(), clock: 0, spare: [], mode: .Own, rested: 0 } }
+pub fn Clips.new() -> Clips { Clips { files: [], readers: Vec.new_linear<Reader>(), clock: 0, spare: [], raw: [], mode: .Own, rested: 0 } }
 
 /// Uses the decoders kept in `Media`, so that workers who draw neighbouring frames of a clip decode it once.
 pub fn Clips.shared() -> Clips { let c = Clips.new(); c.mode = .Asks; c }
@@ -50,8 +49,8 @@ priv fn clip_pool() -> Clips { let c = Clips.new(); c.mode = .Pool; c }
 /// Hands back the pixels of an earlier picture, whose memory the next one can use.
 pub fn Clips.reuse(mut c: Clips, move pixels: Vec<u8>) { if c.spare.len() < 4 { c.spare.push(move pixels) } }
 
-pub fn Clips.close(move c: Clips) needs { std.sys.Process } {
-    let Clips { files: _, readers, clock: _, spare: _, mode: _, rested: _ } = move c
+pub fn Clips.close(move c: Clips) needs { MediaSys, std.sys.Process } {
+    let Clips { files: _, readers, clock: _, spare: _, raw: _, mode: _, rested: _ } = move c
     while readers.len() > 0 {
         let r = Vec.pop_linear<Reader>(mut readers) catch { _ => { break } }
         stop_reader(move r)
@@ -59,10 +58,13 @@ pub fn Clips.close(move c: Clips) needs { std.sys.Process } {
     Vec.drain_with(move readers) { move r => stop_reader(move r) }
 }
 
-priv fn stop_reader(move r: Reader) needs { std.sys.Process } {
-    let Reader { child, file: _, width: _, height: _, plain: _, next: _, last: _, waiting: _, kept: _, hold: _, used: _ } = move r
-    std.sys.ReadPipeChild.abort(move child)
+priv fn stop_reader(move r: Reader) needs { MediaSys, std.sys.Process } {
+    let Reader { child, file: _, width: _, height: _, plain: _, next: _, last: _, kept: _, hold: _, used: _ } = move r
+    child.abort()
 }
+
+/// A frame as the shared decoders give it: whoever asked turns it into colours, outside their lock.
+priv struct RawFrame { width: u64, height: u64, plain: Option<YuvMatrix>, opaque: bool, pixels: Vec<u8> }
 
 /// `FILE#t=SECONDS`, then optional `&w=WIDTH` and `&loop=SECONDS`.
 priv struct ClipName { file: str, second: f64, width: u64, loop_from: Option<f64> }
@@ -81,9 +83,39 @@ priv fn clip_name(name: str) -> Option<ClipName> {
 }
 
 /// The picture for a name made of a file and a second. `None` for other names and past the end of the file.
-pub fn Clips.picture(mut c: Clips, m: Media, name: str) -> Option<Footage> needs { std.sys.Process } fails { SceneError } {
+pub fn Clips.picture(mut c: Clips, m: Media, name: str) -> Option<Footage> needs { MediaSys, std.sys.Process } fails { SceneError } {
     let .Some(want) = clip_name(name) else { return .None }
-    if c.mode is .Asks { return m.pool.with_try { mut all => all.picture(m, name)? } }
+    if c.mode is .Asks {
+        let memory = std.mem.replace(mut c.raw, [])
+        let given: Option<RawFrame> = m.pool.with_try { mut all => all.raw_frame(m, want, move memory)? }
+        let .Some(f) = given else { return .None }
+        let RawFrame { width, height, plain, opaque, pixels: raw } = move f
+        let pixels = unpack(width, height, plain, raw, c.spare.try_pop() ?? [])
+        c.raw = move raw
+        if !opaque { premultiply(mut pixels.slice_mut(0, pixels.len())) }
+        return .Some(Footage { width, height, pixels: move pixels })
+    }
+    let .Some((at, frame, opaque)) = c.find(m, want)? else { return .None }
+    let kept = reach_frame(mut c.readers[at], frame) catch { _ => { fail SceneError { message: "Cannot decode frame $frame of ${want.file}" } } }
+    let (width, height) = (c.readers[at].width, c.readers[at].height)
+    let pixels = unpack(width, height, c.readers[at].plain, c.readers[at].kept[kept].pixels, c.spare.try_pop() ?? [])
+    if !opaque { premultiply(mut pixels.slice_mut(0, pixels.len())) }
+    .Some(Footage { width, height, pixels: move pixels })
+}
+
+/// A copy of a frame just as it came from the decoder, in `memory`.
+priv fn Clips.raw_frame(mut c: Clips, m: Media, want: ClipName, move memory: Vec<u8>) -> Option<RawFrame> needs { MediaSys, std.sys.Process } fails { SceneError } {
+    let .Some((at, frame, opaque)) = c.find(m, want)? else { return .None }
+    let kept = reach_frame(mut c.readers[at], frame) catch { _ => { fail SceneError { message: "Cannot decode frame $frame of ${want.file}" } } }
+    refill(mut memory, c.readers[at].kept[kept].pixels)
+    .Some(RawFrame { width: c.readers[at].width, height: c.readers[at].height, plain: c.readers[at].plain, opaque, pixels: move memory })
+}
+
+/// Starts the decoder for a picture that will be wanted soon.
+pub fn Clips.open_early(mut c: Clips, m: Media, want: ClipName) needs { MediaSys, std.sys.Process } { let _ = (try c.find(m, want)).ok() }
+
+/// The decoder for a picture, the number of its frame, and whether the file is opaque. `None` past the end of the file.
+priv fn Clips.find(mut c: Clips, m: Media, want: ClipName) -> Option<(u64, u64, bool)> needs { MediaSys, std.sys.Process } fails { SceneError } {
     let file = c.files.len()
     for i in 0..c.files.len() { if c.files[i].0 == want.file { file = i } }
     if file == c.files.len() { c.files.push((want.file.clone(), m.clip(want.file)?)) }
@@ -94,13 +126,11 @@ pub fn Clips.picture(mut c: Clips, m: Media, name: str) -> Option<Footage> needs
     c.clock += 1
     let at = c.reader_for(m, file, width, height, frame) catch { _ => { fail SceneError { message: "ffmpeg did not start for ${want.file}" } } }
     c.readers[at].used = c.clock
-    let pixels = take_frame(mut c.readers[at], frame, c.spare.try_pop() ?? []) catch { _ => { fail SceneError { message: "Cannot decode frame $frame of ${want.file}" } } }
-    if !c.files[file].1.opaque { premultiply(mut pixels.slice_mut(0, pixels.len())) }
-    .Some(Footage { width, height, pixels: move pixels })
+    .Some((at, frame, c.files[file].1.opaque))
 }
 
 /// The decoder to ask for `frame`: one that has it or is about to, else a new one.
-priv fn Clips.reader_for(mut c: Clips, m: Media, file: u64, width: u64, height: u64, frame: u64) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn Clips.reader_for(mut c: Clips, m: Media, file: u64, width: u64, height: u64, frame: u64) -> u64 needs { MediaSys, std.sys.Process } fails { std.sys.IoError } {
     let (oldest, back): (u64, bool) = (0, false)
     for i in 0..c.readers.len() {
         let r = c.readers[i]
@@ -112,10 +142,12 @@ priv fn Clips.reader_for(mut c: Clips, m: Media, file: u64, width: u64, height: 
         if frame < r.last && r.last - frame <= NEAR { oldest = i; back = true; break }
     }
     let room = std.num.clamp<u64>(KEEP / (width * height * 4), 1, NEAR + 1)
-    let first = if back && frame + 1 >= room { frame + 1 - room } else if back { 0 } else { frame }
-    let fresh = start_reader(m, c.files[file].1, file, width, height, first)?
-    if back { fresh.last = frame }
-    if c.mode is .Pool { fresh.hold = std.num.clamp<u64>(KEEP / 2 / (width * height * 4), 2, SHARED) }
+    // Workers who share it do not start in order: somebody will want the frames just before this one.
+    let hold = if c.mode is .Pool { std.num.clamp<u64>(KEEP / 2 / (if width == c.files[file].1.width && c.files[file].1.plain.is_some() { yuv420_len(width, height) } else { width * height * 4 }), 2, SHARED) } else { 0 }
+    let early = std.num.min<u64>(if back { room - 1 } else { hold / 2 }, frame)
+    let fresh = start_reader(m, c.files[file].1, file, width, height, frame - early)?
+    if early > 0 { fresh.last = frame }
+    fresh.hold = hold
     if !back && c.readers.len() < MOST {
         Vec.push_linear<Reader>(mut c.readers, move fresh)
         return c.readers.len() - 1
@@ -124,7 +156,7 @@ priv fn Clips.reader_for(mut c: Clips, m: Media, file: u64, width: u64, height: 
     oldest
 }
 
-priv fn start_reader(m: Media, i: ClipIndex, file: u64, width: u64, height: u64, frame: u64) -> Reader needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn start_reader(m: Media, i: ClipIndex, file: u64, width: u64, height: u64, frame: u64) -> Reader needs { MediaSys, std.sys.Process } fails { std.sys.IoError } {
     let args: Vec<str> = []
     for a in ["-nostdin", "-loglevel", "error", "-threads", "4"] { args.push(a.clone()) }
     if i.decoder != "" { args.push("-c:v"); args.push(i.decoder.clone()) }
@@ -136,8 +168,8 @@ priv fn start_reader(m: Media, i: ClipIndex, file: u64, width: u64, height: u64,
     let filter = if plain is .Some(_) { "format=yuv420p" } else { "scale=$width:$height:flags=bicubic+accurate_rnd+full_chroma_int${i.matrix},format=rgba" }
     if !seek && frame > 0 { filter = "trim=start_frame=$frame,$filter" }
     for a in ["-map", "0:V:0", "-vf", filter, "-fps_mode", "passthrough", "-f", "rawvideo", "-"] { args.push(a.clone()) }
-    let child = ffmpeg_reader(m.ffmpeg, args)?
-    Reader { child: move child, file, width, height, plain, next: frame, last: frame, waiting: std.bytes.Bytes.with_capacity(width * height * 4 + (1 << 16)), kept: [], hold: 0, used: 0 }
+    let child = Tool.start(m.ffmpeg, args, false)?
+    Reader { child: move child, file, width, height, plain, next: frame, last: frame, kept: [], hold: 0, used: 0 }
 }
 
 /// Makes `v` a copy of `from`, in the memory it has when that is enough.
@@ -147,21 +179,21 @@ priv fn refill(mut v: Vec<u8>, from: [u8]) {
 }
 
 /// Puts the frame that starts `raw` into `out` as RGBA.
-priv fn unpack(r: Reader, raw: [u8], move out: Vec<u8>) -> Vec<u8> {
-    let n = r.width * r.height * 4
-    if r.plain is .Some(matrix) {
+priv fn unpack(width: u64, height: u64, plain: Option<YuvMatrix>, raw: [u8], move out: Vec<u8>) -> Vec<u8> {
+    let n = width * height * 4
+    if plain is .Some(matrix) {
         if out.len() != n { out.clear(); out.resize_u8(n, 0u8) }
-        yuv420_to_rgba(raw, r.width, r.height, matrix, mut out.slice_mut(0, n))
+        yuv420_to_rgba(raw, width, height, matrix, mut out.slice_mut(0, n))
     } else {
         refill(mut out, raw[0..n])
     }
     out
 }
 
-/// Reads on to `frame` and returns it, in the memory of `out`. Keeps it, and when the reader started
-/// early, everything on the way.
-priv fn take_frame(mut r: Reader, frame: u64, move out: Vec<u8>) -> Vec<u8> needs { std.sys.Process } fails { std.sys.IoError } {
-    for i in 0..r.kept.len() { if r.kept[i].frame == frame { r.last = frame; return unpack(r, r.kept[i].pixels, move out) } }
+/// Reads on to `frame` and gives its place among the kept ones. When the reader started early, everything on
+/// the way is kept too.
+priv fn reach_frame(mut r: Reader, frame: u64) -> u64 needs { MediaSys, std.sys.Process } fails { std.sys.IoError } {
+    for i in 0..r.kept.len() { if r.kept[i].frame == frame { r.last = frame; return i } }
     let backwards = r.next < frame && r.last == frame
     let size = if r.plain is .Some(_) { yuv420_len(r.width, r.height) } else { r.width * r.height * 4 }
     // Memory of a frame that is no longer needed.
@@ -171,24 +203,16 @@ priv fn take_frame(mut r: Reader, frame: u64, move out: Vec<u8>) -> Vec<u8> need
         r.kept.clear()
     }
     while true {
-        while r.waiting.len() < size {
-            if std.sys.ReadPipeChild.read_some(mut r.child, mut r.waiting)? == 0 { fail std.sys.io(.Invalid, "ffmpeg") }
-        }
+        if r.hold > 0 && r.kept.len() >= r.hold { let gone = r.kept.remove(0) catch { _ => Kept { frame: 0, pixels: [] } }; old = gone.pixels }
+        let raw = std.mem.replace(mut old, [])
+        if raw.len() != size { raw.clear(); raw.resize_u8(size, 0u8) }
+        if r.child.read(mut raw.slice_mut(0, size)) < size { fail std.sys.io(.Invalid, "ffmpeg") }
         let now = r.next
         r.next += 1
-        if now == frame || backwards || r.hold > 0 {
-            if r.hold > 0 && r.kept.len() >= r.hold { let gone = r.kept.remove(0) catch { _ => Kept { frame: 0, pixels: [] } }; old = gone.pixels }
-            let raw = std.mem.replace(mut old, [])
-            refill(mut raw, r.waiting.view_of()[0..size])
-            r.kept.push(Kept { frame: now, pixels: move raw })
-        }
-        let rest: Vec<u8> = []
-        refill(mut rest, r.waiting.view_of()[size..r.waiting.len()])
-        r.waiting.clear()
-        r.waiting.push_bytes(rest)
+        if now == frame || backwards || r.hold > 0 { r.kept.push(Kept { frame: now, pixels: move raw }) } else { old = move raw }
         if now == frame {
             r.last = frame
-            return unpack(r, r.kept[r.kept.len() - 1].pixels, move out)
+            return r.kept.len() - 1
         }
     }
     fail std.sys.io(.Invalid, "ffmpeg")

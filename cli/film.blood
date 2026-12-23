@@ -72,7 +72,7 @@ priv fn sized(doc: str, info: SceneInfo, w: u64, h: u64) -> str {
 }
 
 /// Draws frame `index` onto all of `p`, whatever its size.
-priv fn paint_frame(r: Reel, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter, index: u64) needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn paint_frame(r: Reel, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter, index: u64) needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     record_frame(r.id, r.info, index, mut fonts, mut clips, m, mut p)?
     p.flush()
 }
