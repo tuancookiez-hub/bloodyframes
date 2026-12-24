@@ -562,12 +562,12 @@ function take(news) {
     asking = new Map()
     broken.clear()
     Object.assign(pace, { down: 0, stride: 1, took: 0, easy: 0, hard: 0, seen: 0 })
-    $('facts').textContent = `${scene.width} x ${scene.height}, ${scene.fps} fps, ${time(length())}`
     layTimeline()
     if (!view.zoom) fit(); else place()
     if (fresh) { clock.at = news.start / scene.fps; if (!news.paused) start() } else if (!clock.playing) clock.at = clamp(was, 0, scene.frames - 1) / scene.fps
     fillParts()
   }
+  $('facts').textContent = news.compiling ? 'Compiling the scene' : scene ? `${scene.width} x ${scene.height}, ${scene.fps} fps, ${time(length())}` : ''
   if (news.sound !== sound.version) sound.load(news.sound)
   layTracks(news.tracks)
   showMistake()

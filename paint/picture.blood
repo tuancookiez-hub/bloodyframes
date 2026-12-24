@@ -138,17 +138,17 @@ priv fn keep_file(mut p: Painter, name: str, data: Vec<u8>) -> bool {
     }
 }
 
-/// Loads every picture `t` shows and `p` lacks, from `dir` or from the address itself. One that can't
-/// be read is remembered as empty, so it is tried only once.
-priv fn load_pictures(t: Tree, dir: str, mut p: Painter) needs { std.sys.Fs } {
+/// Loads every picture `t` shows and `p` lacks, from `dir` or from the address itself.
+priv fn load_pictures(t: Tree, dir: str, mut p: Painter) needs { std.sys.Fs } fails { SceneError } {
     for name in t.pictures() {
-        if p.has_picture(name) { continue }
-        let data: Option<Vec<u8>> = if name.starts_with("data:") { data_bytes(name) } else {
-            let file = std.text.from_utf8_slice(plain_bytes(name)) ?? ""
-            try std.sys.Fs.read("$dir/$file")
-        }
-        let ok = if data is .Some(d) { keep_file(mut p, name, d) } else { false }
-        if !ok { p.keep_picture(name, Picture { width: 0, height: 0, pixels: [] }) }
+        if name == "" || p.has_picture(name) { continue }
+        let inside = name.starts_with("data:")
+        let file = if inside { "" } else { std.text.from_utf8_slice(plain_bytes(name)) ?? "" }
+        let data: Option<Vec<u8>> = if inside { data_bytes(name) } else { try std.sys.Fs.read("$dir/$file") }
+        let found = data.is_some()
+        let read = if data is .Some(d) { keep_file(mut p, name, d) } else { false }
+        if read { continue }
+        fail SceneError { message: if inside { "A picture inside the scene's own text cannot be read" } else if found { "$file in $dir is not a picture that can be read" } else { "There is no $file in $dir" } }
     }
 }
 

@@ -1,0 +1,86 @@
+/// What only the renderer knows: how large text is, and what is in `media`.
+namespace bf
+
+/// A function that asks the renderer says `needs { bf.Renderer }` after what it returns, and so does every function that calls
+/// it. The answer is there at once, and the same question always has the same one.
+pub service Renderer { fn answer(question: str) -> str; }
+
+/// How a text looks. `family` empty means the first font in `media`. In a picture `$font` writes its attributes, so that a text
+/// is drawn as it was measured: `<text x='0' y='80' $font>`.
+pub struct Font { pub family: str = "", pub size: f64, pub weight: u64 = 400, pub italic: bool = false, pub spacing: f64 = 0.0 }
+
+impl ToSvg for Font {
+    fn write_svg(v: Font, mut b: bf.svg.Builder) {
+        if v.family != "" { b.lit("font-family='"); b.words(v.family); b.lit("' ") }
+        b.lit("font-size='${v.size}' font-weight='${v.weight}'")
+        if v.italic { b.lit(" font-style='italic'") }
+        if v.spacing != 0.0 { b.lit(" letter-spacing='${v.spacing}'") }
+    }
+}
+
+/// A line of broken text, and where it begins, seen from the beginning of the first.
+@derive(std.Json)
+pub struct TextLine { pub text: str, pub width: f64, pub dx: f64, pub dy: f64 }
+
+/// How far letters reach above the line they stand on, and `descent` below it, in the units of the picture.
+@derive(std.Json)
+pub struct Metrics {
+    pub ascent: f64,
+    pub descent: f64,
+    @std.Json(rename: "xHeight") pub x_height: f64,
+    @std.Json(rename: "capHeight") pub cap_height: f64,
+}
+
+/// How wide `text` is, in the units of the picture.
+pub fn Font.width(font: Font, text: str) -> f64 needs { Renderer } { measured<f64>(font, "width", text, "") }
+
+/// `text` broken into lines at most `width` wide. `spread` is the way from one line to the next, in sizes of the font.
+pub fn Font.lines(font: Font, text: str, width: f64, spread: f64 = 1.1) -> Vec<TextLine> needs { Renderer } {
+    measured<Vec<TextLine>>(font, "lines", text, ",\"width\":$width,\"lineHeight\":$spread")
+}
+
+/// `text`, or as much of it as fits into `width`, with an ellipsis.
+pub fn Font.fit(font: Font, text: str, width: f64) -> str needs { Renderer } { measured<str>(font, "fit", text, ",\"width\":$width") }
+
+pub fn Font.metrics(font: Font) -> Metrics needs { Renderer } { measured<Metrics>(font, "metrics", "", "") }
+
+priv fn measured<T: std.Json>(font: Font, ask: str, text: str, more: str) -> T needs { Renderer } {
+    let family = if font.family == "" { "" } else { "\"family\":${std.json.encode(font.family)}," }
+    let answer = Renderer.answer("text {\"ask\":\"$ask\",$family\"size\":${font.size},\"weight\":${font.weight},\"italic\":${font.italic},\"spacing\":${font.spacing},\"text\":${std.json.encode(text)}$more}")
+    std.json.decode<T>(answer) catch { _ => stopped<T>("The text \"$text\" could not be measured: size ${font.size}${more.replace("\"", "").replace(":", " ").replace(",", ", ")}") }
+}
+
+/// The text of a file in `media`.
+pub fn read(file: str) -> str needs { Renderer } { Renderer.answer("read $file") }
+
+/// What a JSON file in `media` holds: `bf.read_json<Voice>("voice.json")`, for a struct with `@derive(std.Json)`.
+pub fn read_json<T: std.Json>(file: str) -> T needs { Renderer } {
+    std.json.decode<T>(read(file)) catch { std.json.Bad { at, field, expected, .. } => {
+        stopped<T>("$file does not hold what the scene expects: $expected${if field is .Some(name) { " for $name" } else { "" }}, at byte $at")
+    } }
+}
+
+@derive(std.Json)
+priv struct Facts { seconds: f64 }
+
+/// How many seconds a sound or a film in `media` lasts.
+pub fn seconds_of(file: str) -> f64 needs { Renderer } {
+    let facts = std.json.decode<Facts>(Renderer.answer("media {\"about\":${std.json.encode(file)}}")) catch { _ => stopped<Facts>("$file has no length") }
+    facts.seconds
+}
+
+/// How loud each pitch of a sound file is in this frame, the lowest first: `size` / 2 numbers. `size` is a power of two. The
+/// numbers are averaged over `smooth` frames before this one and after it.
+pub fn Frame.spectrum(f: Frame, file: str, size: u64 = 256, smooth: u64 = 4) -> Vec<f64> needs { Renderer } {
+    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${f.index},\"fps\":${f.fps},\"size\":$size,\"smooth\":$smooth,\"window\":\"hann\"}")
+    std.json.decode<Vec<f64>>(answer) ?? []
+}
+
+/// Ends the picture with a mistake in your own words. Nothing after it runs.
+pub fn stop(why: str) needs { Renderer } { let _ = Renderer.answer("stop $why") }
+
+/// `stop` where a value is expected: `text.find("x") ?? bf.stopped("There is no x")`.
+pub fn stopped<T>(why: str) -> T needs { Renderer } { stop(why); stopped<T>(why) }
+
+/// Prints a line in the window where the program was started, to see what the scene is doing.
+pub fn say(words: str) needs { Renderer } { let _ = Renderer.answer("say $words") }

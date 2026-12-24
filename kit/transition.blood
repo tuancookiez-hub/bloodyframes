@@ -1,0 +1,79 @@
+/// How the scenes of a film follow each other. Frames and pictures are those of runtime/scenes.js, so a film is the same in JSX.
+namespace bf
+
+/// How a scene comes in over the one before it. The number says for how many seconds both are on screen: the scene starts that
+/// much earlier, and the film stays as long as all `seconds` together. `draw` runs once for each of the two, and they become one
+/// picture, so an `id` in one must not be in the other.
+pub enum Enter {
+    /// Right after it.
+    None,
+    /// Lies on top of it. For your own way in, which `draw` makes in the first seconds of the scene.
+    Overlap(f64),
+    Fade(f64),
+    /// Moves in from the edge.
+    Slide(f64, Towards),
+    /// Stands still and is uncovered from the edge.
+    Wipe(f64, Towards),
+}
+
+/// Where the edge moves to: `Left` begins at the right side.
+pub enum Towards { Left, Right, Up, Down }
+
+priv fn Enter.seconds(e: Enter) -> f64 {
+    match e { .None => 0.0, .Overlap(s) | .Fade(s) | .Slide(s, _) | .Wipe(s, _) => s }
+}
+
+/// A scene's place in the film, `end` not included. The first `shared` frames are those it is on its way in.
+priv struct Part { name: str, start: u64, end: u64, shared: u64, enter: Enter }
+
+priv fn parts(film: Film) -> Vec<Part> {
+    let (out, end): (Vec<Part>, u64) = ([], 0)
+    for s in film.scenes {
+        let shared = std.num.min(frames_in(s.enter.seconds(), film.fps), end)
+        let start = end - shared
+        end += frames_in(s.seconds, film.fps)
+        out.push(Part { name: s.name.clone(), start, end, shared, enter: s.enter.clone() })
+    }
+    out
+}
+
+/// What is wrong with how a scene comes in, or nothing.
+priv fn trouble_between(film: Film) -> str {
+    let end: u64 = 0
+    for i in 0..film.scenes.len() {
+        let s = film.scenes[i]
+        let over = s.enter.seconds()
+        if !(over >= 0.0) || !over.is_finite() { return "Scene ${s.name} comes in over $over seconds, it must be a number from 0 up" }
+        if frames_in(over, film.fps) > end {
+            return if i == 0 { "Scene ${s.name} is the first, so it cannot overlap a previous one" } else { "Scene ${s.name} overlaps by $over s, but only ${end.to_f64() / film.fps.to_f64()} s come before it" }
+        }
+        end += frames_in(s.seconds, film.fps)
+    }
+    ""
+}
+
+/// The picture of a scene that has come `t` of its way in, 0 to 1. `n` keeps two of them in one frame apart.
+priv fn arriving(picture: Svg, enter: Enter, t: f64, f: Frame, n: u64) -> Svg {
+    let (w, h) = (f.width.to_f64(), f.height.to_f64())
+    let there = t * t * (3.0 - 2.0 * t)
+    match enter {
+        .None | .Overlap(_) => bf.svg"$picture",
+        .Fade(_) => bf.svg"<g opacity='$t'>$picture</g>",
+        .Slide(_, to) => {
+            let (x, y) = side(to)
+            bf.svg"<g transform='translate(${x * w * (1.0 - there)} ${y * h * (1.0 - there)})'>$picture</g>"
+        }
+        .Wipe(_, to) => {
+            let (x, y) = side(to)
+            let (across, down) = (if x == 0.0 { w } else { w * there }, if y == 0.0 { h } else { h * there })
+            if across <= 0.0 || down <= 0.0 { return empty() }
+            let (left, top) = (if x > 0.0 { w - across } else { 0.0 }, if y > 0.0 { h - down } else { 0.0 })
+            bf.svg"<clipPath id='bf-wipe-$n'><rect x='$left' y='$top' width='$across' height='$down'/></clipPath><g clip-path='url(#bf-wipe-$n)'>$picture</g>"
+        }
+    }
+}
+
+/// The side a scene comes from, in widths and heights of the film.
+priv fn side(to: Towards) -> (f64, f64) {
+    match to { .Left => (1.0, 0.0), .Right => (-1.0, 0.0), .Up => (0.0, 1.0), .Down => (0.0, -1.0) }
+}

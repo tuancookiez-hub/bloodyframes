@@ -50,6 +50,8 @@ priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio
     let r = open_reel(path, mut fonts, m)?
     let (info, times) = (r.info, r.times)
     let sound = if a.has("silent") { "" } else { scene_sound(r.id, mut fonts, m)? }
+    // Told now rather than after the whole film is drawn.
+    for t in audio_tracks(sound)? { if !m.has_file(t.file) { fail SceneError { message: "There is no ${t.file} in ${m.dir}" } } }
     script_close(r.id)
     let (from, to) = times.frames_in(a.get("range", "all"))?
     let k = a.number("scale", if a.has("draft") { 0.5 } else { 1.0 })?
@@ -63,14 +65,17 @@ priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio
     let folder = folder_of(out)
     if folder != "" { std.sys.Fs.make_dir_all(folder)? }
     let began = now_ms()
-    try { export_shown(e, path, fonts, out)? } catch {
+    try { export_shown(e, r.run, fonts, out)? } catch {
         SceneError { message } => {
             // Another program may have filled the card since it was asked. A mistake in the scene is not the card's fault.
             let card_trouble = message.starts_with("The graphics card") || message.starts_with("Could not write or encode")
-            if !card_trouble || draw == "card" || encoder == "nvenc" || !(card || nvenc) { fail SceneError { message: told(explain(message, r.files, path)) } }
+            if !card_trouble || draw == "card" || encoder == "nvenc" || !(card || nvenc) {
+                let from = if message.starts_with("Frame ") && message.contains(": ") { (message.find(": ") ?? 0) + 2 } else { 0 }
+                fail SceneError { message: "${message[0..from]}${told(explain(message[from..message.len()].clone(), r.files, path))}" }
+            }
             std.sys.Stdio.eprintln("The graphics card is busy or full. Starting again on the processor.")
             let slow = Export { nvenc: false, codec: codec_name(codec, false, on_card), gpu: false, jobs: jobs_for(false, false, w, h), ..e.clone() }
-            export_shown(slow, path, fonts, out)?
+            export_shown(slow, r.run, fonts, out)?
         }
         _ => ?
     }
@@ -107,12 +112,12 @@ priv fn jobs_for(card: bool, nvenc: bool, w: u64, h: u64) -> u64 needs { std.tas
 priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }
 
 /// Exports next to `out`, showing how far it is.
-priv fn export_shown(e: Export, path: str, fonts: Fonts, out: str) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+priv fn export_shown(e: Export, scene: str, fonts: Fonts, out: str) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
     let dir = "$out.parts"
     let over = std.sync.Atomic.new(false)
     let done = std.sync.Atomic.new(0u64)
     let result: Option<SceneError> = scope {
-        let film = fork { export_guarded(e, path, fonts, dir, out, done, over) }
+        let film = fork { export_guarded(e, scene, fonts, dir, out, done, over) }
         show_progress(e, done, over)
         film.join_ok()
     }
@@ -120,9 +125,9 @@ priv fn export_shown(e: Export, path: str, fonts: Fonts, out: str) needs { Media
     if result is .Some(x) { fail SceneError { message: x.message.clone() } }
 }
 
-priv fn export_guarded(e: Export, path: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>, over: std.sync.Atomic<bool>) -> Option<SceneError> needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } {
+priv fn export_guarded(e: Export, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>, over: std.sync.Atomic<bool>) -> Option<SceneError> needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } {
     let wrong: Option<SceneError> = .None
-    try { export_film_counting(e, path, fonts, dir, out, done)? } catch {
+    try { export_film_counting(e, scene, fonts, dir, out, done)? } catch {
         SceneError { message } => { wrong = .Some(SceneError { message }) }
         std.sys.IoError { path: where, .. } => { wrong = .Some(SceneError { message: "Could not write $where" }) }
     }

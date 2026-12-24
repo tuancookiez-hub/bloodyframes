@@ -11,6 +11,7 @@ priv struct Board {
     start: u64,
     /// A mistake as JSON, or nothing.
     problem: str,
+    compiling: bool,
     /// Goes up when the sound changes. 0: silent.
     sound: u64,
     mix: Mix,
@@ -42,7 +43,7 @@ priv fn web_preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.
     let hands = std.num.clamp(std.tasks.Tasks.width() / 2, 1, 5)
     let options = "\"name\":${std.json.encode(name_of(path))},\"hands\":$hands,\"paused\":${a.has("paused")},\"loop\":${!a.has("no-loop")},\"mute\":${a.has("mute")}"
     let ffmpeg = reading_ffmpeg(a)
-    let board = Board { version: 1, film: 0, scene: "null", start: 0, problem: "", sound: 0, mix: Mix { tracks: "", seconds: 0.0 }, bars: "[]", reload: false, making: Making { state: "idle", percent: 0, text: "", wanted: .None, cancel: false } }
+    let board = Board { version: 1, film: 0, scene: "null", start: 0, problem: "", compiling: false, sound: 0, mix: Mix { tracks: "", seconds: 0.0 }, bars: "[]", reload: false, making: Making { state: "idle", percent: 0, text: "", wanted: .None, cancel: false } }
     let w = Web { home: Home { path: path.clone(), ffmpeg: ffmpeg.clone(), folders: font_folders() }, program: std.sys.Process.self_path() ?? "", port, options, listener: move listener, media: Media.open(media_of(path), ffmpeg), board: std.sync.Mutex.new(move board), hands: std.sync.Semaphore.new(hands) }
     let address = "http://127.0.0.1:$port/"
     std.sys.Stdio.write_out("$address\nCtrl+C stops the preview.\n") ?? ()
@@ -93,7 +94,7 @@ priv fn post(w: Web, change: |mut Board| -> ()) { w.board.with { mut b => change
 
 priv fn board_json(w: Web, b: Board) -> str {
     let m = b.making
-    "{\"version\":${b.version},\"film\":${b.film},\"scene\":${b.scene},\"start\":${b.start},\"problem\":${if b.problem == "" { "null" } else { b.problem }},\"sound\":${b.sound},\"tracks\":${b.bars},\"render\":{\"state\":\"${m.state}\",\"percent\":${m.percent},\"text\":${std.json.encode(m.text)}},${w.options}}"
+    "{\"version\":${b.version},\"film\":${b.film},\"scene\":${b.scene},\"start\":${b.start},\"problem\":${if b.problem == "" { "null" } else { b.problem }},\"compiling\":${b.compiling},\"sound\":${b.sound},\"tracks\":${b.bars},\"render\":{\"state\":\"${m.state}\",\"percent\":${m.percent},\"text\":${std.json.encode(m.text)}},${w.options}}"
 }
 
 priv fn mistake_json(m: Mistake) -> str {
@@ -121,6 +122,7 @@ priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Cloc
     let doubt = ""
     while true {
         let began = std.sys.Clock.wall().ns
+        let started = now_ms()
         let seen = look(files, dir)
         let known = files.len()
         let problem = ""
@@ -129,11 +131,12 @@ priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Cloc
             // Before the page hears of the scene, so that no worker finds the old facts afterwards.
             if look([], dir) != kit.seen { w.media.forget() }
             refresh_kit(mut kit, w.home)?
+            if uncompiled(w.home.path) { post(w) { mut b => b.compiling = true } }
             let r = load_reel(id, w.home.path, mut kit.fonts, w.media)?
             files = r.files.clone()
             let at: u64 = if from == "" { 0 } else { r.times.frame_at(from) catch { _ => 0 } }
             from = ""
-            post(w) { mut b => b.film += 1; b.start = at; b.problem = ""; b.scene = scene_json(r) }
+            post(w) { mut b => b.film += 1; b.start = at; b.problem = ""; b.compiling = false; b.scene = scene_json(r) }
             let tracks = scene_sound(id, mut kit.fonts, w.media)?
             let seconds = r.info.frames.to_f64() / r.info.fps.to_f64()
             let key = if tracks == "" { "" } else { "$seconds $tracks" }
@@ -152,12 +155,16 @@ priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Cloc
             problem = mistake_json(explain(message, script_files(id), w.home.path))
         } }
         script_close(id)
+        let compiled = w.board.with { mut b => b.compiling }
+        if compiled { post(w) { mut b => b.compiling = false } }
+        // Reading and compiling can take longer than a file has to rest.
+        let still = now_ms() - started >= REST_MS.to_f64() && files.len() == known && look(files, dir) == seen
         // A file met for the first time may have changed since it was read.
         if files.len() != known || !same_files(files, seen, dir) {
             seen = look(files, dir)
-            if changed_since(seen, began) && problem == "" { continue }
+            if changed_since(seen, began) { continue }
         }
-        let sure = problem != "" && problem == doubt
+        let sure = problem != "" && (still || problem == doubt)
         if sure { post(w) { mut b => b.problem = problem.clone() } }
         let rested = now_ms()
         let tidied = rested

@@ -44,7 +44,7 @@ This film, the banner and every other picture on this page are bloodyframes scen
 
 | Part | Today |
 |---|---|
-| Scenes | JSX files, easing, springs, timelines, several scenes with transitions |
+| Scenes | JSX or Blood files, easing, springs, timelines, several scenes with transitions |
 | Drawing | SVG shapes, strokes, gradients, patterns, clips, masks, filters, blend modes, pictures |
 | Text | Fonts by family and weight, from the scene's folder or from Windows, line breaking, right-to-left text, one-colour emoji |
 | Captions | WebVTT, SRT and timed words, with four ways to mark the spoken word |
@@ -102,25 +102,38 @@ More to copy from: [`hello`](examples/hello/scene.jsx) moves things, [`scenes`](
 
 ### A scene in Blood
 
-The renderer is Blood, and a scene can be too. Implement `bloodyframes.Draw` on a type of your own: its `frame(index)`
-returns that frame's SVG. Your `main` calls `bloodyframes.native_main<YourType>(info, sound, media)` inside the usual
-`provide` block, and the program is its own scene and its own renderer.
+The renderer is written in Blood, and a scene can be too, much as fframes scenes are Rust. The folder then has a `scene.blood`:
 
-[`examples/blood-hello`](examples/blood-hello/main.blood) is a whole 3 second film in Blood:
+```blood
+namespace scene
 
-```sh
-cd examples/blood-hello
-blood pkg lock
-blood build --release -o hello.exe
-./hello.exe still 1.2s hello.png
-./hello.exe render hello.mp4
+pub fn film() -> bf.Film {
+    bf.Film { width: 1280, height: 720, seconds: 3.0, background: "#0a0a0a" }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg {
+    let x = f.move_to(0.0, 2.0, 200.0, 1080.0)
+    bf.svg"""
+    <circle cx="$x" cy="360" r="80" fill="#dc1f3a"/>
+    <text x="640" y="640" font-size="56" fill="#e3e1dd" text-anchor="middle">Hello from Blood</text>
+    """
+}
 ```
 
-It draws through the same engine as a JSX scene, so fonts, footage, shaders, 3D and every export format work the same.
-The difference is when the scene becomes code: Blood is compiled, so the first build takes about a minute (most of it the
-engine and its C files) and an edit needs `blood build` again; JSX needs no build and has the live `preview`.
-Blood scenes have `render` and `still` so far.
+```sh
+./bf.exe new my-film --blood
+./bf.exe preview my-film
+```
 
+`bf` compiles the scene by itself when it changes, so `blood` has to be on your PATH. Which one to choose:
+
+- **JSX** shows a change at once and has everything in the table above.
+- **Blood** waits a few seconds for the compiler after each change. In return, a wrong name or type is found before anything is
+  drawn, and the message has its line. Captions, Lottie and 3D are only in JSX so far.
+
+More to copy from: [`blood-hello`](examples/blood-hello/scene.blood) has two scenes, a spring, and a line as long as the words above
+it, and [`blood-shader`](examples/blood-shader/scene.blood) has four shaders in one picture.
+[The reference](skills/bloodyframes/references/api.md#scenes-in-blood) has the rest.
 
 ## Speed
 
@@ -228,6 +241,7 @@ Then make the film and tell me where it is:
 </picture>
 
 - **Your scene runs in QuickJS,** a small JavaScript engine inside `bf.exe`. That is why nothing has to be compiled.
+- **A scene in Blood** becomes a small library, which is called in place of the script.
 - **SVG is the only thing that passes between a scene and the renderer,** so you can write what you already know.
 - **Shapes are written down first and drawn later.** Circles that others cover completely are skipped.
 - **Workers draw frames at the same time, and one FFmpeg encodes them in order.** Clips are opened before the film reaches them.

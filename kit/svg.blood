@@ -1,0 +1,45 @@
+/// `bf.svg"..."`: SVG with values in it. Text is made safe, and a picture made the same way goes in as it is.
+namespace bf
+
+pub struct Svg { pub text: str = "" }
+
+/// What can stand in a `bf.svg"..."` after a `$`.
+pub trait ToSvg { fn write_svg(v: Self, mut b: bf.svg.Builder) from {} }
+impl ToSvg for str { fn write_svg(v: str, mut b: bf.svg.Builder) { b.words(v) } }
+impl ToSvg for f64 { fn write_svg(v: f64, mut b: bf.svg.Builder) { b.lit(if v.is_finite() { "$v" } else { "NaN" }) } }
+impl ToSvg for f32 { fn write_svg(v: f32, mut b: bf.svg.Builder) { b.lit(if v.to_f64().is_finite() { "$v" } else { "NaN" }) } }
+impl ToSvg for u64 { fn write_svg(v: u64, mut b: bf.svg.Builder) { b.lit("$v") } }
+impl ToSvg for u32 { fn write_svg(v: u32, mut b: bf.svg.Builder) { b.lit("$v") } }
+impl ToSvg for u8 { fn write_svg(v: u8, mut b: bf.svg.Builder) { b.lit("$v") } }
+impl ToSvg for i64 { fn write_svg(v: i64, mut b: bf.svg.Builder) { b.lit("$v") } }
+impl ToSvg for i32 { fn write_svg(v: i32, mut b: bf.svg.Builder) { b.lit("$v") } }
+impl ToSvg for Svg { fn write_svg(v: Svg, mut b: bf.svg.Builder) { b.lit(v.text) } }
+impl ToSvg for Vec<Svg> { fn write_svg(v: Vec<Svg>, mut b: bf.svg.Builder) { for x in v { b.lit(x.text) } } }
+impl ToSvg for Option<Svg> { fn write_svg(v: Option<Svg>, mut b: bf.svg.Builder) { if v is .Some(x) { b.lit(x.text) } } }
+impl ToSvg for Color {
+    fn write_svg(v: Color, mut b: bf.svg.Builder) {
+        let rgb = "${v.r.round().to_u64()},${v.g.round().to_u64()},${v.b.round().to_u64()}"
+        b.lit(if v.a == 1.0 { "rgb($rgb)" } else { "rgba($rgb,${(v.a * 10000.0).round() / 10000.0})" })
+    }
+}
+
+/// Nothing at all, for a branch that draws nothing.
+pub fn empty() -> Svg { Svg {} }
+
+namespace bf.svg
+
+pub struct Builder { priv text: str }
+
+@interpolator
+pub fn begin(holes: u64, static_bytes: u64) -> Builder { Builder { text: "" } }
+pub fn Builder.lit(mut b: Builder, s: str) { b.text.push(s) }
+pub fn Builder.val<T: bf.ToSvg>(mut b: Builder, v: T) { bf.ToSvg.write_svg(v, mut b) }
+pub fn Builder.finish(move b: Builder) -> bf.Svg { bf.Svg { text: move b.text } }
+
+/// Text, with the letters that mean something in SVG written out.
+pub fn Builder.words(mut b: Builder, s: str) {
+    let bytes: [u8] = s
+    let plain = true
+    for i in 0..bytes.len { if bytes[i] == 38u8 || bytes[i] == 60u8 || bytes[i] == 62u8 || bytes[i] == 34u8 || bytes[i] == 39u8 { plain = false; break } }
+    if plain { b.text.push(s) } else { b.text.push(s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")) }
+}

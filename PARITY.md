@@ -14,6 +14,8 @@ Compared with fframes 1.5.0 (`71b9259`). A box is ticked when it works and has a
 
 **Composing**
 - [x] Live JSX files (fframes: the `svgr!` macro)
+- [x] Scenes in compiled code (fframes: Rust; here Blood), with text, movement, footage, sound, shaders and transitions
+- [ ] Captions, Lottie and 3D in scenes written in Blood (JSX has them)
 - [x] Animation, easing, springs, timelines, scenes, transitions
 - [x] Captions from WebVTT, SRT, Whisper and timed words, in four modes
 

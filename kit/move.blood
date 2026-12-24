@@ -1,0 +1,151 @@
+/// Values that change over time.
+namespace bf
+
+/// How a step gets from its first value to its last.
+pub enum Easing {
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    /// x * x * (3 - 2 * x), the smoothstep of shaders.
+    Smooth,
+    /// The four numbers of a CSS curve.
+    CubicBezier { x1: f64, y1: f64, x2: f64, y2: f64 },
+    /// Swings into place, and ends by itself when it has come to rest.
+    Spring { mass: f64, stiffness: f64, damping: f64 },
+}
+
+/// One move, from second `at` to second `until`. Left out, `until` is where the next step starts, a spring's rest, or one
+/// second later.
+pub struct Step { pub at: f64, pub until: f64 = -1.0, pub from: f64, pub to: f64, pub ease: Easing = .EaseInOut }
+
+/// The value now of `steps`, which are in order of time. Between two steps it stays where the first one ended.
+pub fn Frame.animate(f: Frame, steps: Vec<Step>) -> f64 { value_at(steps, f.seconds) }
+
+/// `from` until second `at`, then to `to` at second `until`.
+pub fn Frame.move_to(f: Frame, at: f64, until: f64, from: f64, to: f64, ease: Easing = .EaseInOut) -> f64 { value_at([Step { at, until, from, to, ease: ease.clone() }], f.seconds) }
+
+/// Longer than any film.
+priv const NEVER: f64 = 1.0e30
+
+// Times are compared in 32 bits, as fframes does, so both count a frame at the edge of a step the same way.
+priv fn single(x: f64) -> f64 { x.to_f32().to_f64() }
+
+pub fn value_at(steps: Vec<Step>, seconds: f64) -> f64 {
+    if steps.len() == 0 { return 0.0 }
+    let now = single(seconds)
+    if now < single(steps[0].at) { return steps[0].from }
+    for i in 0..steps.len() {
+        let s = steps[i]
+        if now < single(s.at) { return steps[i - 1].to }
+        let rest = settles(s.ease)
+        let open = if i + 1 < steps.len() { steps[i + 1].at } else if rest < NEVER { NEVER } else { s.at + 1.0 }
+        let length = std.f64.min((if s.until >= 0.0 { s.until } else { open }) - s.at, rest)
+        if now < single(s.at + length) {
+            let since = seconds - s.at
+            return s.from + (s.to - s.from) * eased(s.ease, since / length, since)
+        }
+    }
+    steps[steps.len() - 1].to
+}
+
+/// Where `ease` is when `part` of its time is over. `seconds` is for springs, which do not look at `part`.
+pub fn eased(ease: Easing, part: f64, seconds: f64) -> f64 {
+    match ease {
+        .Linear => part,
+        .EaseIn => bezier(part, 0.42, 0.0, 1.0, 1.0),
+        .EaseOut => bezier(part, 0.0, 0.0, 0.58, 1.0),
+        .EaseInOut => bezier(part, 0.42, 0.0, 0.58, 1.0),
+        .Smooth => { let x = std.f64.clamp(part, 0.0, 1.0); x * x * (3.0 - 2.0 * x) }
+        .CubicBezier { x1, y1, x2, y2 } => bezier(part, x1, y1, x2, y2),
+        .Spring { mass, stiffness, damping } => {
+            let (zeta, w0) = (damping / (2.0 * (stiffness * mass).sqrt()), (stiffness / mass).sqrt())
+            if zeta < 1.0 {
+                let wd = w0 * (1.0 - zeta * zeta).sqrt()
+                1.0 - (-seconds * zeta * w0).exp() * ((wd * seconds).cos() + zeta * w0 / wd * (wd * seconds).sin())
+            } else { 1.0 - (1.0 + w0 * seconds) * (-seconds * w0).exp() }
+        }
+    }
+}
+
+/// When a spring has come to rest, in seconds. Other easings never do.
+priv fn settles(ease: Easing) -> f64 {
+    let .Spring { mass, stiffness, damping } = ease else { return NEVER }
+    let zeta = single(single(damping) / single(2.0 * single(single(stiffness * mass).sqrt())))
+    let w0 = single(single(stiffness / mass).sqrt())
+    let step = single(0.166667)
+    let wd = if zeta < 1.0 { single(w0 * single(single(1.0 - single(zeta * zeta)).sqrt())) } else { 0.0 }
+    let b = if zeta < 1.0 { single(single(zeta * w0) / wd) } else { w0 }
+    let (t, still): (f64, u64) = (0.0, 0)
+    while still < 128 && t < 100000.0 {
+        t = single(t + step)
+        let left = if zeta < 1.0 {
+            single(single(single(single(-t * zeta) * w0).exp()) * single(single(single(wd * t).cos()) + single(b * single(single(wd * t).sin()))))
+        } else { single(single(1.0 + single(b * t)) * single(single(-t * w0).exp())) }
+        still = if single(1.0 - left) == 1.0 { still + 1 } else { 0 }
+    }
+    single(t * step)
+}
+
+priv fn bezier(x: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let (x1, x2) = (std.f64.clamp(ax, 0.0, 1.0), std.f64.clamp(bx, 0.0, 1.0))
+    if x1 == ay && x2 == by { return x }
+    if !(x > 0.0 && x < 1.0) { return std.f64.clamp(x, 0.0, 1.0) }
+    let t = bezier_parameter(x, (3.0 * x1 - 3.0 * x2 + 1.0) / 2.0, x2 - 2.0 * x1, x1)
+    (((3.0 * ay - 3.0 * by + 1.0) * t + 3.0 * (by - 2.0 * ay)) * t + 3.0 * ay) * t
+}
+
+/// The curve's parameter at `x`, solved exactly rather than searched for. From fframes' cubic_bezier.rs.
+priv fn bezier_parameter(x: f64, a: f64, b: f64, c: f64) -> f64 {
+    let j = 1.0 / std.f64.max(c, x.sqrt())
+    let k = x * j
+    let l = k * j
+    let s = c * j
+    let q = b * l
+    let m = s * s + q
+    let h = -s * (s * s + 1.5 * q) - a * k * l
+    let d = h * h - m * m * m
+    let v: f64 = 0.0
+    if m == 0.0 || d > 0.000000000001 * h * h {
+        let u = -(if h < 0.0 { h - d.sqrt() } else { h + d.sqrt() }).cbrt()
+        v = u + m / u
+        if v.is_nan() { v = 0.0 }
+    } else {
+        let r = m.sqrt()
+        v = 2.0 * r * (std.f64.clamp(-h / (m * r), -1.0, 1.0).acos() / 3.0).cos()
+    }
+    std.f64.min(1.0, k / (v + s))
+}
+
+/// Red, green and blue from 0 to 255, `a` from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: f64, pub g: f64, pub b: f64, pub a: f64 = 1.0 }
+
+/// A colour written as in SVG: three, four, six or eight letters after the number sign.
+pub fn hex(text: str) -> Color {
+    let n: Vec<f64> = []
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 48u8 && c <= 57u8 { n.push((c - 48u8).to_u64().to_f64()) }
+        else if c >= 97u8 && c <= 102u8 { n.push((c - 87u8).to_u64().to_f64()) }
+        else if c >= 65u8 && c <= 70u8 { n.push((c - 55u8).to_u64().to_f64()) }
+    }
+    if n.len() == 3 || n.len() == 4 { return Color { r: n[0] * 17.0, g: n[1] * 17.0, b: n[2] * 17.0, a: if n.len() == 4 { n[3] / 15.0 } else { 1.0 } } }
+    if n.len() != 6 && n.len() != 8 { return Color { r: 255.0, g: 0.0, b: 255.0 } }
+    Color { r: n[0] * 16.0 + n[1], g: n[2] * 16.0 + n[3], b: n[4] * 16.0 + n[5], a: if n.len() == 8 { (n[6] * 16.0 + n[7]) / 255.0 } else { 1.0 } }
+}
+
+/// From this colour to `to` at `t`, 0 to 1.
+pub fn Color.mix(c: Color, to: Color, t: f64) -> Color {
+    Color { r: between(c.r, to.r, t), g: between(c.g, to.g, t), b: between(c.b, to.b, t), a: between(c.a * 255.0, to.a * 255.0, t) / 255.0 }
+}
+priv fn between(from: f64, to: f64, t: f64) -> f64 { std.f64.clamp(single(from + single((to - from) * single(t))), 0.0, 255.0).trunc() }
+
+/// A number from 0 to 1, always the same for the same seed.
+@overflow(wrap)
+pub fn random(seed: u64) -> f64 {
+    let z = seed + 0x9e3779b97f4a7c15u64
+    z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    ((z ^ (z >> 31u64)) >> 11u64).to_f64() / 9007199254740992.0
+}

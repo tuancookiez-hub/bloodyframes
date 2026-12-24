@@ -27,15 +27,27 @@ priv fn leading_number(s: str) -> u64 {
 priv fn explain(message: str, files: Vec<str>, scene: str) -> Mistake needs { std.sys.Fs } {
     let lines = message.split("\n")
     let m = Mistake { what: lines[0].trim(), file: "", line: 0, source: [] }
+    // The words of a scene can have several lines.
+    for i in 1..lines.len() { if lines[i].trim_start().starts_with("at ") { break }; m.what.push("\n${lines[i]}") }
+    m.what = m.what.trim()
     let translated = m.what.rfind(" (line ") ?? std.u64.MAX
     if translated != std.u64.MAX && m.what.ends_with(")") {
         m.line = leading_number(m.what[translated + 7..m.what.len()])
         m.file = if files.len() > 0 { files[files.len() - 1].clone() } else { scene.clone() }
         m.what = m.what[0..translated].clone()
     }
+    // A shader's file is named as the scene names it, `(media/silk.glsl:6)`.
+    let known = files.clone()
+    let inside = m.what.rfind("(media/") ?? std.u64.MAX
+    if inside != std.u64.MAX && m.line == 0 {
+        let name = m.what[inside + 1..m.what.rfind(":") ?? m.what.len()].clone()
+        known.push("${folder_of(scene)}$name")
+        lines = [m.what.replace("($name:", "(${folder_of(scene)}$name:")]
+        m.what = lines[0].clone()
+    }
     for l in lines {
         if m.line > 0 { break }
-        for f in files {
+        for f in known {
             let at = l.find("$f:") ?? std.u64.MAX
             if at == std.u64.MAX || m.line > 0 { continue }
             m.line = leading_number(l[at + f.len() + 1..l.len()])
@@ -77,6 +89,7 @@ priv fn told(m: Mistake) -> str {
 
 /// For the window: what, where, then the source lines.
 priv fn panelled(m: Mistake) -> str {
-    if m.line == 0 { return m.what.clone() }
-    "${m.what}\n${place_of(m)}\n${std.text.join(m.source, "\n")}"
+    let what = m.what.replace("\n", " ")
+    if m.line == 0 { return what }
+    "$what\n${place_of(m)}\n${std.text.join(m.source, "\n")}"
 }

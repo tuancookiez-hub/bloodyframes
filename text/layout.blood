@@ -49,7 +49,8 @@ pub fn Fonts.fit(f: Fonts, st: TextStyle, s: str, room: f64, marker: str, whole:
     "${std.text.trim_end(kept)}$marker"
 }
 
-/// Breaks `s` at spaces so that lines fit, and at every line break. A word wider than a line gets its own.
+/// Breaks `s` at spaces so that lines fit, and at every line break. A word wider than a line gets its own, and words with a
+/// no-break space between them stay together.
 pub fn Fonts.break_lines(f: Fonts, st: TextStyle, s: str, rules: LineRules) -> Vec<TextLine> {
     let out: Vec<TextLine> = []
     let step = rules.line_height * st.size
@@ -74,7 +75,7 @@ priv fn words_of(s: str) -> Vec<str> {
     let out: Vec<str> = []
     let word = ""
     for c in s.chars() {
-        if std.text.is_whitespace(c) { if word != "" { out.push(std.mem.take(mut word)) } } else { std.text.push_scalar(mut word, c) }
+        if std.text.is_whitespace(c) && c != 160 && c != 8239 { if word != "" { out.push(std.mem.take(mut word)) } } else { std.text.push_scalar(mut word, c) }
     }
     if word != "" { out.push(word) }
     out

@@ -70,7 +70,7 @@ priv fn time_scene(path: str, from: u64, count: u64, ffmpeg: str) needs { MediaS
         let tree = Tree.parse(doc) catch { _ => { fail SceneError { message: "Frame $f is not valid SVG" } } }
         let t3 = now_ms()
         for name in tree.pictures() { if clips.picture(m, name)? is .Some(c) { p.lend_picture(name, Picture { width: c.width, height: c.height, pixels: move c.pixels }) } }
-        load_pictures(tree, m.dir, mut p)
+        load_pictures(tree, m.dir, mut p)?
         let t4 = now_ms()
         p.view = svg.tf_identity()
         p.clear(svg.pack_premul(color_of(r.info.background) ?? svg.rgba_black(), 1.0))

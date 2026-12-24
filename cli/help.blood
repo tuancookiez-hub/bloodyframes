@@ -86,6 +86,7 @@ priv fn help_text(command: str) -> str {
         "new" => """
             new NAME    a folder with a small scene to change
 
+              --blood     write the scene in Blood instead of JSX
               --force     replace a scene that is already there
 
             """,
@@ -102,7 +103,7 @@ priv fn help_text(command: str) -> str {
 }
 
 priv const MAIN_HELP: str = """
-    bloodyframes makes videos from JSX files.
+    bloodyframes makes videos from scenes written in JSX or in Blood.
 
       new NAME                start a project
       preview SCENE [TIME]    watch it live while you change it
@@ -115,6 +116,6 @@ priv const MAIN_HELP: str = """
       bench                   the speed tests
       help COMMAND            the options of a command
 
-    SCENE is a .jsx file, or a folder with a scene.jsx in it.
+    SCENE is a .jsx or .blood file, or a folder with a scene.jsx or scene.blood in it.
 
     """

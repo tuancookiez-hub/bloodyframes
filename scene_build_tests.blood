@@ -1,0 +1,66 @@
+/// Scenes written in Blood: compiled when they change, drawn like any other, and their mistakes told with the line.
+namespace bloodyframes
+
+priv fn have_blood() -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let c = std.sys.command("blood")
+    c.args.push("--version")
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(c)
+    if ran.is_some() { return true }
+    std.sys.Stdio.eprintln("NOT CHECKED: blood is not on the PATH")
+    false
+}
+
+/// Windows does not delete a library that is still loaded, so the folder may stay.
+priv fn leave(move dir: std.r#test.TempDir) needs { std.sys.Fs } { std.r#test.TempDir.close(move dir) ?? () }
+
+test "a scene in Blood is compiled, drawn, and survives its own crash" {
+    provide { std.sys.Host, ScriptSys, MediaSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer leave(move dir)
+        if have_blood() {
+            let path = scene_file(dir, "scene.blood", r#"
+namespace scene
+pub fn film() -> bf.Film { bf.Film { width: 64, height: 32, scenes: [bf.Scene { name: "One", seconds: 0.5 }, bf.Scene { name: "Two", seconds: 1.0 }] } }
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let wide = bf.Font { size: 10.0 }.width("wide")
+    if f.film_index == 40 { return bf.svg"${bf.read("none.txt")}" }
+    if f.film_index == 41 { bf.stop("Nothing to see here") }
+    let short: Vec<u64> = [1, 2, 3, 4]
+    if f.scene == "Two" && short[f.index] > 0 { return bf.svg"<g/>" }
+    bf.svg"<rect class='${if wide > 10.0 { "wide" } else { "narrow" }}' height='${f.index}'>${"a < b"}</rect>"
+}
+"#)?
+            let fonts = Fonts.load(dir.path())?
+            let m = Media.open(dir.path(), "ffmpeg")
+            defer m.close()
+            assert uncompiled(path)
+            let r = open_reel(path, mut fonts, m)?
+            assert !uncompiled(path) && r.files == [path.clone()]
+            assert r.info.frames == 45 && r.times.scenes[1].start == 15 && r.times.scenes[1].name == "Two"
+            assert scene_markup(r.id, 7, mut fonts, m)?.contains("<rect class='wide' height='7'>a &lt; b</rect>")
+            assert scene_markup(r.id, 18, mut fonts, m)?.contains("<g/>")
+            // The fifth frame of the second scene reads past the end of the list.
+            let told = try { scene_markup(r.id, 19, mut fonts, m)? } catch { SceneError { message } => message.clone() }
+            assert told == "The scene crashed: index 4 out of bounds for len 4\nat $path:9"
+            assert scene_markup(r.id, 8, mut fonts, m)?.contains("height='8'")
+            assert scene_sound(r.id, mut fonts, m)? == ""
+            let missing = try { scene_markup(r.id, 40, mut fonts, m)? } catch { SceneError { message } => message.clone() }
+            assert missing == "There is no file none.txt in ${dir.path()}"
+            assert (try { scene_markup(r.id, 41, mut fonts, m)? } catch { SceneError { message } => message.clone() }) == "Nothing to see here"
+            script_close(r.id)
+        }
+    }
+}
+
+test "what the compiler and a crashed scene say is told with the place in the scene's own file" {
+    let said = "[check] rejected type_mismatch: expected `f64`, found `str` (scene.draw) at scene.blood:13:35 (expr 44)\n  --> scene.blood:13:35\n[check] rejected dot_call: no method `x` on `y` (scene.draw) at scene.blood:15:1 (expr 2)\nerror: 2 definition(s) refused"
+    assert compile_told(said, "films/a/") == "type mismatch: expected `f64`, found `str` (and 1 more mistake)\nat films/a/scene.blood:13"
+    assert compile_told("[load] rejected unbound_name: scene.draw is not bound (bf_out.blood) at bf_out.blood:8:19", "").starts_with("The scene file needs")
+    let needs = "[check] rejected service_wiring: this call needs `bf.Renderer`, which the enclosing definition does not hold (scene.wide) at scene.blood:6:11 (expr 6)"
+    assert compile_told(needs, "") == "This asks the renderer, so its function has to say `needs { bf.Renderer }` after what it returns\nat scene.blood:6"
+    assert compile_told("ld: out of disk\n", "") == "The scene could not be compiled: ld: out of disk"
+    let files: Vec<str> = ["films/a/parts.blood", "films/a/scene.blood"]
+    assert crash_told("trap: bounds_check in scene:scene.draw at parts.blood:11: index 7 out of bounds for len 3", files) == "The scene crashed: index 7 out of bounds for len 3\nat films/a/parts.blood:11"
+    assert namespace_in("/// A film.\r\nnamespace my.film;\r\n") == "my.film" && namespace_in("pub fn draw") == ""
+    assert namespace_in("// namespace old\n  namespace scene // the film") == "scene" && namespace_in(without_mark("\u{feff}namespace scene")) == "scene"
+}

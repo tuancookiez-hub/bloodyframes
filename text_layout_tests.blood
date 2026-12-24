@@ -27,6 +27,7 @@ test "lines break at spaces and line breaks, and are aligned" {
     let texts: Vec<str> = [l.text.clone() for l in lines]
     assert texts == ["Hello world", "Hello", "worldworldworld", "d"]
     assert lines[0].width == 110.0 && lines[0].dx == 2.5 && lines[2].dx == 0.0 && lines[3].dy == 37.5
+    assert [l.text.clone() for l in f.break_lines(tiny_style("Even"), "Hello Hello\u{a0}world", rules)] == ["Hello", "Hello\u{a0}world"]
     let whole = f.break_lines(tiny_style("Even"), "Hello world", LineRules { whole: true, ..rules })
     assert whole[0].dx == 2.0
     assert f.break_lines(tiny_style("Even"), " \n ", rules).len() == 0

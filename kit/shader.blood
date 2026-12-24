@@ -1,0 +1,329 @@
+/// Shaders: small programs that give every pixel its colour, run by the graphics card. The address of the picture holds the
+/// whole program and its values, the same as runtime/shaders.js writes for JSX. shade.c draws it.
+namespace bf
+
+/// A shader, where it goes, and the values it gets:
+///
+///     let waves = bf.Shader { file: "waves.glsl", height: 400.0 }
+///         .number("speed", 2.0)
+///         .input("iChannel0", "photo.jpg")
+///     bf.svg"${waves.image(f)}"
+///
+/// iTime, iResolution and the other names of Shadertoy are set already. Giving one here replaces it.
+pub struct Shader {
+    /// A file in `media`: GLSL with Shadertoy's `void mainImage(out vec4 color, in vec2 coord)`, or Skia's `half4 main(float2 coord)`.
+    pub file: str = "",
+    /// Or the code itself.
+    pub source: str = "",
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// Left out, it is as large as the film.
+    pub width: f64 = -1.0,
+    pub height: f64 = -1.0,
+    /// Pixels for each unit of width and height. 2 is finer, 0.5 is quicker. The shader's coordinates stay the same.
+    pub density: f64 = 1.0,
+    /// Uses the alpha that `mainImage` writes; the colour is an ordinary one, not multiplied. Skia's form always does, and its
+    /// colour must be multiplied by alpha, as in Skia.
+    pub transparent: bool = false,
+    /// What `number`, `color` and `input` add.
+    pub uniforms: Vec<Uniform> = [],
+    pub inputs: Vec<Input> = [],
+}
+
+/// The value of a `uniform`. A colour has four numbers, 0 to 1.
+pub struct Uniform { pub name: str, pub values: Vec<f64>, pub colors: bool = false }
+
+/// A picture that a shader reads.
+pub struct Input { pub name: str, pub picture: str, pub how: Reading }
+
+/// How a shader reads a picture between its pixels. Left out, Shadertoy's form shrinks a picture smoothly, as `Mipmap` does,
+/// and everything else is `Linear`.
+pub enum Filter { Auto, Linear, Nearest, Mipmap }
+/// What it reads outside of the picture. Left out, Shadertoy's form repeats a picture, and everything else ends at the edge.
+pub enum Wrap { Auto, Clamp, Repeat }
+pub struct Reading { pub filter: Filter = .Auto, pub wrap: Wrap = .Auto }
+
+/// Gives a `uniform` its value. One that is left out has the value the shader gives it, or 0.
+pub fn Shader.number(move s: Shader, name: str, value: f64) -> Shader { with_uniform(move s, Uniform { name: name.clone(), values: [value] }) }
+
+/// The numbers of a vector, of a list, or of a matrix column by column.
+pub fn Shader.numbers(move s: Shader, name: str, values: Vec<f64>) -> Shader { with_uniform(move s, Uniform { name: name.clone(), values: values.clone() }) }
+
+/// A colour for a `vec4`, or without its alpha for a `vec3`. Its parts arrive as 0 to 1.
+pub fn Shader.color(move s: Shader, name: str, value: Color) -> Shader { with_uniform(move s, Uniform { name: name.clone(), values: parts_of([value]), colors: true }) }
+
+/// The colours of a list.
+pub fn Shader.colors(move s: Shader, name: str, values: Vec<Color>) -> Shader { with_uniform(move s, Uniform { name: name.clone(), values: parts_of(values), colors: true }) }
+
+/// A picture for a `sampler2D` such as iChannel0: a file in `media`, or the `href` of a clip or of another shader. How it is read
+/// can follow: `.input("iChannel0", "photo.jpg", filter: .Nearest)`.
+pub fn Shader.input(move s: Shader, name: str, picture: str, how: Reading = Reading {}) -> Shader {
+    s.inputs.retain { i => i.name != name }
+    s.inputs.push(Input { name: name.clone(), picture: picture.clone(), how: how.clone() })
+    s
+}
+
+priv fn with_uniform(move s: Shader, move u: Uniform) -> Shader {
+    s.uniforms.retain { v => v.name != u.name }
+    s.uniforms.push(move u)
+    s
+}
+
+priv fn parts_of(colors: Vec<Color>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for c in colors { for v in [c.r / 255.0, c.g / 255.0, c.b / 255.0, c.a] { out.push(v) } }
+    out
+}
+
+/// The shader's picture in frame `f`. To fade, turn or cut it, put it in a `<g>`.
+pub fn Shader.image(s: Shader, f: Frame) -> Svg needs { Renderer } {
+    let (w, h) = size(s, f)
+    bf.svg"<image preserveAspectRatio='none' x='${s.x}' y='${s.y}' width='$w' height='$h' href='${s.href(f)}'/>"
+}
+
+/// The address of that picture alone, for the `href` of your own `<image>` or as the input of another shader.
+pub fn Shader.href(s: Shader, f: Frame) -> str needs { Renderer } {
+    let (w, h) = size(s, f)
+    let across = std.f64.max(1.0, (w * s.density).round()).to_u64()
+    let down = std.f64.max(1.0, (h * s.density).round()).to_u64()
+    let body = plain_source(if s.file == "" { s.source.clone() } else { read(s.file) })
+    let code = words_of(body)
+    let given = given_names(f, w, h)
+    let r = read_code(body, code, mut given)
+    let wrong = wrong_in(s, code, r, w, h)
+    if wrong != "" { stop(wrong) }
+
+    let mode: u64 = if !r.toy { 2 } else if s.transparent { 1 } else { 0 }
+    let head = "$across $down $mode\nu bf_view ${w / across.to_f64()} ${h / down.to_f64()} $down 0\n"
+    if r.flat { given[0].value = "$w $h" }
+    for u in s.uniforms { for g in mut given { if g.name == u.name { g.value = "" } } }
+    // Only what the shader reads, so that frames that look the same have the same address.
+    for g in given { if g.used && g.value != "" { head.push("u ${g.name} ${g.value}\n") } }
+    for u in s.uniforms {
+        head.push(if u.colors { "c ${u.name}" } else { "u ${u.name}" })
+        for v in u.values { head.push(" $v") }
+        head.push("\n")
+    }
+    for i in s.inputs { head.push("i ${i.name} ${reading(i, r.toy)} ${i.picture}\n") }
+
+    // Named in what the driver says about it.
+    let file = if s.file == "" { "" } else { "media/${s.file}" }
+    let last = body.trim_end_view().count("\n") + 1
+    let out = "bf-shader:"
+    std.enc.push_percent(mut out, "$head\n$file\n1 $last\n${program(edited(body, r.edits), given, r.toy, s.transparent)}", .Component)
+    // A comment may say NaN, which `finish` would take for a number that went wrong.
+    out.replace("NaN", "%4EaN")
+}
+
+/// What is wrong with a shader before the graphics card sees it, or nothing.
+priv fn wrong_in(s: Shader, code: Vec<Word>, r: Reads, w: f64, h: f64) -> str {
+    if !r.toy && !r.skia { return "A shader needs `void mainImage(out vec4 color, in vec2 coord)`, as on Shadertoy, or `half4 main(float2 coord)`, as in Skia" }
+    for (what, n) in [("width", w), ("height", h), ("density", s.density)] {
+        if !(n > 0.0) || !n.is_finite() { return "The $what of a shader is $n, it must be a number above 0" }
+    }
+    for u in s.uniforms {
+        if !has(code, u.name) { return "The shader has no uniform ${u.name}" }
+        if u.values.len() == 0 { return "The uniform ${u.name} is an empty list" }
+        for v in u.values { if !v.is_finite() { return "The uniform ${u.name} is $v, it must be a number" } }
+    }
+    for i in s.inputs { if !has(code, i.name) { return "The shader has no input ${i.name}" } }
+    ""
+}
+
+priv fn size(s: Shader, f: Frame) -> (f64, f64) {
+    (if s.width == -1.0 { f.width.to_f64() } else { s.width }, if s.height == -1.0 { f.height.to_f64() } else { s.height })
+}
+
+/// `FILTER WRAP` for the address. Shadertoy repeats its pictures and shrinks them smoothly, but shows films plainly.
+priv fn reading(i: Input, toy: bool) -> str {
+    // \x23 is the number sign in the address of a clip.
+    let photo = toy && i.picture != "" && !i.picture.contains("\x23t=") && !i.picture.starts_with("bf-")
+    let filter = match i.how.filter { .Auto => if photo { "mipmap" } else { "linear" }, .Linear => "linear", .Nearest => "nearest", .Mipmap => "mipmap" }
+    let wrap = match i.how.wrap { .Auto => if photo { "repeat" } else { "clamp" }, .Clamp => "clamp", .Repeat => "repeat" }
+    "$filter $wrap"
+}
+
+/// A name that Shadertoy declares by itself, and its value now. Pictures have none here. `own`: the shader declares it too.
+priv struct Given { name: str, kind: str, list: str = "", value: str = "", used: bool = false, own: bool = false }
+
+priv fn given_names(f: Frame, w: f64, h: f64) -> Vec<Given> {
+    let now = f.seconds
+    [
+        Given { name: "iResolution", kind: "vec3", value: "$w $h 1" },
+        Given { name: "iTime", kind: "float", value: "$now" },
+        Given { name: "iTimeDelta", kind: "float", value: "${1.0 / f.fps.to_f64()}" },
+        Given { name: "iFrameRate", kind: "float", value: "${f.fps}" },
+        Given { name: "iFrame", kind: "int", value: "${f.index}" },
+        Given { name: "iMouse", kind: "vec4", value: "0 0 0 0" },
+        Given { name: "iSampleRate", kind: "float", value: "44100" },
+        Given { name: "iChannelTime", kind: "float", list: "[4]", value: "$now $now $now $now" },
+        // Year, month from 0, day, seconds of the day. A real clock would give another film every time.
+        Given { name: "iDate", kind: "vec4", value: "2000 0 1 $now" },
+        Given { name: "iChannelResolution", kind: "vec3", list: "[4]" },
+        Given { name: "iChannel0", kind: "sampler2D" },
+        Given { name: "iChannel1", kind: "sampler2D" },
+        Given { name: "iChannel2", kind: "sampler2D" },
+        Given { name: "iChannel3", kind: "sampler2D" },
+    ]
+}
+
+/// The source without what drivers refuse: some take no letters outside ASCII, even in comments.
+priv fn plain_source(source: str) -> str {
+    let from: [u8] = source
+    let out = std.bytes.Bytes.with_capacity(from.len)
+    for i in 0..from.len {
+        let c = from[i]
+        if c == '\r' { if i + 1 == from.len || from[i + 1] != '\n' { out.push_byte('\n') } }
+        else if c == '\n' || c == '\t' || (c >= 32u8 && c < 127u8) { out.push_byte(c) }
+        // One sign for a letter, not for each of its bytes.
+        else if c < 128u8 || c >= 192u8 { out.push_byte('?') }
+    }
+    out.to_str() ?? ""
+}
+
+/// A word or a sign of the code, and where it is.
+priv struct Word { at: u64, text: view str }
+
+/// The code without its blanks and comments: `void  mainImage(` is always `void`, `mainImage` and `(`. There are two empty words
+/// before it and three after, so that a look at the neighbours needs no care.
+priv fn words_of(source: str) -> Vec<Word> {
+    let s: [u8] = source
+    let out: Vec<Word> = [Word { at: 0, text: "" }, Word { at: 0, text: "" }]
+    let i: u64 = 0
+    while i < s.len {
+        let from = i
+        i = after_comment(source, i)
+        if i > from { continue }
+        while i < s.len && in_word(s[i]) { i += 1 }
+        if i == from { i += 1 }
+        if s[from] > ' ' { out.push(Word { at: from, text: source[from..i] }) }
+    }
+    for _ in 0u64..3 { out.push(Word { at: s.len, text: "" }) }
+    out
+}
+
+priv fn in_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// Where the comment at `i` ends, or `i` when there is none. One that is never closed is left for the driver to complain about.
+priv fn after_comment(source: str, i: u64) -> u64 {
+    let s: [u8] = source
+    if s[i] != '/' || i + 1 == s.len { return i }
+    if s[i + 1] == '/' { return source.find_from("\n", i) ?? s.len }
+    let end: Option<u64> = if s[i + 1] == '*' { try source.find_from("*/", i + 2) } else { .None }
+    if end is .Some(e) { e + 2 } else { i }
+}
+
+/// Whether `name` is in the code, not as a part of something else. Of `lights[2].color` only `lights` counts.
+priv fn has(code: Vec<Word>, name: str) -> bool {
+    let end = std.num.min(name.find(".") ?? name.len(), name.find("[") ?? name.len())
+    for i in 1..code.len() { if code[i].text == name[0..end] && code[i - 1].text != "." { return true } }
+    false
+}
+
+/// What the code says about itself. `flat`: it wants iResolution without Shadertoy's third number, as Skia shaders often do.
+/// `edits` are the parts to replace: from, to, and the new text.
+priv struct Reads { toy: bool, skia: bool, flat: bool, edits: Vec<(u64, u64, str)> }
+
+/// Goes through the code once, and marks the given names that it uses.
+priv fn read_code(body: str, code: Vec<Word>, mut given: Vec<Given>) -> Reads {
+    let r = Reads { toy: false, skia: false, flat: false, edits: [] }
+    let declaring = false
+    let children: Vec<str> = []
+    for i in 2..code.len() - 3 {
+        let (before, word, next) = (code[i - 1].text, code[i].text, code[i + 1].text)
+        let call = next == "." && code[i + 2].text == "eval" && code[i + 3].text == "("
+        match word {
+            "uniform" => { declaring = true }
+            ";" => { declaring = false }
+            "mainImage" => { if before == "void" && next == "(" { r.toy = true } }
+            "main" => { if next == "(" && (before == "half4" || before == "float4" || before == "vec4") { r.skia = true } }
+            // The program has its own.
+            "\x23" => { if next == "version" { r.edits.push((code[i].at, body.find_from("\n", code[i].at) ?? body.len(), "")) } }
+            // Skia's `uniform shader photo;`, `photo.eval(at)` and `layout(color)`.
+            "shader" => { if before == "uniform" { children.push(next.to_owned()); r.edits.push((code[i].at, code[i].at + 6, "sampler2D")) } }
+            "layout" => { if next == "(" && code[i + 2].text == "color" { r.edits.push((code[i].at, code[i + 3].at + 1, "")) } }
+            _ => { if call && children.contains(word) { r.edits.push((code[i].at, code[i + 3].at + 1, "bf_eval($word, ")) } }
+        }
+        if before == "." || !word.starts_with("i") { continue }
+        for g in mut given {
+            if g.name != word { continue }
+            g.used = true
+            if declaring { g.own = true }
+        }
+        if word == "iResolution" && (before == "vec2" || before == "float2" || before == "half2") { r.flat = true }
+    }
+    r
+}
+
+priv fn edited(body: str, edits: Vec<(u64, u64, str)>) -> str {
+    let (out, at): (str, u64) = ("", 0)
+    for (from, to, text) in edits { out.push(body[at..from]); out.push(text); at = to }
+    out.push(body[at..body.len()])
+    out
+}
+
+/// The whole program in GLSL. `#line` keeps the line numbers of the author; what comes after is numbered from a million.
+priv fn program(body: str, given: Vec<Given>, toy: bool, transparent: bool) -> str {
+    if !toy {
+        return """
+            #version 330 core
+            out vec4 bf_color;
+            uniform vec4 bf_view;
+            $SKIA
+            #line 1
+            $body
+            #line 1000000
+            #undef main
+            void main() {
+            bf_color = clamp(bf_main(vec2(gl_FragCoord.x, bf_view.z - gl_FragCoord.y) * bf_view.xy), 0.0, 1.0);
+            bf_color.rgb = min(bf_color.rgb, bf_color.a);
+            }
+
+            """
+    }
+    let declared = ""
+    for g in given { if g.used && !g.own { declared.push("uniform ${g.kind} ${g.name}${g.list};\n") } }
+    let color = if transparent { "vec4(bf_color.rgb * bf_color.a, bf_color.a)" } else { "vec4(bf_color.rgb, 1.0)" }
+    """
+    #version 330 core
+    out vec4 bf_color;
+    uniform vec4 bf_view;
+    $declared#define texture2D texture
+    #line 1
+    $body
+    #line 1000000
+    void main() {
+    bf_color = vec4(0.0, 0.0, 0.0, 1.0);
+    mainImage(bf_color, gl_FragCoord.xy * bf_view.xy);
+    bf_color = clamp(bf_color, 0.0, 1.0);
+    bf_color = $color;
+    }
+
+    """
+}
+
+/// Skia's names for the same things.
+priv const SKIA: str = """
+    #define float2 vec2
+    #define float3 vec3
+    #define float4 vec4
+    #define half2 vec2
+    #define half3 vec3
+    #define half4 vec4
+    #define int2 ivec2
+    #define int3 ivec3
+    #define int4 ivec4
+    #define bool2 bvec2
+    #define bool3 bvec3
+    #define bool4 bvec4
+    #define float2x2 mat2
+    #define float3x3 mat3
+    #define float4x4 mat4
+    #define half2x2 mat2
+    #define half3x3 mat3
+    #define half4x4 mat4
+    #define half float
+    #define saturate(x) clamp(x, 0.0, 1.0)
+    vec4 bf_eval(sampler2D s, vec2 at) { return texture(s, at / vec2(textureSize(s, 0))); }
+    #define main bf_main
+    """

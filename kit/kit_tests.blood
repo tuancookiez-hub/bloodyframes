@@ -1,0 +1,130 @@
+/// The kit's own rules. The numbers in the first three tests are what the same calls give in a JSX scene.
+namespace bf
+
+priv fn all_near(got: Vec<f64>, want: Vec<f64>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..want.len() { if (got[i] - want[i]).abs() > 0.000000001 * std.f64.max(1.0, want[i].abs()) { return false } }
+    true
+}
+
+priv fn frame_of(film: Film, index: u64) -> Frame { begin(film, index) }
+
+/// Stands in for the renderer. Every text is ten wide for each of its letters.
+layer Known: Renderer {
+    fn answer(question: str) -> str {
+        if question.contains("\"ask\":\"width\"") { return "${question.len() - (question.find("\"text\":\"") ?? 0) - 10}0.0" }
+        if question.contains("\"ask\":\"lines\"") { return "[{\"text\":\"one\",\"width\":30.0,\"dx\":5.0,\"dy\":0.0},{\"text\":\"two\",\"width\":31.5,\"dx\":0.0,\"dy\":88.0}]" }
+        if question.contains("\"ask\":\"fit\"") { return "\"a long…\"" }
+        if question.contains("\"ask\":\"metrics\"") { return "{\"ascent\":9.0,\"descent\":2.0,\"xHeight\":5.0,\"capHeight\":7.0}" }
+        if question == "read data.json" { return "{\"names\":[\"a\",\"b\"],\"size\":4.5}" }
+        if question == "media {\"about\":\"voice.mp3\"}" { return "{\"seconds\":2.5,\"width\":0,\"height\":0,\"fps\":0,\"sampleRate\":48000,\"channels\":2}" }
+        if question.contains("\"spectrum\":\"music.mp3\"") { return "[0.5,0.25]" }
+        ""
+    }
+}
+
+@derive(std.Json)
+priv struct Data { names: Vec<str>, size: f64 }
+
+test "easings and springs move as they do in scene files" {
+    let at: Vec<f64> = [0.1, 0.25, 0.5, 0.8, 0.97]
+    assert all_near([eased(.Linear, t, t) for t in at], at)
+    assert all_near([eased(.EaseIn, t, t) for t in at], [0.01702660965156294, 0.09346465071882484, 0.3153568125725393, 0.6916339333193131, 0.9500675912596922])
+    assert all_near([eased(.EaseOut, t, t) for t in at], [0.16057215423753352, 0.37813813082510983, 0.6846431874274607, 0.9377179998632676, 0.9983547194327448])
+    assert all_near([eased(.EaseInOut, t, t) for t in at], [0.0197224535483112, 0.12916193104731982, 0.5, 0.9183401437341026, 0.9982763526100851])
+    assert all_near([eased(.CubicBezier { x1: 0.2, y1: 1.4, x2: 0.4, y2: 1.0 }, t, t) for t in at], [0.5525877460597699, 0.9370278430842945, 1.0526707117438607, 1.0135527731792986, 1.000330374716732])
+    let (soft, stiff): (Easing, Easing) = (.Spring { mass: 1.0, stiffness: 120.0, damping: 14.0 }, .Spring { mass: 1.0, stiffness: 100.0, damping: 30.0 })
+    assert all_near([eased(soft, 0.0, t) for t in at], [0.361604161465769, 0.9645721557677448, 1.0364828395465595, 0.995325244901341, 0.9994659164489701])
+    assert all_near([eased(stiff, 0.0, t) for t in at], [0.26424111765711533, 0.7127025048163542, 0.9595723180054871, 0.9969808363488774, 0.9993442666029305])
+    assert all_near([settles(soft), settles(stiff)], [3.944467544555664, 3.888911485671997])
+}
+
+test "a single move takes an easing of its own" {
+    let f = frame_of(Film { seconds: 4.0 }, 45)
+    assert f.move_to(1.0, 2.0, 10.0, 20.0) == 15.0 && f.move_to(1.0, 2.0, 10.0, 20.0, .Linear) == 15.0
+    assert f.move_to(1.25, 2.25, 0.0, 1.0, .Smooth) == 0.15625 && f.move_to(1.25, 2.25, 0.0, 1.0, .Linear) == 0.25
+}
+
+test "a step without an end lasts until the next one, a spring until it rests, and the last one a second" {
+    let steps: Vec<Step> = [Step { at: 0.5, from: 0.0, to: 10.0 }, Step { at: 1.0, from: 20.0, to: 30.0, ease: .Linear }, Step { at: 3.0, from: 30.0, to: 0.0 }]
+    let at: Vec<f64> = [0.2, 0.5, 0.75, 1.0, 1.5, 2.9, 3.0, 3.5, 4.0, 9.0]
+    assert all_near([value_at(steps, t) for t in at], [0.0, 0.0, 5.0, 20.0, 22.5, 29.5, 30.0, 15.0, 0.0, 0.0])
+    let spring: Vec<Step> = [Step { at: 0.2, from: 1300.0, to: 580.0, ease: .Spring { mass: 1.0, stiffness: 120.0, damping: 14.0 } }]
+    let later: Vec<f64> = [0.1, 0.3, 0.6, 1.5, 5.0]
+    assert all_near([value_at(spring, t) for t in later], [1300.0, 1039.6450037446464, 529.1063854151676, 579.9299241603866, 580.0])
+    assert value_at([], 1.0) == 0.0
+}
+
+test "colours and clips are written as scene files write them" {
+    let mixed: Vec<f64> = [0.0, 0.37, 1.0]
+    let shown = ""
+    for t in mixed { let one = bf.svg"${hex("#dc1f3a").mix(hex("#fff8"), t)} "; shown.push(one.text) }
+    assert shown == "rgb(220,31,58) rgba(232,113,130,0.8235) rgba(255,255,255,0.5333) "
+    let short = bf.svg"${hex("#0af")}"
+    assert short.text == "rgb(0,170,255)"
+
+    let film = Film { seconds: 10.0 }
+    let whole = Clip { file: "take.mov", from: 2.0, to: 6.0, at: 1.5, speed: 1.25 }
+    assert whole.href(frame_of(film, 44)) == "" && whole.href(frame_of(film, 141)) == ""
+    assert whole.href(frame_of(film, 45)) == "take.mov#t=2.0"
+    assert whole.href(frame_of(film, 46)) == "take.mov#t=2.041667"
+    assert whole.href(frame_of(film, 140)) == "take.mov#t=5.958333"
+    let round = Clip { file: "loop.mp4", from: 1.0, to: 3.0, loops: true }
+    assert round.href(frame_of(film, 59)) == "loop.mp4#t=2.966667" && round.href(frame_of(film, 60)) == "loop.mp4#t=1.0"
+    let rest = Clip { file: "rest.mp4", from: 4.0, loops: true, width: 640 }
+    assert rest.href(frame_of(film, 7)) == "rest.mp4#t=4.233333&w=640&loop=4.0"
+}
+
+test "text in a picture is made safe, and pictures go in as they are" {
+    let words = "a < b & \"c\""
+    let dots: Vec<Svg> = [bf.svg"<circle r='$n'/>" for n in 1..3]
+    let (some, none): (Option<Svg>, Option<Svg>) = (.Some(bf.svg"<g/>"), .None)
+    let made = bf.svg"<text>$words</text>$dots$some$none${empty()}"
+    assert made.text == "<text>a &lt; b &amp; &quot;c&quot;</text><circle r='1'/><circle r='2'/><g/>"
+}
+
+test "scenes follow each other, and a frame counts from the start of its own" {
+    let film = Film { width: 640, height: 360, scenes: [Scene { name: "One", seconds: 0.5 }, Scene { name: "Two", seconds: 1.0 }] }
+    let (a, b) = (frame_of(film, 14), frame_of(film, 18))
+    assert a.scene == "One" && a.index == 14 && a.frames == 15
+    assert b.scene == "Two" && b.index == 3 && b.frames == 30 && b.film_index == 18 && b.seconds == 0.1
+    provide { Known } {
+        assert about(film, 0).contains("\"frames\":45")
+        assert about(film, 1).contains("{\"name\":\"Two\",\"start\":15,\"end\":45}")
+        let shown = each_scene(mut b) { g => bf.svg"<g id='${g.scene}'/>" }
+        assert finish(b, shown) == "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\" width=\"640\" height=\"360\"><g id='Two'/></svg>"
+    }
+    assert frames_in(2.1, 30) == 63 && frames_in(0.7, 30) == 21 && frames_in(0.02, 30) == 0
+}
+
+test "the renderer's answers arrive as numbers, lines and values" {
+    provide { Known } {
+        let font = Font { family: "Inter", size: 80.0, weight: 700, spacing: -1.5 }
+        assert font.width("four") == 40.0
+        let lines = font.lines("one two", 32.0)
+        assert lines.len() == 2 && lines[1].text == "two" && lines[1].width == 31.5 && lines[1].dy == 88.0
+        assert font.fit("a long text", 60.0) == "a long…"
+        assert font.metrics().cap_height == 7.0
+        let data = read_json<Data>("data.json")
+        assert data.names == ["a", "b"] && data.size == 4.5
+        assert seconds_of("voice.mp3") == 2.5
+        assert frame_of(Film {}, 3).spectrum("music.mp3") == [0.5, 0.25]
+        let drawn = bf.svg"<text $font>"
+        assert drawn.text == "<text font-family='Inter' font-size='80.0' font-weight='700' letter-spacing='-1.5'>"
+    }
+}
+
+test "sound is told in seconds of the film, and what cannot be in words" {
+    let film = Film { seconds: 4.0, audio: [Track { file: "a.mp3", volume: 0.5, until: 9.0, lufs: -16.0 }, Track { file: "late.wav", at: 5.0 }, Track { file: "b.wav", at: 1.0 }] }
+    provide { Known } {
+        let told = about(film, 2)
+        assert told.contains("\"file\":\"a.mp3\",\"start\":0.0,\"end\":4.0") && told.contains("\"gainDb\":-6.02") && told.contains("\"lufs\":-16.0")
+        assert !told.contains("late.wav") && told.contains("\"file\":\"b.wav\",\"start\":1.0,\"end\":null")
+    }
+    assert trouble(film) == ""
+    assert trouble(Film { width: 1921 }).starts_with("The size is 1921x1080")
+    assert trouble(Film { fps: 0 }).starts_with("fps is 0")
+    assert mistake_in("<g x='1'/>") == "" && mistake_in("<text>NaN</text>") == ""
+    assert mistake_in("<g/><circle r='NaN'/>") == "A number in the picture is not a number: <circle r='NaN"
+    assert random(7) == random(7) && random(7) != random(8) && random(7) >= 0.0 && random(7) < 1.0
+}

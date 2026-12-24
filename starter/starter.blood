@@ -34,3 +34,40 @@ export default {
   ),
 }
 "#
+
+/// The same scene in Blood, for `new --blood`.
+priv const STARTER_IN_BLOOD: str = r##"
+/// Save this file while `preview` is open and the picture follows, about two seconds later.
+namespace scene
+
+pub fn film() -> bf.Film {
+    bf.Film { width: 1920, height: 1080, fps: 30, seconds: 5.0, background: "#0a0a0a" }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg {
+    let bar = f.animate([bf.Step { at: 0.0, until: 0.8, from: 0.0, to: 240.0, ease: .EaseOut }])
+    let dots: Vec<bf.Svg> = [dot(f, n) for n in 0..40]
+    bf.svg"""
+    <rect x="160" y="250" width="$bar" height="14" fill="#dc1f3a"/>
+    ${line(f, 0.2, 450.0, 170.0, "#e3e1dd", "Hello, video")}
+    ${line(f, 0.6, 560.0, 56.0, "#a8a195", "Change scene.blood and save it.")}
+    $dots
+    """
+}
+
+/// A line of text that rises into place from second `at`. Any function that gives a picture can be used in another one.
+fn line(f: bf.Frame, at: f64, y: f64, size: f64, fill: str, words: str) -> bf.Svg {
+    let rise = f.animate([bf.Step { at, until: at + 0.7, from: 60.0, to: 0.0, ease: .EaseOut }])
+    let show = f.move_to(at, at + 0.5, 0.0, 1.0)
+    bf.svg"""
+    <g transform="translate(0 $rise)" opacity="$show">
+      <text x="160" y="$y" font-size="$size" fill="$fill">$words</text>
+    </g>
+    """
+}
+
+fn dot(f: bf.Frame, n: u64) -> bf.Svg {
+    let wave = (f.seconds * 2.0 + n.to_f64() * 0.35).sin()
+    bf.svg"<circle cx='${160 + n * 41}' cy='${820.0 + wave * 26.0}' r='${7.0 + wave * 5.0}' fill='#dc1f3a'/>"
+}
+"##

@@ -1,0 +1,108 @@
+/// Shaders: the text in an address, which has to say the same as what runtime/shaders.js writes.
+namespace bf
+
+/// Second 1.5 of a film of 640x360.
+priv fn shader_frame() -> Frame { begin(Film { width: 640, height: 360, seconds: 4.0 }, 45) }
+
+/// The address as shade.c reads it.
+priv fn behind(address: str) -> str {
+    let text = ""
+    std.enc.push_percent_decode(mut text, address) ?? ()
+    text
+}
+
+priv const TOY: str = """
+    uniform float pull;
+    void mainImage(out vec4 c, in vec2 p) { c = vec4(p / iResolution.xy, iTime * pull, iFrame); }
+    """
+
+test "Shadertoy's form becomes a whole program with the values it uses" {
+    provide { Known } {
+        let s = Shader { source: TOY, height: 180.0, density: 0.5 }.number("pull", 1.0).number("pull", 2.0)
+        assert behind(s.href(shader_frame())) == """
+            bf-shader:320 90 0
+            u bf_view 2.0 2.0 90 0
+            u iResolution 640.0 180.0 1
+            u iTime 1.5
+            u iFrame 45
+            u pull 2.0
+
+
+            1 2
+            #version 330 core
+            out vec4 bf_color;
+            uniform vec4 bf_view;
+            uniform vec3 iResolution;
+            uniform float iTime;
+            uniform int iFrame;
+            #define texture2D texture
+            #line 1
+            $TOY
+            #line 1000000
+            void main() {
+            bf_color = vec4(0.0, 0.0, 0.0, 1.0);
+            mainImage(bf_color, gl_FragCoord.xy * bf_view.xy);
+            bf_color = clamp(bf_color, 0.0, 1.0);
+            bf_color = vec4(bf_color.rgb, 1.0);
+            }
+
+            """
+        let clear = Shader { source: TOY, transparent: true }.number("iTime", 9.0)
+        let text = behind(clear.href(shader_frame()))
+        assert text.starts_with("bf-shader:640 360 1\n") && text.contains("vec4(bf_color.rgb * bf_color.a, bf_color.a)")
+        assert text.contains("u iTime 9.0\n") && !text.contains("u iTime 1.5\n")
+    }
+}
+
+test "Skia's form is translated, and every line stays where it was" {
+    provide { Known } {
+        let source = "uniform shader photo;\nlayout(color) uniform half4 tint;\nuniform float2 iResolution;\nhalf4 main(float2 at) { return photo . eval(at) * tint; }"
+        let s = Shader { source, width: 100.0, height: 50.0 }.color("tint", hex("f008")).input("photo", "a b.png", filter: .Nearest)
+        let text = behind(s.href(shader_frame()))
+        assert text.starts_with("bf-shader:100 50 2\nu bf_view 1.0 1.0 50 0\nu iResolution 100.0 50.0\nc tint 1.0 0.0 0.0 0.5333333333333333\ni photo nearest clamp a b.png\n\n\n1 4\n")
+        assert text.contains("\x23line 1\nuniform sampler2D photo;\n uniform half4 tint;\nuniform float2 iResolution;\nhalf4 main(float2 at) { return bf_eval(photo, at) * tint; }\n\x23line 1000000\n")
+    }
+}
+
+test "only code counts: not comments, members or longer names" {
+    provide { Known } {
+        let s = Shader { source: "\x23version 300 es\r\n// iMouse é NaN\n/* iDate */ uniform float iTime; float iFrames = s.iFrame;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(iTime); }\n" }
+        let address = s.href(shader_frame())
+        assert !address.contains("NaN")
+        let text = behind(address)
+        // iTime has a value, and the shader's own declaration is the only one. The driver gets no letter outside ASCII.
+        assert text.starts_with("bf-shader:640 360 0\nu bf_view 1.0 1.0 360 0\nu iTime 1.5\n\n\n1 4\n")
+        assert text.count("uniform float iTime") == 1 && !text.contains("300 es") && text.contains("\x23line 1\n\n// iMouse ? NaN\n")
+    }
+}
+
+test "a photo is read as on Shadertoy, films and other shaders plainly" {
+    provide { Known } {
+        let toy = "void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, p) + texture(iChannel1, p) + texture(iChannel2, p); }"
+        let inner = Shader { source: TOY }.href(shader_frame())
+        let s = Shader { source: toy }.input("iChannel0", "a.jpg").input("iChannel1", still("b.mp4", 1.5)).input("iChannel2", inner)
+        let text = behind(s.href(shader_frame()))
+        assert text.contains("\ni iChannel0 mipmap repeat a.jpg\ni iChannel1 linear clamp b.mp4\x23t=1.5\ni iChannel2 linear clamp $inner\n")
+    }
+}
+
+priv fn told_of(s: Shader) -> str {
+    let f = shader_frame()
+    let (w, h) = size(s, f)
+    let code = words_of(s.source)
+    let given = given_names(f, w, h)
+    wrong_in(s, code, read_code(s.source, code, mut given), w, h)
+}
+
+test "a mistake in a shader is told in words" {
+    let zero: f64 = 0.0
+    for (s, words) in [
+        (Shader { source: "" }, "A shader needs `void mainImage("),
+        (Shader { source: TOY }.number("push", 1.0), "The shader has no uniform push"),
+        (Shader { source: TOY }.number("pull", zero / zero), "The uniform pull is NaN, it must be a number"),
+        (Shader { source: TOY }.numbers("pull", []), "The uniform pull is an empty list"),
+        (Shader { source: TOY }.input("photo", "a.png"), "The shader has no input photo"),
+        (Shader { source: TOY, width: 0.0 }, "The width of a shader is 0.0, it must be a number above 0"),
+    ] { assert told_of(s).starts_with(words) }
+    assert told_of(Shader { source: TOY }.number("pull", 1.0)) == ""
+}

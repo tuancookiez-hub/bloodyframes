@@ -52,10 +52,30 @@ priv fn inspect(a: Args) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std.sy
         if (f - from) % every == 0 || edge { frames.push(f) }
     }
     let list: Vec<Finding> = []
+    if !paint_known(r.info.background) { note(mut list, false, "The background is not a colour: ${r.info.background}", 0) }
+    try {
+        for t in audio_tracks(scene_sound(r.id, mut fonts, m)?)? {
+            if !m.has_file(t.file) { note(mut list, true, "There is no ${t.file} in ${m.dir}", 0); continue }
+            let _ = m.sound(t.file) catch { SceneError { message } => { note(mut list, true, message, 0); continue } }
+        }
+    } catch { SceneError { message } => note(mut list, true, told(explain(message, r.files, path)), 0) }
+    // Holds the pictures, so that each is read once.
+    let p = Painter.new(16, 16) catch { _ => { fail SceneError { message: "There is not enough memory" } } }
+    let checked: u64 = 0
+    let ended = false
     for f in frames {
-        let doc = scene_markup(r.id, f, mut fonts, m) catch { SceneError { message } => { note(mut list, true, told(explain(message, r.files, path)), f); continue } }
+        if ended { break }
+        checked += 1
+        let doc = scene_markup(r.id, f, mut fonts, m) catch { SceneError { message } => {
+            note(mut list, true, told(explain(message, r.files, path)), f)
+            ended = was_given_up(message)
+            if ended && f != frames[frames.len() - 1] { note(mut list, false, "The frames after this one were not checked", f) }
+            continue
+        } }
         let tree = Tree.parse(doc) catch { _ => { note(mut list, true, "The frame is not valid SVG", f); continue } }
         check_tree(tree, r.info, fonts, media_of(path), f, mut list)
+        for name in tree.pictures() { if name.starts_with("bf-") || clip_name(name) is .Some(_) { p.lend_picture(name, Picture { width: 0, height: 0, pixels: [] }) } }
+        load_pictures(tree, m.dir, mut p) catch { SceneError { message } => note(mut list, true, message, f) }
     }
     script_close(r.id)
     let errors: u64 = 0
@@ -70,7 +90,7 @@ priv fn inspect(a: Args) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std.sy
         }
     }
     if a.has("json") { out.push(if out == "" { "[]\n" } else { "]\n" }) }
-    else { out.push("Checked ${frames.len()} of ${to - from} frames: $errors errors, ${list.len() - errors} warnings\n") }
+    else { out.push("Checked $checked of ${to - from} frames: $errors errors, ${list.len() - errors} warnings\n") }
     std.sys.Stdio.write_out(out)?
     if errors > 0 { 2u8 } else { 0u8 }
 }

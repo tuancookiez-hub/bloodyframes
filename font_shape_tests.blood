@@ -46,3 +46,18 @@ test "a damaged font is refused or drawn empty, never a crash" {
         if short is .Some(font) { let path = svg.path_buf_new(16); font.write("abcab", 10.0, 0.0, 0.0, mut path) }
     }
 }
+
+test "a family that is missing is replaced in the weight that was asked for" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let (drawn, known) = (Fonts.load(dir.path())?, Fonts.load(dir.path())?)
+        if drawn.list.len() > 0 {
+            let bold = TextStyle { family: "No Such Font", size: 100.0, weight: 700 }
+            drawn.prepare("<text font-family=\"No Such Font\" font-weight=\"700\">Weight</text>")
+            let real = TextStyle { family: known.list[0].face.names[0].clone(), size: 100.0, weight: 700 }
+            known.prepare_text(real, "Weight")
+            assert drawn.width(bold, "Weight") == known.width(real, "Weight")
+        }
+    }
+}

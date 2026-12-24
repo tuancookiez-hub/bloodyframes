@@ -344,6 +344,8 @@ priv fn ask_for(mut f: Fonts, families: Vec<str>, looks: Vec<TextStyle>, text: s
     }
     if news {
         for look in f.looks.clone() {
+            // Stands in for a family that is missing, so it is wanted in every look too.
+            if f.own == 0 { open_first(mut f, generic_families("system-ui"), look) }
             for list in f.families.clone() { open_first(mut f, family_names(list), look) }
         }
         fresh = f.chars.items()

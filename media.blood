@@ -4,13 +4,14 @@ namespace bloodyframes
 /// What has been read so far, by file name.
 priv struct Shelf { sounds: Vec<(str, Sound)>, facts: Vec<(str, str)> }
 
-pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips> }
+pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips>, priv building: std.sync.Mutex<u64> }
 
 /// `dir` is the folder the scene's files are in, `ffmpeg` the program to read them with.
-pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media { dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()) } }
+pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media { dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), building: std.sync.Mutex.new(0u64) } }
 
 pub fn Media.close(move m: Media) needs { MediaSys, std.sys.Process } {
-    let Media { dir: _, ffmpeg: _, shelf, films, pool } = move m
+    let Media { dir: _, ffmpeg: _, shelf, films, pool, building } = move m
+    let _ = std.sync.Mutex.into_inner(move building)
     let _ = std.sync.Mutex.into_inner(move films)
     let _ = std.sync.Mutex.into_inner(move shelf)
     std.sync.Mutex.into_inner<Clips>(move pool).close()
@@ -48,6 +49,8 @@ priv fn shelve(mut s: Shelf, m: Media, file: str) -> u64 needs { std.sys.Process
     s.sounds.push((file.clone(), move fresh))
     s.sounds.len() - 1
 }
+
+pub fn Media.has_file(m: Media, file: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${m.dir}/$file") ?? false }
 
 /// A copy of the decoded sound of `file`.
 pub fn Media.sound(m: Media, file: str) -> Sound needs { std.sys.Process } fails { SceneError } {

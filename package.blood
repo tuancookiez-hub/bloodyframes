@@ -2,6 +2,8 @@ Package {
     name: "bloodyframes"
     version: "0.1.0"
     entry: "bloodyframes.main"
+    // Scenes in Blood are compiled on their own.
+    unloaded: ["examples/**"]
     deps: [Dep { name: "svg", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "xml", source: .Blood }]
     ffi: Ffi {
         symbols: ["bf_gpu_*", "bf_js_*", "bf_made_*", "bf_media_*", "bf_preview_*"]

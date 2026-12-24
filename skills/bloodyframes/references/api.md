@@ -147,6 +147,69 @@ const camera = Camera.perspective(30).orbit([0, 0.3, 0], 4.5, 25 + frame.seconds
 - The background is transparent unless `new Scene({ background })` is set, so SVG can go behind and in front.
 - `runtime/three.js` has a line about every option. It needs a graphics driver with OpenGL 3.3.
 
+## Scenes in Blood
+
+`scene.blood` has a namespace and two functions, `film` and `draw`. Every other `.blood` file in the folder belongs to it.
+
+```blood
+namespace scene
+
+const TITLE: bf.Font = bf.Font { family: "Inter", size: 140.0, weight: 700 }
+
+pub fn film() -> bf.Film {
+    bf.Film {
+        background: "#0a0a0a",
+        audio: [bf.Track { file: "music.mp3", volume: 0.2, fade_out: 2.0 }],
+        scenes: [bf.Scene { name: "Title", seconds: 3.0 }, bf.Scene { name: "End", seconds: 2.0, enter: .Fade(0.5) }],
+    }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    if f.scene == "Title" { title(f) } else { bf.svg"<circle cx='960' cy='540' r='200' fill='#dc1f3a'/>" }
+}
+
+/// The line grows until it is as long as the words.
+fn title(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let line = f.move_to(0.5, 1.2, 0.0, TITLE.width("Hello"))
+    bf.svg"""
+    <text x="160" y="540" $TITLE fill="#fff">Hello</text>
+    <rect x="160" y="580" width="$line" height="12" fill="#dc1f3a"/>
+    """
+}
+```
+
+- **Film:** `width`, `height`, `fps`, `seconds`, `background`, `audio`, `scenes`. With scenes it is as long as they are. `enter` can be
+  `.Fade(0.5)`, `.Slide(0.5, .Left)`, `.Wipe(0.5, .Up)`, or `.Overlap(0.5)` for a way in of your own.
+- **Frame:** `seconds`, `index` and `frames` count within the scene, `film_index` within the film; `scene` is its name. Also `fps`,
+  `width`, `height`.
+- **Pictures:** `bf.svg"..."` takes values with `$x` and `${x + 1.0}`. Text is escaped. Another picture goes in as it is, also as a
+  `Vec<bf.Svg>` or `Option<bf.Svg>`; `bf.empty()` draws nothing. After `"""` comes a line break; in pieces of one line, put
+  attributes in single quotes.
+- **Movement:** `f.move_to(from_second, to_second, a, b, .EaseOut)`, or `f.animate` with a list of `bf.Step { at, until, from, to, ease }`.
+  Easings: `.Linear`, `.EaseIn`, `.EaseOut`, `.EaseInOut` (used when left out), `.Smooth`, `.CubicBezier { x1, y1, x2, y2 }`, `.Spring { mass, stiffness, damping }`.
+- **Text:** `font.width("words")`, `font.lines("long text", width)` gives lines with `text`, `width`, `dx` and `dy`,
+  `font.fit("words", width)` cuts with an ellipsis, `font.metrics()`. `$font` in a tag writes its attributes. `\u{a0}` between two
+  words keeps them on one line.
+- **Files in `media/`:** `bf.read("notes.txt")`, `bf.read_json<Voice>("voice.json")` for a struct with `@derive(std.Json)`,
+  `bf.seconds_of("voice.mp3")`. `film` can use them too, so that a voice sets the length of its film.
+- **Footage:** `bf.Clip { file, at, from, to, speed, loops, width }` and `clip.href(f)` for `<image href>`; `bf.still(file, second)`.
+- **Sound:** `bf.Track { file, at, until, offset, speed, volume, pan, fade_in, fade_out, loops, voice, duck, lufs }` in `audio`.
+  `f.spectrum("music.mp3")` gives 128 numbers for a picture that follows it, low notes first.
+- **Shaders:** `bf.Shader { file: "silk.glsl" }.number("speed", 2.0).color("warm", bf.hex("#ff5b3a"))`, then `${silk.image(f)}`.
+  `source` in place of `file` takes the code itself. `.input("iChannel0", "photo.jpg")` takes a picture, a clip or another shader.
+- **Colours:** `bf.hex("#dc1f3a")`, and `.mix(other, 0.5)` between two. `bf.random(seed)` is the same number for the same seed.
+- **Mistakes:** `bf.say("words")` prints a line in the terminal, `bf.stop("why")` ends the picture with a message of your own.
+  Where a value is expected: `text.find("x") ?? bf.stopped("There is no x")`.
+
+What trips people up:
+
+- Measuring text, reading files and shaders are questions for the renderer. A function that asks says `needs { bf.Renderer }` after
+  what it returns, and so does every function that calls it. The compiler names the line where it is missing.
+- Numbers of different kinds do not mix: `n.to_f64()`, `x.to_u64()`. One that is only used in a picture needs its kind written
+  down: `let x: f64 = 1.0`, or `${110.0f64 / 450.0}`. A whole number below 0 is a crash.
+- There are no globals. A `const` can hold what the compiler can work out; the rest is worked out in each frame, which is quick.
+- In a condition, put a struct in brackets: `while (bf.Font { size }).width("words") < 300.0 { size += 1.0 }`.
+
 ## Rendering
 
 `bloodyframes render NAME out.mp4`. The ending chooses the kind of file: `.mp4`, `.mov`, `.mkv`, `.webm`, `.gif`, `.webp`, or

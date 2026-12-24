@@ -45,19 +45,6 @@ pub fn Export.segments(e: Export) -> u64 { (e.frames + e.segment - 1) / e.segmen
 /// What an export draws: the speed test, or an open scene file.
 pub enum Film { Grid, Scene { script: u64, info: SceneInfo } }
 
-/// What a scene written in Blood is: a type with a static `frame` that gives the SVG of frame `index`.
-pub trait Draw { fn frame(index: u64) -> str }
-
-/// Marks the frames of a scene that is not written in Blood: the renderer's own test pattern or a script file.
-pub struct NoDraw {}
-impl Draw for NoDraw { fn frame(index: u64) -> str { "" } }
-
-/// Where the frames come from: a scene file, or (when `native`) the `Draw` type.
-pub struct FrameSource { pub scene: str, pub native: bool, pub info: SceneInfo }
-pub fn zero_info() -> SceneInfo { SceneInfo { width: 0, height: 0, fps: 0, frames: 0, background: "" } }
-pub fn FrameSource.file(scene: str) -> FrameSource { FrameSource { scene: scene.clone(), native: false, info: zero_info() } }
-pub fn FrameSource.blood(info: SceneInfo) -> FrameSource { FrameSource { scene: "", native: true, info: info.clone() } }
-
 /// How the segments are encoded and what they are stored in until they are joined.
 priv struct Recipe {
     codec: str,
@@ -173,18 +160,10 @@ priv fn encoder_args(e: Export, r: Recipe) -> Vec<str> {
 
 /// Everything a worker holds on to between segments.
 /// `last` is the markup of the frame drawn last.
-priv linear struct Worker<S: Draw> { film: Film, info: SceneInfo, native: bool, fonts: Fonts, clips: Clips, painter: Painter, last: str }
+priv linear struct Worker { film: Film, fonts: Fonts, clips: Clips, painter: Painter, last: str }
 
 /// Records frame `index` on the painter. False when it looks just like the frame before, and nothing was recorded.
-priv fn draw_film<S: Draw>(mut w: Worker<S>, m: Media, index: u64) -> bool needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } fails { SceneError } {
-    if w.native {
-        let markup = S.frame(index)
-        if markup == w.last { return false }
-        w.fonts.prepare(markup)
-        record_markup(markup, w.info, index, w.fonts, mut w.clips, m, mut w.painter)?
-        w.last = markup
-        return true
-    }
+priv fn draw_film(mut w: Worker, m: Media, index: u64) -> bool needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } fails { SceneError } {
     match w.film {
         .Grid => draw_grid(mut w.painter, w.fonts.list[0], index),
         .Scene { script, info } => {
@@ -198,7 +177,7 @@ priv fn draw_film<S: Draw>(mut w: Worker<S>, m: Media, index: u64) -> bool needs
 }
 
 /// Draws and encodes segment `n` into `path`.
-priv fn export_segment<S: Draw>(e: Export, r: Recipe, n: u64, path: str, mut w: Worker<S>, m: Media, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, ScriptSys } fails { std.sys.IoError, svg.Error, GpuError, SceneError } {
+priv fn export_segment(e: Export, r: Recipe, n: u64, path: str, mut w: Worker, m: Media, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, ScriptSys } fails { std.sys.IoError, svg.Error, GpuError, SceneError } {
     let from = n * e.segment
     let to = std.num.min<u64>(from + e.segment, e.frames)
     let yuv = Vec.filled<u8>(if planar(r) { yuv420_len(e.width, e.height) } else { 0 }, 0u8)
@@ -282,15 +261,15 @@ priv fn encoder_lane(e: Export, r: Recipe, path: str, b: Belt, done: std.sync.At
 }
 
 /// Draws whichever frame is next until none is left. Returns what went wrong, or nothing.
-priv fn drawing_lane<S: Draw>(e: Export, r: Recipe, source: FrameSource, fonts: Fonts, m: Media, b: Belt) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } {
-    let w = open_worker<S>(e, source, fonts, m, Clips.shared()) catch { SceneError { message } => { fail_belt(b); return message } }
+priv fn drawing_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, b: Belt) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } {
+    let w = open_worker(e, scene, fonts, m, Clips.shared()) catch { SceneError { message } => { fail_belt(b); return message } }
     let problem = ""
     while true {
         b.free.acquire(1)
         if b.stop.load(.Acquire) { break }
         let n = b.begun.fetch_add(1, .AcqRel)
         if n >= e.frames { b.free.release(1); break }
-        let fresh = draw_film(mut w, m, e.first + n) catch { SceneError { message } => { problem = message.clone(); false } }
+        let fresh = draw_film(mut w, m, e.first + n) catch { SceneError { message } => { problem = if message.starts_with("The graphics card") || message.starts_with("Frame ") { message.clone() } else { "Frame ${e.first + n}: $message" }; false } }
         let out: Vec<u8> = b.used.try_recv().ok() ?? []
         if problem != "" { out = [] } else {
             if fresh { w.painter.flush() }
@@ -327,7 +306,7 @@ priv fn scout_lane(e: Export, scene: str, fonts: Fonts, m: Media, b: Belt) needs
     while n < e.frames && !b.stop.load(.Acquire) {
         let markup = scene_markup(script, e.first + n, mut own, m) catch { _ => { return } }
         let seen: Vec<ClipName> = []
-        for piece in markup.split("\"") {
+        for piece in markup.replace("'", "\"").split("\"") {
             if !piece.contains("#t=") { continue }
             let .Some(c) = clip_name(piece) else { continue }
             let goes_on = false
@@ -408,32 +387,18 @@ pub fn encoders_for(w: u64, h: u64) -> u64 { std.num.clamp<u64>(4 * 3840 * 2160 
 /// Draws, encodes and joins the whole film into `out`. Each worker opens the scene for itself; `scene`
 /// is empty for the speed test. Working files go to `dir`.
 pub fn export_film(e: Export, scene: str, fonts: Fonts, dir: str, out: str) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
-    export_generic<NoDraw>(e, FrameSource.file(scene), fonts, dir, out)?
+    let done = std.sync.Atomic.new(0u64)
+    export_film_counting(e, scene, fonts, dir, out, done)?
 }
 
 /// `export_film` that counts finished frames in `done`, for showing progress from another task.
 pub fn export_film_counting(e: Export, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
-    export_generic_counting<NoDraw>(e, FrameSource.file(scene), fonts, dir, out, done)?
-}
-
-/// `export_film` for a scene written in Blood, whose type `S` gives each frame's SVG.
-pub fn export_blood<S: Draw>(e: Export, info: SceneInfo, fonts: Fonts, dir: str, out: str) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
-    let done = std.sync.Atomic.new(0u64)
-    export_generic_counting<S>(e, FrameSource.blood(info), fonts, dir, out, done)?
-}
-
-priv fn export_generic<S: Draw>(e: Export, source: FrameSource, fonts: Fonts, dir: str, out: str) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
-    let done = std.sync.Atomic.new(0u64)
-    export_generic_counting<S>(e, source, fonts, dir, out, done)?
-}
-
-priv fn export_generic_counting<S: Draw>(e: Export, source: FrameSource, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
     if e.width % 2 != 0 || e.height % 2 != 0 || e.width == 0 || e.height == 0 || e.fps == 0 || e.frames == 0 { fail SceneError { message: "A film needs an even width and height, and at least one frame" } }
     let r = recipe_for(e, out)?
     std.sys.Fs.make_dir_all(dir)?
     // A single name for pictures becomes a numbered one.
     let pictures = if r.part == "" && !out.contains("%") { "${out[0..out.len() - 4]}-%05d.png" } else { out.clone() }
-    if in_order(e, r) { return export_in_order<S>(e, r, source, fonts, dir, out, done)? }
+    if in_order(e, r) { return export_in_order(e, r, scene, fonts, dir, out, done)? }
     let parts: Vec<str> = []
     for n in 0..e.segments() { parts.push(if r.part == "" { pictures.clone() } else { "part$n.${r.part}" }) }
     let jobs = if r.codec.ends_with("_nvenc") { std.num.min<u64>(e.jobs, encoders_for(e.width, e.height)) } else { std.num.max<u64>(e.jobs, 1) }
@@ -444,7 +409,7 @@ priv fn export_generic_counting<S: Draw>(e: Export, source: FrameSource, fonts: 
     defer media.close()
     let problems = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane =>
         match lane {
-            .Some(first) => export_lane<S>(e, r, source, fonts, media, dir, parts, first, jobs, done),
+            .Some(first) => export_lane(e, r, scene, fonts, media, dir, parts, first, jobs, done),
             .None => sound_lane(e, r, media, "$dir/sound.${r.part}"),
         }
     }
@@ -452,16 +417,15 @@ priv fn export_generic_counting<S: Draw>(e: Export, source: FrameSource, fonts: 
     if r.part != "" { join_segments(e, r, parts, dir, out)? }
 }
 
-
 @derive(Copy)
 priv enum Lane { Encode, Sound, Scout, Draw }
 
 /// One encoder, and workers that draw for it.
-priv fn export_in_order<S: Draw>(e: Export, r: Recipe, source: FrameSource, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+priv fn export_in_order(e: Export, r: Recipe, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
     let hands = std.num.clamp<u64>(e.jobs, 1, std.num.max<u64>(std.tasks.Tasks.width(), 2) - 1)
     let lanes: Vec<Lane> = [.Encode]
     if e.sound != "" { lanes.push(.Sound) }
-    if !source.native && source.scene != "" && hands > 2 { lanes.push(.Scout) }
+    if scene != "" && hands > 2 { lanes.push(.Scout) }
     for _ in 0..hands { lanes.push(.Draw) }
     let media = Media.open(if e.media != "" { e.media } else { "." }, e.ffmpeg)
     defer media.close()
@@ -470,9 +434,14 @@ priv fn export_in_order<S: Draw>(e: Export, r: Recipe, source: FrameSource, font
     let problems = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane =>
         match lane {
             .Encode => encoder_lane(e, r, "$dir/$part", belt, done),
-            .Sound => sound_lane(e, r, media, "$dir/sound.${r.part}"),
-            .Scout => { scout_lane(e, source.scene, fonts, media, belt); "" },
-            .Draw => drawing_lane<S>(e, r, source, fonts, media, belt),
+            .Sound => {
+                let wrong = sound_lane(e, r, media, "$dir/sound.${r.part}")
+                // Not worth drawing the rest for.
+                if wrong != "" { fail_belt(belt) }
+                wrong
+            },
+            .Scout => { scout_lane(e, scene, fonts, media, belt); "" },
+            .Draw => drawing_lane(e, r, scene, fonts, media, belt),
         }
     }
     belt.close()
@@ -490,8 +459,8 @@ priv fn sound_lane(e: Export, r: Recipe, m: Media, path: str) -> str needs { Med
 }
 
 /// Exports every `jobs`-th segment from `lane` on. Returns what went wrong, or nothing.
-priv fn export_lane<S: Draw>(e: Export, r: Recipe, source: FrameSource, fonts: Fonts, m: Media, dir: str, parts: Vec<str>, lane: u64, jobs: u64, done: std.sync.Atomic<u64>) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, ScriptSys } {
-    let w = open_worker<S>(e, source, fonts, m, Clips.new()) catch { SceneError { message } => { return message } }
+priv fn export_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, dir: str, parts: Vec<str>, lane: u64, jobs: u64, done: std.sync.Atomic<u64>) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, ScriptSys } {
+    let w = open_worker(e, scene, fonts, m, Clips.new()) catch { SceneError { message } => { return message } }
     let problem = ""
     let n = lane
     while n < e.segments() && problem == "" {
@@ -508,23 +477,20 @@ priv fn export_lane<S: Draw>(e: Export, r: Recipe, source: FrameSource, fonts: F
 }
 
 /// A worker with the scene open. It takes over `clips`.
-priv fn open_worker<S: Draw>(e: Export, source: FrameSource, fonts: Fonts, m: Media, move clips: Clips) -> Worker<S> needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } fails { SceneError } {
+priv fn open_worker(e: Export, scene: str, fonts: Fonts, m: Media, move clips: Clips) -> Worker needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } fails { SceneError } {
     let painter = Painter.new(e.width, e.height) catch { _ => { clips.close(); fail SceneError { message: "There is not enough memory for frames of ${e.width}x${e.height}" } } }
     let own = fonts.clone()
     let film = Film.Grid
-    let info = zero_info()
-    let native = false
-    if source.native { info = source.info.clone(); native = true } else if source.scene != "" {
+    if scene != "" {
         let script = script_open() catch { SceneError { message } => { clips.close(); fail SceneError { message } } }
-        let loaded = scene_load(script, source.scene, mut own, m) catch { SceneError { message } => { script_close(script); clips.close(); fail SceneError { message } } }
-        film = .Scene { script, info: loaded.clone() }
-        info = loaded
+        let info = scene_load(script, scene, mut own, m) catch { SceneError { message } => { script_close(script); clips.close(); fail SceneError { message } } }
+        film = .Scene { script, info }
     }
-    Worker { film: move film, info: move info, native, fonts: move own, clips: move clips, painter: move painter, last: "" }
+    Worker { film: move film, fonts: move own, clips: move clips, painter: move painter, last: "" }
 }
 
-priv fn close_worker<S: Draw>(move w: Worker<S>) needs { MediaSys, std.sys.Process, ScriptSys } {
-    let Worker { film, info: _, native: _, fonts: _, clips, painter: _, last: _ } = move w
+priv fn close_worker(move w: Worker) needs { MediaSys, std.sys.Process, ScriptSys } {
+    let Worker { film, fonts: _, clips, painter: _, last: _ } = move w
     clips.close()
     if film is .Scene { script, .. } { script_close(script) }
 }

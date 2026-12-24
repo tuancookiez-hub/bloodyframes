@@ -5,6 +5,19 @@ namespace bloodyframes
 priv fn scene_answer(mut fonts: Fonts, m: Media, kind: str, args: str) -> Result<str, str> needs { ScriptSys, std.sys.Fs, std.sys.Process } {
     match kind {
         "text" => .Ok(fonts.answer(args)),
+        "read" => {
+            if args == "" { return .Err("A file to read needs a name") }
+            // Nobody would notice a change of it.
+            if args.starts_with("../") || args.contains("/../") { return .Err("$args is outside of ${m.dir}") }
+            let text = std.sys.Fs.read_text("${m.dir}/$args") catch { _ => {
+                let there: Option<std.sys.Stat> = try std.sys.Fs.stat("${m.dir}/$args")
+                return .Err(match there {
+                    .None => "There is no file $args in ${m.dir}",
+                    .Some(s) => if s.kind is .Dir { "$args in ${m.dir} is a folder" } else { "$args in ${m.dir} is not text in UTF-8" }
+                })
+            } }
+            .Ok(without_mark(text).replace("\r\n", "\n"))
+        }
         "media" => try { .Ok(m.ask(args)?) } catch { SceneError { message } => .Err(message) },
         "three" => try { .Ok(three_answer(args, m.dir)?) } catch { SceneError { message } => .Err(message) },
         _ => .Err("Nothing here can answer $kind"),
@@ -43,7 +56,7 @@ priv fn record_markup(markup: str, info: SceneInfo, index: u64, fonts: Fonts, mu
         if made_picture(name, m, mut clips, mut p)? is .Some(pic) { p.lend_picture(name, move pic); continue }
         if clips.picture(m, name)? is .Some(f) { p.lend_picture(name, Picture { width: f.width, height: f.height, pixels: move f.pixels }) }
     }
-    load_pictures(tree, m.dir, mut p)
+    load_pictures(tree, m.dir, mut p)?
     p.view = svg.tf_identity()
     p.clear(svg.pack_premul(color_of(info.background) ?? svg.rgba_black(), 1.0))
     draw_tree(mut p, tree, fonts)

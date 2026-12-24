@@ -2,7 +2,14 @@
 namespace bloodyframes
 
 /// An open scene. Give `id` back to `script_close`.
-priv struct Reel { id: u64, info: SceneInfo, times: SceneTimeline, files: Vec<str> }
+priv struct Reel {
+    id: u64,
+    /// What another worker loads to get the same scene, even when its files change meanwhile.
+    run: str,
+    info: SceneInfo,
+    times: SceneTimeline,
+    files: Vec<str>,
+}
 
 /// The folder a scene file is in, with a slash at the end, or nothing for the current one.
 priv fn folder_of(scene: str) -> str {
@@ -29,21 +36,28 @@ priv fn name_of(scene: str) -> str {
     name
 }
 
-/// A folder's name works in place of the `scene.jsx` inside it.
+/// A folder's name works in place of the `scene.jsx` or `scene.blood` inside it.
 priv fn scene_path(a: Args, how: str) -> str needs { std.sys.Fs } fails { SceneError } {
     if a.words.len() == 0 { fail SceneError { message: "Which scene? $how" } }
     let given = a.words[0].replace("\\", "/")
-    let inside = if given.ends_with("/") { "${given}scene.jsx" } else { "$given/scene.jsx" }
-    if std.sys.Fs.exists(inside) ?? false { return inside }
+    for name in ["scene.jsx", "scene.blood"] {
+        let inside = if given.ends_with("/") { "$given$name" } else { "$given/$name" }
+        if std.sys.Fs.exists(inside) ?? false { return inside }
+    }
     if !(std.sys.Fs.exists(given) ?? false) { fail SceneError { message: "There is no file $given" } }
     given
 }
 
 /// Loads the scene into engine `id`. On failure `script_files` still tells what was read.
 priv fn load_reel(id: u64, path: str, mut fonts: Fonts, m: Media) -> Reel needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
-    let info = scene_load(id, path, mut fonts, m)?
-    let times = script_timeline(id)?
-    Reel { id, info, times, files: script_files(id) }
+    let run = loadable(path, m) catch { SceneError { message } => {
+        // The files are watched all the same: one of them has the mistake.
+        script_watch(id, scene_sources(folder_of(path)))
+        fail SceneError { message }
+    } }
+    let info = scene_load(id, run, mut fonts, m)?
+    let times = script_timeline_with(id, { kind, args => scene_answer(mut fonts, m, kind, args) })?
+    Reel { id, run, info, times, files: script_files(id) }
 }
 
 /// Opens a scene for a command: a mistake comes back as readable text.

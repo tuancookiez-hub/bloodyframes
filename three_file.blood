@@ -265,7 +265,7 @@ priv fn drawn_pixels(markup: str, w: u64, h: u64, dir: str) -> Vec<u8> needs { s
     let tree = Tree.parse(doc) catch { _ => { fail SceneError { message: "A drawing on a 3D surface is not valid SVG" } } }
     let p = Painter.new(w, h) catch { _ => { fail SceneError { message: "A drawing on a 3D surface cannot be $w x $h pixels" } } }
     p.clear(0u32)
-    load_pictures(tree, dir, mut p)
+    load_pictures(tree, dir, mut p)?
     draw_tree(mut p, tree, fonts)
     p.flush()
     let out: Vec<u8> = []

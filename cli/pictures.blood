@@ -11,7 +11,7 @@ priv fn still(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
     let frame = r.times.frame_at(if a.words.len() > 1 { a.words[1].clone() } else { a.get("at", "start") })?
     let out = if a.words.len() > 2 { a.words[2].clone() } else { a.get("out", "${name_of(path)}-${frame_digits(frame)}.png") }
     let k = a.number("scale", 1.0)?
-    let p = Painter.new((r.info.width.to_f64() * k + 0.5).to_u64(), (r.info.height.to_f64() * k + 0.5).to_u64())?
+    let p = new_painter((r.info.width.to_f64() * k + 0.5).to_u64(), (r.info.height.to_f64() * k + 0.5).to_u64())?
     let clips = Clips.new()
     defer clips.close()
     paint_told(r, mut fonts, mut clips, m, mut p, frame, path)?
@@ -98,9 +98,11 @@ priv fn strip(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
 priv fn new_project(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, SceneError } {
     if a.words.len() != 1 { fail SceneError { message: "new NAME makes a folder with a scene in it" } }
     let dir = a.words[0].replace("\\", "/")
-    let scene = "$dir/scene.jsx"
+    let (name, other) = if a.has("blood") { ("scene.blood", "scene.jsx") } else { ("scene.jsx", "scene.blood") }
+    let scene = "$dir/$name"
+    if std.sys.Fs.exists("$dir/$other") ?? false { fail SceneError { message: "$dir/$other is already there, and a folder has one scene" } }
     if (std.sys.Fs.exists(scene) ?? false) && !a.has("force") { fail SceneError { message: "$scene is already there. --force replaces it." } }
     std.sys.Fs.make_dir_all("$dir/media")?
-    std.sys.write_text(scene, STARTER.trim_start())?
+    std.sys.write_text(scene, if a.has("blood") { STARTER_IN_BLOOD.trim_start() } else { STARTER.trim_start() })?
     std.sys.Stdio.write_out("Made $scene\n\n  preview $dir    see it, and change it while it plays\n  render $dir     make the film\n\nPut fonts, pictures and sounds in $dir/media.\n")?
 }

@@ -1,0 +1,54 @@
+/// Scenes that overlap: the numbers are those runtime/scenes.js gives for the same film.
+namespace bf
+
+priv fn three_ways() -> Film {
+    Film {
+        width: 200, height: 100, fps: 10,
+        scenes: [
+            Scene { name: "One", seconds: 2.0 },
+            Scene { name: "Two", seconds: 1.0, enter: .Fade(0.4) },
+            Scene { name: "Three", seconds: 1.0, enter: .Slide(0.4, .Right) },
+            Scene { name: "Four", seconds: 1.0, enter: .Wipe(0.4, .Up) },
+        ],
+    }
+}
+
+/// Frame `index`, with every scene as its name and its own count.
+priv fn seen(film: Film, index: u64) -> str {
+    let f = begin(film, index)
+    each_scene(mut f) { g => bf.svg"[${g.scene} ${g.index}/${g.frames}]" }.text
+}
+
+test "a scene starts earlier by what it shares, and the film stays as long" {
+    provide { Known } {
+        assert about(three_ways(), 0).contains("\"frames\":50,")
+        assert about(three_ways(), 1) == "{\"fps\":10,\"frames\":50,\"scenes\":[{\"name\":\"One\",\"start\":0,\"end\":20},{\"name\":\"Two\",\"start\":16,\"end\":30},{\"name\":\"Three\",\"start\":26,\"end\":40},{\"name\":\"Four\",\"start\":36,\"end\":50}]}"
+    }
+}
+
+test "during an overlap both scenes are drawn, each counted from its own start" {
+    assert seen(three_ways(), 15) == "[One 15/20]"
+    assert seen(three_ways(), 16) == "[One 16/20]<g opacity='0.0'>[Two 0/14]</g>"
+    assert seen(three_ways(), 18) == "[One 18/20]<g opacity='0.5'>[Two 2/14]</g>"
+    assert seen(three_ways(), 20) == "[Two 4/14]"
+    // From the left to the right, slowly at both ends.
+    assert seen(three_ways(), 27) == "[Two 11/14]<g transform='translate(-168.75 0.0)'>[Three 1/14]</g>"
+    // Of a wipe nothing is seen at first, and then the part at the bottom.
+    assert seen(three_ways(), 36) == "[Three 10/14]"
+    assert seen(three_ways(), 38) == "[Three 12/14]<clipPath id='bf-wipe-1'><rect x='0.0' y='50.0' width='200.0' height='50.0'/></clipPath><g clip-path='url(\x23bf-wipe-1)'>[Four 2/14]</g>"
+    assert seen(Film { fps: 10, seconds: 1.0 }, 3) == "[ 3/10]"
+}
+
+test "a short scene can share the screen with both neighbours" {
+    let film = Film { fps: 10, scenes: [Scene { name: "A", seconds: 1.0 }, Scene { name: "B", seconds: 0.2, enter: .Overlap(0.1) }, Scene { name: "C", seconds: 1.0, enter: .Overlap(0.5) }] }
+    assert seen(film, 9) == "[A 9/10][B 0/3][C 2/15]"
+}
+
+test "an overlap needs something to lie over" {
+    let first = Film { scenes: [Scene { name: "A", seconds: 1.0, enter: .Fade(0.5) }] }
+    assert trouble(first) == "Scene A is the first, so it cannot overlap a previous one"
+    let long = Film { scenes: [Scene { name: "A", seconds: 1.0 }, Scene { name: "B", seconds: 3.0, enter: .Overlap(2.0) }] }
+    assert trouble(long) == "Scene B overlaps by 2.0 s, but only 1.0 s come before it"
+    let back = Film { scenes: [Scene { name: "A", seconds: 1.0 }, Scene { name: "B", seconds: 3.0, enter: .Wipe(-1.0, .Down) }] }
+    assert trouble(back) == "Scene B comes in over -1.0 seconds, it must be a number from 0 up"
+}

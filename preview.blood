@@ -70,6 +70,8 @@ priv fn stamps_in(dir: str, mut out: Vec<Stamp>) needs { std.sys.Fs } {
 
 priv fn look(files: Vec<str>, media: str) -> Vec<Stamp> needs { std.sys.Fs } {
     let out = [stamp(f) for f in files]
+    // A new file beside a scene in Blood belongs to it too.
+    if files.len() > 0 && files[0].ends_with(".blood") { for f in scene_sources(folder_of(files[0])) { if !files.contains(f) { out.push(stamp(f)) } } }
     stamps_in(media, mut out)
     out
 }
@@ -124,6 +126,7 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
     PreviewSys.folder(folder.view_of())
     while true {
         let began = std.sys.Clock.wall().ns
+        let started = now_ms()
         let seen = look(files, media)
         let known = files.len()
         let problem = ""
@@ -132,6 +135,7 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
             // Before the window hears of the scene, so that no worker finds the old facts afterwards.
             if look([], media) != kit.seen { m.forget() }
             refresh_kit(mut kit, h)?
+            if uncompiled(path) { say("Compiling") }
             let r = load_reel(id, path, mut kit.fonts, m)?
             files = r.files.clone()
             show_scene(r, from, mut kit, m)
@@ -143,13 +147,16 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
             problem = panelled(explain(message, script_files(id), path))
         } }
         script_close(id)
+        // Reading and compiling can take longer than a file has to rest.
+        let rested = now_ms() - started >= REST_MS.to_f64() && files.len() == known && look(files, media) == seen
         // A file met for the first time may have changed since it was read.
         if files.len() != known || !same_files(files, seen, media) {
             seen = look(files, media)
-            if changed_since(seen, began) && problem == "" { continue }
+            if changed_since(seen, began) { continue }
         }
-        if problem != "" && problem == doubt { tell_problem(problem) }
-        let unsure = problem != "" && problem != doubt
+        let sure = rested || problem == doubt
+        if problem != "" && sure { tell_problem(problem) }
+        let unsure = problem != "" && !sure
         let quiet_from = now_ms()
         let tidy = false
         while true {

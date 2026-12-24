@@ -1,4 +1,5 @@
-/// Live scene files: JavaScript with JSX, run by QuickJS (script.c). One script belongs to one worker.
+/// Scenes: files of JavaScript with JSX, or libraries made from Blood (scene_build.blood), both run by script.c. One belongs to
+/// one worker.
 namespace bloodyframes
 
 pub shareable extern service ScriptSys {
@@ -51,7 +52,7 @@ priv fn script_finish(id: u64, first: i32, answer: (str, str) -> Result<str, str
         }
     }
     let text = script_text(id, 0i32)
-    if state != 0i32 { fail SceneError { message: text } }
+    if state != 0i32 { fail SceneError { message: if text.starts_with("trap: ") { crash_told(text, script_files(id)) } else { text } } }
     text
 }
 
@@ -89,9 +90,19 @@ pub fn script_audio_with(id: u64, answer: (str, str) -> Result<str, str>) -> str
     script_finish(id, ScriptSys.timeline(id, 1i32), answer)?
 }
 
+/// Whether a scene that says this was given up. It draws nothing more until it is loaded anew.
+pub fn was_given_up(message: str) -> bool {
+    for words in ["The scene ran for 10 seconds", "The scene took more than 2 GB", "The scene went too deep"] { if message.starts_with(words) { return true } }
+    false
+}
+
 /// The scenes of a loaded scene file.
 pub fn script_timeline(id: u64) -> SceneTimeline needs { ScriptSys } fails { SceneError } {
-    let text = script_finish(id, ScriptSys.timeline(id, 0i32), { kind, args => no_answer(kind) })?
+    script_timeline_with(id, { kind, args => no_answer(kind) })?
+}
+
+pub fn script_timeline_with(id: u64, answer: (str, str) -> Result<str, str>) -> SceneTimeline needs { ScriptSys } fails { SceneError } {
+    let text = script_finish(id, ScriptSys.timeline(id, 0i32), answer)?
     std.json.decode<SceneTimeline>(text) catch { _ => { fail SceneError { message: "The scenes could not be read: $text" } } }
 }
 

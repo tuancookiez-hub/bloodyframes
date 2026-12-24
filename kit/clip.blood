@@ -1,0 +1,36 @@
+/// Films inside the film.
+namespace bf
+
+/// A film file in `media`, or a part of it. Times are seconds.
+pub struct Clip {
+    pub file: str,
+    /// When it starts in the scene.
+    pub at: f64 = 0.0,
+    /// The part of the file that is shown. Left out, `to` is the end of the file.
+    pub from: f64 = 0.0,
+    pub to: f64 = -1.0,
+    pub speed: f64 = 1.0,
+    pub loops: bool = false,
+    /// Read at this many pixels across, which is quicker for a large film shown small. 0: as it is.
+    pub width: u64 = 0,
+}
+
+/// The address of the clip's picture in frame `f`, for `<image href>`. Nothing before it starts and after it ends.
+pub fn Clip.href(c: Clip, f: Frame) -> str {
+    let first = frames_in(c.at, f.fps)
+    if f.index < first { return "" }
+    let (n, step) = (f.index - first, c.speed / f.fps.to_f64())
+    let played = n.to_f64() * step
+    if c.to >= 0.0 {
+        let count = frames_in((c.to - c.from) / c.speed, f.fps)
+        if count == 0 || (n >= count && !c.loops) { return "" }
+        played = (n % count).to_f64() * step
+    }
+    let out = still(c.file, c.from + played)
+    if c.width > 0 { out.push("&w=${c.width}") }
+    if c.loops && c.to < 0.0 { out.push("&loop=${c.from}") }
+    out
+}
+
+/// The address of the picture at one second of a film file.
+pub fn still(file: str, second: f64) -> str { "$file#t=${(second * 1000000.0).round() / 1000000.0}" }
