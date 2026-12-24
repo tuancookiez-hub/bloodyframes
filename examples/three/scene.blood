@@ -1,0 +1,78 @@
+/// A small orrery on a studio table. `orrery` builds the scene, `draw` moves its parts.
+namespace scene
+
+pub fn film() -> bf.Film { bf.Film { seconds: 6.0 } }
+
+/// The parts that move, by their numbers in the scene.
+struct Orrery { scene: bf3.Scene, sun: u64, inner: Arm, earth: Arm, outer: Arm, moon: u64 }
+
+/// An arm turns around the column and holds its planet up at the end of a bent rod.
+struct Arm { turning: u64, planet: u64 }
+
+fn orrery() -> Orrery {
+    let brass = bf3.Material.metal("#e0a458", 0.24)
+    let walnut = bf3.Material.standard("#3a2418").clearcoat(0.5, 0.25)
+    let scene = bf3.Scene {
+        environment: bf3.Environment.studio(intensity: 0.9),
+        background: .Color(bf3.rgb("#e9e2d6")),
+        fog: .Linear { color: bf3.rgb("#e9e2d6"), near: 10.0, far: 28.0 },
+    }
+    scene.add(bf3.Node.mesh(bf3.Geometry.floor(60.0, 60.0), bf3.Material.standard("#e9e2d6").roughness(0.9)).shadows(false, true))
+    scene.add(bf3.Node.light(bf3.Light.sun("#fff1dc", 2.6, bf3.vec3(-3.0, 5.0, 3.4), softness: 4.0)))
+
+    // The base and the column are one profile each, turned on the lathe.
+    let base: Vec<(f64, f64)> = [(0.0, 0.0), (1.02, 0.0), (1.05, 0.03), (1.05, 0.1), (0.98, 0.15), (0.9, 0.17), (0.86, 0.24), (0.0, 0.24)]
+    let column: Vec<(f64, f64)> = [(0.3, 0.24), (0.3, 0.28), (0.16, 0.34), (0.08, 0.46), (0.06, 0.7), (0.1, 0.78), (0.06, 0.86), (0.05, 1.3), (0.0, 1.3)]
+    scene.add(bf3.Node.mesh(bf3.Geometry.lathe(base, 96), walnut.clone()))
+    scene.add(bf3.Node.mesh(bf3.Geometry.lathe(column, 48), brass.clone()))
+    let glowing = bf3.Material.standard("#ffb347").emissive("#ff7a1a", 1.6).roughness(0.6)
+    let sun = scene.add(bf3.Node.mesh(bf3.Geometry.sphere(0.34, 64, 32), glowing).at(0.0, 1.62, 0.0))
+
+    let inner = arm(mut scene, brass, 0.72, 1.12, 0.09, bf3.Material.metal("#cfd3d6", 0.35))
+    let earth = arm(mut scene, brass, 1.28, 1.0, 0.17, bf3.Material.standard("#c8321f").roughness(0.32).clearcoat(1.0))
+    let outer = arm(mut scene, brass, 1.95, 0.88, 0.24, bf3.Material.standard("#2f5d62").roughness(0.35).clearcoat(1.0))
+    let rings = bf3.Material.standard("#e8c48a").roughness(0.4).double_sided()
+    scene.add_to(outer.planet, bf3.Node.mesh(bf3.Geometry.ring(0.32, 0.46, 96), rings).euler(bf3.deg(-81.0), 0.06, 0.0))
+    let moon = scene.add_to(earth.planet, bf3.Node.mesh(bf3.Geometry.sphere(0.05), bf3.Material.standard("#f4efe6")))
+    Orrery { scene, sun, inner, earth, outer, moon }
+}
+
+fn arm(mut scene: bf3.Scene, brass: bf3.Material, reach: f64, y: f64, size: f64, move material: bf3.Material) -> Arm {
+    let turning = scene.add(bf3.Node.group().at(0.0, y, 0.0))
+    scene.add_to(turning, bf3.Node.mesh(bf3.Geometry.cylinder(0.1, 0.1, 0.07, 32), brass.clone()))
+    let rod: Vec<bf3.Vec3> = [bf3.ZERO, bf3.vec3(reach - 0.12, 0.0, 0.0), bf3.vec3(reach - 0.04, 0.03, 0.0), bf3.vec3(reach, 0.12, 0.0), bf3.vec3(reach, 1.62 - y, 0.0)]
+    scene.add_to(turning, bf3.Node.mesh(bf3.Geometry.tube(rod, 0.02), brass.clone()))
+    let planet = scene.add_to(turning, bf3.Node.mesh(bf3.Geometry.sphere(size, 48, 24), move material).at(reach, 1.62 - y, 0.0))
+    Arm { turning, planet }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let t = f.seconds
+    let o = orrery()
+    o.scene.nodes[o.sun].rotation = bf3.euler(0.0, t * 0.3, 0.0)
+    o.scene.nodes[o.inner.turning].rotation = bf3.euler(0.0, 2.2 + t * 1.3, 0.0)
+    o.scene.nodes[o.earth.turning].rotation = bf3.euler(0.0, -0.5 + t * 0.55, 0.0)
+    o.scene.nodes[o.outer.turning].rotation = bf3.euler(0.0, 2.6 + t * 0.25, 0.0)
+    o.scene.nodes[o.moon].position = bf3.vec3((t * 3.0).cos() * 0.3, 0.06, (t * 3.0).sin() * 0.3)
+
+    let earth = o.scene.world_position(o.earth.planet)
+    let camera = bf3.Camera.perspective(30.0).orbit(bf3.vec3(0.0, 1.02, 0.0), 7.4, f.move_to(0.0, 6.0, 24.0, -16.0), 17.0).focus_on(earth, 5.0)
+    let picture = o.scene.image(f, camera, bloom: .Some(bf3.Bloom { strength: 0.25, threshold: 1.1 }))
+    bf.svg"$picture${label(f, camera, earth)}"
+}
+
+/// Words that stay with the red planet.
+fn label(f: bf.Frame, camera: bf3.Camera, earth: bf3.Vec3) -> bf.Svg {
+    let (w, h) = (f.width.to_f64(), f.height.to_f64())
+    let .Some(at) = camera.project(earth, w, h) else { return bf.empty() }
+    let size = camera.pixel_size(earth, 0.17, h)
+    let (x, y) = (at.x + size * 0.8, at.y - size * 0.8)
+    bf.svg"""
+    <g opacity="${f.move_to(0.6, 1.3, 0.0, 1.0, .EaseOut)}" fill="none" stroke="#1c1612" stroke-width="3">
+        <path d="M$x ${y}l70 -70h190"/>
+        <circle cx="$x" cy="$y" r="6" fill="#1c1612"/>
+        <text x="${x + 74.0}" y="${y - 88.0}" font-family="DM Sans" font-size="44" fill="#1c1612" stroke="none">Earth</text>
+        <text x="${x + 74.0}" y="${y - 34.0}" font-family="DM Sans" font-size="26" fill="#1c1612" stroke="none">${(365.25 * f.seconds / 6.0).round().to_u64()} days</text>
+    </g>
+    """
+}

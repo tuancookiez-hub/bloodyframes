@@ -6,8 +6,6 @@ pub fn made(text: str) -> u64 needs { Renderer } { let _ = Renderer.answer("made
 
 /// 0: size and length, 1: the scenes, 2: the sound.
 pub fn about(film: Film, what: u64) -> str needs { Renderer } {
-    let wrong = trouble(film)
-    if wrong != "" { stop(wrong) }
     let frames = length(film)
     if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${film.fps},\"frames\":$frames,\"background\":${std.json.encode(film.background)}}" }
     let list = ""
@@ -29,11 +27,12 @@ pub fn about(film: Film, what: u64) -> str needs { Renderer } {
 
 /// Frame `index` of the film.
 pub fn begin(film: Film, index: u64) -> Frame {
-    let on = parts(film)
+    let places = parts(film)
+    let on = places.clone()
     on.retain { p => index >= p.start && index < p.end }
     // A film without scenes is one without a name.
-    if film.scenes.len() == 0 { on.push(Part { name: "", start: 0, end: length(film), shared: 0, enter: .None }) }
-    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, fps: film.fps, width: film.width, height: film.height, parts: on, audio: film.audio.clone() }
+    if film.scenes.len() == 0 { on.push(Part { name: "", number: 0, start: 0, end: length(film), shared: 0, enter: .None }) }
+    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, film_frames: length(film), fps: film.fps, width: film.width, height: film.height, parts: on, places, audio: film.audio.clone() }
     if f.parts.len() > 0 { turn_to(mut f, f.parts.len() - 1) }
     f
 }
@@ -45,6 +44,14 @@ priv fn turn_to(mut f: Frame, n: u64) {
     f.index = f.film_index - start
     f.seconds = f.index.to_f64() / f.fps.to_f64()
     f.frames = end - start
+    f.number = f.parts[n].number
+    let shared = f.parts[n].shared
+    f.arrived = if f.index < shared { f.index.to_f64() / shared.to_f64() } else { 1.0 }
+}
+
+/// The frame counted in the film, for what lies around all scenes.
+pub fn whole(f: Frame) -> Frame {
+    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.fps.to_f64(), frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, width: f.width, height: f.height, places: f.places.clone(), audio: f.audio.clone() }
 }
 
 /// Everything on screen: `draw` runs for one scene after another, and what a later one draws goes on top.
@@ -52,9 +59,8 @@ pub fn each_scene(mut f: Frame, draw: (Frame) -> Svg) -> Svg {
     let out = Svg {}
     for n in 0..f.parts.len() {
         turn_to(mut f, n)
-        let (into, shared) = (f.index, f.parts[n].shared)
         let picture = draw(f)
-        if into < shared { picture = arriving(picture, f.parts[n].enter, into.to_f64() / shared.to_f64(), f, n) }
+        if f.arrived < 1.0 { picture = arriving(picture, f.parts[n].enter, f.arrived, f, n) }
         if n == 0 { out = move picture } else { out.text.push(picture.text) }
     }
     out
@@ -62,9 +68,18 @@ pub fn each_scene(mut f: Frame, draw: (Frame) -> Svg) -> Svg {
 
 /// The finished picture.
 pub fn finish(f: Frame, picture: Svg) -> str needs { Renderer } {
-    let wrong = mistake_in(picture.text)
+    let wrong = noted_in(picture.text) ?? mistake_in(picture.text)
     if wrong != "" { stop("$wrong (frame ${f.film_index})") }
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${f.width} ${f.height}\" width=\"${f.width}\" height=\"${f.height}\">${picture.text}</svg>"
+}
+
+/// A mistake found where the renderer cannot be told: it travels in the picture, between two signs that no SVG may have.
+priv fn note(why: str) -> str { "\x01$why\x02" }
+
+priv fn noted_in(text: str) -> Option<str> {
+    let at: Option<u64> = try text.find("\x01")
+    let from = at? + 1
+    .Some(text[from..text.find_from("\x02", from) ?? text.len()].clone())
 }
 
 /// What is wrong with a picture, or nothing.

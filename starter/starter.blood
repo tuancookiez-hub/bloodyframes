@@ -1,42 +1,7 @@
-/// The scene `new` writes. It uses only what every version of 'bloodyframes' has.
+/// The scene `new` writes.
 namespace bloodyframes
 
-priv const STARTER: str = r#"
-// Save this file while `preview` is open and the picture follows.
-import { Easing, Transform, timeline } from 'bloodyframes'
-
-const ground = '#0a0a0a', red = '#dc1f3a', paper = '#e3e1dd', quiet = '#a8a195'
-
-const rise = (at) => timeline([{ at, duration: 0.7, from: Transform.translate(0, 60), to: Transform.translate(0, 0), ease: Easing.EaseOut }])
-const show = (at) => timeline([{ at, duration: 0.5, from: 0, to: 1 }])
-
-// A component is a function that returns SVG.
-const Line = ({ frame, at, y, size, fill, children }) => (
-  <g transform={frame.animate(rise(at))} opacity={frame.animate(show(at))}>
-    <text x="160" y={y} font-size={size} fill={fill}>{children}</text>
-  </g>
-)
-
-const Dots = ({ frame }) => Array.from({ length: 40 }, (_, n) => {
-  const wave = Math.sin(frame.seconds * 2 + n * 0.35)
-  return <circle cx={160 + n * 41} cy={820 + wave * 26} r={7 + wave * 5} fill={red} />
-})
-
-export default {
-  fps: 30, width: 1920, height: 1080, duration: 5, background: ground,
-  render: (frame) => (
-    <>
-      <rect x="160" y="250" width={frame.animate([{ at: 0, duration: 0.8, from: 0, to: 240, ease: Easing.EaseOut }])} height="14" fill={red} />
-      <Line frame={frame} at={0.2} y={450} size={170} fill={paper}>Hello, video</Line>
-      <Line frame={frame} at={0.6} y={560} size={56} fill={quiet}>Change scene.jsx and save it.</Line>
-      <Dots frame={frame} />
-    </>
-  ),
-}
-"#
-
-/// The same scene in Blood, for `new --blood`.
-priv const STARTER_IN_BLOOD: str = r##"
+priv const STARTER: str = r##"
 /// Save this file while `preview` is open and the picture follows, about two seconds later.
 namespace scene
 
@@ -45,19 +10,19 @@ pub fn film() -> bf.Film {
 }
 
 pub fn draw(f: bf.Frame) -> bf.Svg {
-    let bar = f.animate([bf.Step { at: 0.0, until: 0.8, from: 0.0, to: 240.0, ease: .EaseOut }])
-    let dots: Vec<bf.Svg> = [dot(f, n) for n in 0..40]
+    // From second 0 to 0.8, from 0 to 240.
+    let bar = f.move_to(0.0, 0.8, 0.0, 240.0, .EaseOut)
     bf.svg"""
     <rect x="160" y="250" width="$bar" height="14" fill="#dc1f3a"/>
     ${line(f, 0.2, 450.0, 170.0, "#e3e1dd", "Hello, video")}
     ${line(f, 0.6, 560.0, 56.0, "#a8a195", "Change scene.blood and save it.")}
-    $dots
+    ${[dot(f, n) for n in 0..40]}
     """
 }
 
 /// A line of text that rises into place from second `at`. Any function that gives a picture can be used in another one.
 fn line(f: bf.Frame, at: f64, y: f64, size: f64, fill: str, words: str) -> bf.Svg {
-    let rise = f.animate([bf.Step { at, until: at + 0.7, from: 60.0, to: 0.0, ease: .EaseOut }])
+    let rise = f.move_to(at, at + 0.7, 60.0, 0.0, .EaseOut)
     let show = f.move_to(at, at + 0.5, 0.0, 1.0)
     bf.svg"""
     <g transform="translate(0 $rise)" opacity="$show">

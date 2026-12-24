@@ -1,0 +1,22 @@
+/// Every measured number the pictures show. The table under "Speed" in README.md has the same ones: change both, then draw the
+/// pictures again with make_assets.py. Seconds, the middle of seven runs.
+namespace numbers
+
+@derive(Copy)
+pub struct Race { pub ours: f64, pub theirs: f64 }
+
+/// An ordinary film of 28 seconds, encoded on the card.
+pub const GPU: Race = Race { ours: 6.0, theirs: 7.8 }
+/// The same film, encoded with x264.
+pub const PROCESSOR: Race = Race { ours: 10.7, theirs: 13.9 }
+
+/// Whether `a` is clearly less than `b`: a few percent is a tie on a busy PC.
+pub fn clearly(a: f64, b: f64) -> bool { a * 1.15 < b }
+
+/// From saving a scene to its new picture in the preview.
+pub const REDRAW: f64 = 2.0
+
+/// Without a decimal when there is none: "2 s", "1.4 s".
+pub fn about(n: f64) -> str { if n == n.floor() { "${n.to_u64()} s" } else { seconds(n) } }
+
+pub fn seconds(n: f64) -> str { "${std.text.fmt_f64_fixed(n, 1)} s" }

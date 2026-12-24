@@ -1,0 +1,122 @@
+/// What bloodyframes can draw today, one cell for each part. Every cell uses the real thing. Four seconds, without a jump.
+/// media/runner.mp4 is made from runner.blood: make_assets.py does that first.
+namespace features
+
+const LOOP: f64 = 4.0
+const TURN: f64 = 2.0 * std.f64.PI
+/// The size of a cell.
+const WIDE: f64 = 384.0
+const HIGH: f64 = 216.0
+const CELLS: [str; 6] = ["captions, word by word", "gradients and masks", "filters", "film inside a film", "sound you can see", "Lottie files"]
+
+/// The cells on a wide or a tall picture: `across` in a row, the first at `x` and `y`, the next one `step` further on.
+pub struct Sheet { pub width: u64, pub height: u64, pub across: u64, pub x: f64, pub y: f64, pub step: (f64, f64), pub text: f64, pub scale: f64 = 1.0 }
+
+pub fn film() -> bf.Film { wide().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } { wide().draw(f) }
+
+fn wide() -> Sheet { Sheet { width: 1280, height: 592, across: 3, x: 40.0, y: 24.0, step: (408.0, 290.0), text: 23.0 } }
+
+pub fn Sheet.film(s: Sheet) -> bf.Film { bf.Film { width: s.width, height: s.height, fps: 20, seconds: LOOP, background: brand.GROUND } }
+
+pub fn Sheet.draw(s: Sheet, f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let turn = f.seconds / LOOP * TURN
+    let all: Vec<bf.Svg> = []
+    for n in 0..CELLS.len {
+        let inside = match n { 0 => captions(f), 1 => masks(turn), 2 => filters(turn), 3 => footage(f), 4 => sound(f), _ => lottie(f) }
+        let below = HIGH * s.scale
+        all.push(bf.svg"""
+            <g transform="translate(${s.x + (n % s.across).to_f64() * s.step.0} ${s.y + (n / s.across).to_f64() * s.step.1})">
+                <g transform="scale(${s.scale})"><rect width="$WIDE" height="$HIGH" fill="${brand.PANEL}"/>$inside</g>
+                ${brand.rough(0.0, below + 8.0, WIDE * s.scale, thick: 4.0, seed: n.to_f64() + 3.0)}
+                ${brand.mono(CELLS[n], 0.0, below + 16.0 + s.text * 1.1, size: s.text)}
+            </g>
+            """)
+    }
+    bf.svg"$all"
+}
+
+fn captions(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    bf.Captions {
+        file: "words.json", x: 16.0, y: 0.0, width: WIDE - 32.0, height: HIGH - 26.0, mode: .Karaoke,
+        font: bf.Font { family: "OpenMono SemiBold", size: 38.0, weight: 600 },
+        active: brand.LIGHT, spoken: brand.TEXT, upcoming: "#4a4745",
+        underline: bf.Band { fill: brand.BLOOD, width: 5.0 }, outline: bf.Band { fill: brand.PANEL, width: 0.0 },
+    }.draw(f)
+}
+
+/// A light that goes round behind letters, seen through a mask of dots.
+fn masks(turn: f64) -> bf.Svg {
+    bf.svg"""
+    <defs>
+        <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="${192.0 + 130.0 * turn.cos()}" cy="${108.0 + 70.0 * turn.sin()}" r="190">
+            <stop offset="0" stop-color="${brand.GLINT}"/><stop offset="0.25" stop-color="${brand.LIGHT}"/>
+            <stop offset="0.55" stop-color="${brand.BLOOD}"/><stop offset="1" stop-color="${brand.DARK}"/>
+        </radialGradient>
+        <pattern id="dots" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><circle cx="4" cy="4" r="3.7" fill="#fff"/></pattern>
+        <mask id="holes" maskUnits="userSpaceOnUse" x="0" y="0" width="$WIDE" height="$HIGH">
+            <rect width="$WIDE" height="$HIGH" fill="url(#dots)"/>
+            <g stroke="#000" stroke-width="150" stroke-linejoin="round">${mask_word("#000")}</g>
+            ${mask_word("#fff")}
+        </mask>
+    </defs>
+    <rect width="$WIDE" height="$HIGH" fill="url(#light)" mask="url(#holes)"/>
+    """
+}
+
+fn mask_word(fill: str) -> bf.Svg { brand.headline("MASK", WIDE / 2.0, 168.0, 120.0, fill: fill.clone(), anchor: .Middle) }
+
+/// Plain circles. The filter blurs them, keeps what is dense enough, and lights what is left.
+fn filters(turn: f64) -> bf.Svg {
+    let drops: Vec<bf.Svg> = []
+    for i in 0u64..5 {
+        let n = i.to_f64()
+        let at = turn + n * TURN / 5.0
+        let (x, y) = (192.0 + (92.0 + 24.0 * (turn + n).cos()) * at.cos(), 108.0 + 58.0 * (at + 0.4 * turn.sin()).sin())
+        drops.push(bf.svg"<circle cx='$x' cy='$y' r='${15.0 + 4.0 * (n * 2.0 + turn).sin()}'/>")
+    }
+    bf.svg"""
+    <defs>
+        <filter id="wet" filterUnits="userSpaceOnUse" x="0" y="0" width="$WIDE" height="$HIGH" color-interpolation-filters="sRGB">
+            <feGaussianBlur stdDeviation="9" result="soft"/>
+            <feColorMatrix in="soft" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 24 -10" result="drop"/>
+            <feSpecularLighting in="soft" surfaceScale="9" specularConstant="1.1" specularExponent="26" lighting-color="${brand.GLINT}" result="shine"><fePointLight x="70" y="-90" z="190"/></feSpecularLighting>
+            <feComposite in="shine" in2="drop" operator="in" result="shine"/>
+            <feMerge><feMergeNode in="drop"/><feMergeNode in="shine"/></feMerge>
+        </filter>
+    </defs>
+    <g filter="url(#wet)" fill="${brand.BLOOD}"><circle cx="192" cy="108" r="${40.0 + 3.0 * (2.0 * turn).sin()}"/>$drops</g>
+    """
+}
+
+/// Forwards, backwards and at double speed.
+fn footage(f: bf.Frame) -> bf.Svg {
+    let film = bf.Clip { file: "runner.mp4", to: 4.0 }
+    let forwards = shown(film.href(f), 16.0, 47.0, 217.0)
+    let backwards = shown(bf.Clip { backwards: true, ..film.clone() }.href(f), 241.0, 27.0, 127.0)
+    let quick = shown(bf.Clip { speed: 2.0, loops: true, ..film.clone() }.href(f), 241.0, 116.0, 127.0)
+    bf.svg"$forwards$backwards$quick"
+}
+
+/// The middle of a film's picture in a frame.
+fn shown(href: str, x: f64, y: f64, wide: f64) -> bf.Svg {
+    let high = wide * 9.0 / 16.0
+    bf.svg"""
+    <svg x="$x" y="$y" width="$wide" height="$high" viewBox="187 164 266 150"><image href="$href" width="640" height="360"/></svg>
+    <rect x="$x" y="$y" width="$wide" height="$high" fill="none" stroke="${brand.LINE}" stroke-width="2"/>
+    """
+}
+
+/// The lowest pitch is in the middle, and both sides are the same.
+fn sound(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let loud = f.spectrum("heartbeat.wav", size: 256, smooth: 2)
+    let bars: Vec<bf.Svg> = []
+    for n in 0u64..31 {
+        let away = if n < 15 { 15 - n } else { n - 15 }
+        let tall = 6.0 + 170.0 * (1.0 - (-loud[away] * 0.35).exp())
+        bars.push(bf.svg"<rect x='${22 + n * 11}' y='${108.0 - tall / 2.0}' width='7' height='$tall' rx='3.5' fill='${if away % 2 == 1 { brand.LIGHT } else { brand.BLOOD }}'/>")
+    }
+    bf.svg"$bars"
+}
+
+fn lottie(f: bf.Frame) -> bf.Svg needs { bf.Renderer } { bf.Lottie { file: "heart.json", loops: true, x: 92.0, y: 8.0, width: 200.0 }.draw(f) }

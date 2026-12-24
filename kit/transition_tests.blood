@@ -1,4 +1,4 @@
-/// Scenes that overlap: the numbers are those runtime/scenes.js gives for the same film.
+/// Scenes that overlap.
 namespace bf
 
 priv fn three_ways() -> Film {
@@ -46,9 +46,9 @@ test "a short scene can share the screen with both neighbours" {
 
 test "an overlap needs something to lie over" {
     let first = Film { scenes: [Scene { name: "A", seconds: 1.0, enter: .Fade(0.5) }] }
-    assert trouble(first) == "Scene A is the first, so it cannot overlap a previous one"
+    assert trouble_between(first) == "Scene A is the first, so it cannot overlap a previous one"
     let long = Film { scenes: [Scene { name: "A", seconds: 1.0 }, Scene { name: "B", seconds: 3.0, enter: .Overlap(2.0) }] }
-    assert trouble(long) == "Scene B overlaps by 2.0 s, but only 1.0 s come before it"
+    assert trouble_between(long) == "Scene B overlaps by 2.0 s, but only 1.0 s come before it"
     let back = Film { scenes: [Scene { name: "A", seconds: 1.0 }, Scene { name: "B", seconds: 3.0, enter: .Wipe(-1.0, .Down) }] }
-    assert trouble(back) == "Scene B comes in over -1.0 seconds, it must be a number from 0 up"
+    assert trouble_between(back) == "Scene B comes in over -1.0 seconds, it must be a number from 0 up"
 }

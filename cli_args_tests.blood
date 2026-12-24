@@ -1,8 +1,8 @@
 namespace bloodyframes
 
 test "words and options come in any order" {
-    let a = Args.parse(["s.jsx", "--scale", "0.5", "out.mp4", "--range=1s..2s", "--json", "-o", "x.mp4"])?
-    assert a.words == ["s.jsx", "out.mp4"]
+    let a = Args.parse(["s.blood", "--scale", "0.5", "out.mp4", "--range=1s..2s", "--json", "-o", "x.mp4"])?
+    assert a.words == ["s.blood", "out.mp4"]
     assert a.get("range", "") == "1s..2s" && a.get("out", "") == "x.mp4"
     assert a.number("scale", 1.0)? == 0.5 && a.has("json") && !a.has("draft")
 }
@@ -17,11 +17,31 @@ test "wrong options are named" {
     assert (a.pick("draw", ["auto", "card"]) ?? "refused") == "refused"
 }
 
-test "a scene's name is its file, or its folder for scene.jsx" {
-    assert name_of("films\\intro.jsx") == "intro"
-    assert name_of("a/hello/scene.jsx") == "hello"
-    assert name_of("scene.jsx") == "scene" && name_of("./scene.jsx") == "scene"
-    assert media_of("a/b.jsx") == "a/media" && media_of("b.jsx") == "media"
+test "a scene's name is its file, or its folder for scene.blood" {
+    assert name_of("films\\intro.blood") == "intro"
+    assert name_of("a/hello/scene.blood") == "hello"
+    assert name_of("scene.blood") == "scene" && name_of("./scene.blood") == "scene"
+    assert media_of("a/b.blood") == "a/media" && media_of("b.blood") == "media"
+}
+
+test "a scene is a file or a folder, and one in JavaScript is told so" {
+    provide { std.sys.MemFs } {
+        for d in ["/film", "/old", "/empty"] { std.sys.Fs.make_dir_all(d)? }
+        for f in ["/film/scene.blood", "/film/scene.jsx", "/film/intro.blood", "/film/notes.txt", "/old/scene.jsx"] { std.sys.write_text(f, "")? }
+        assert scene_at("/film")? == "/film/scene.blood" && scene_at("\\film\\")? == "/film/scene.blood"
+        assert scene_at("/film/intro.blood")? == "/film/intro.blood"
+        for (given, words) in [
+            ("/old", "/old/scene.jsx is written in JavaScript, and scenes are written in Blood now"),
+            ("/film/scene.jsx", "`new NAME`"),
+            ("/gone.js", "written in Blood now"),
+            ("/gone", "There is no file /gone"),
+            ("/empty", "There is no scene.blood in /empty"),
+            ("/film/notes.txt", "is not a scene"),
+        ] {
+            let told = try { scene_at(given)? } catch { SceneError { message } => message }
+            assert told.contains(words)
+        }
+    }
 }
 
 test "a strip keeps the first and last frame" {

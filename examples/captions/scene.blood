@@ -1,0 +1,29 @@
+/// One caption file in the four ways to show it, and one with a drawing of its own for some words.
+namespace scene
+
+pub fn film() -> bf.Film { bf.Film { fps: 30, width: 1920, height: 1080, seconds: 5.0, background: "\x231e293b" } }
+
+fn row(n: u64, mode: bf.CaptionMode) -> bf.Captions {
+    bf.Captions { file: "speech.json", x: 120.0, y: 30.0 + n.to_f64() * 205.0, width: 1680.0, height: 170.0, font: bf.Font { family: "DM Sans", size: 72.0, weight: 600 }, mode: mode.clone() }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let rows = [
+        bf.Captions { underline: bf.Band { fill: "\x23ffd166", width: 6.0 }, ..row(0, .Highlight) },
+        row(1, .Karaoke),
+        bf.Captions { spoken: "\x237dd3fc", ..row(2, .Reveal) },
+        bf.Captions { background: bf.Band { fill: "\x23e11d48", width: 14.0 }, active: "\x23fff", ..row(3, .Word) },
+    ]
+    let drawn: Vec<bf.Svg> = [r.draw(f) for r in rows]
+    let own = row(4, .Highlight).highlight_with(f) { w, text => if w.metadata.text("effect") == "sunset" { sunset(w) } else { hop(w, text) } }
+    bf.svg"$drawn$own"
+}
+
+/// A word cut out of a gradient.
+fn sunset(w: bf.CaptionWord) -> bf.Svg {
+    let id = w.id("sunset")
+    let sky = w.mask(bf.svg"<rect width='${w.width}' height='${w.height}' fill='url(\x23$id)'/>")
+    bf.svg"<linearGradient id='$id'><stop offset='0' stop-color='\x23f43f5e'/><stop offset='1' stop-color='\x23facc15'/></linearGradient>$sky"
+}
+
+fn hop(w: bf.CaptionWord, text: bf.Svg) -> bf.Svg { bf.svg"<g transform='translate(0 ${-10.0 * (w.progress * std.f64.PI).sin()})'>$text</g>" }

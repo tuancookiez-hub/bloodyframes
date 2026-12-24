@@ -1,4 +1,4 @@
-// Draws one shader into a picture. runtime/shaders.js writes the GLSL and says what every value is, shader.blood adds the
+// Draws one shader into a picture. kit/shader.blood writes the GLSL and says what every value is, shader.blood adds the
 // pictures it reads.
 //
 // `spec`: the number of pictures, then width, height and premultiplied RGBA of each, all numbers 32-bit little-endian. Then text:

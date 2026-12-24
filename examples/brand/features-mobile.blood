@@ -1,0 +1,7 @@
+/// The same six cells for narrow screens.
+namespace features_mobile
+
+pub fn film() -> bf.Film { tall().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } { tall().draw(f) }
+
+fn tall() -> features.Sheet { features.Sheet { width: 720, height: 852, across: 2, x: 24.0, y: 20.0, step: (346.0, 278.0), text: 22.0, scale: 0.85 } }

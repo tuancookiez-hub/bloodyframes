@@ -1,0 +1,41 @@
+/// Lengths taken from sound, and sound that belongs to scenes. Every file is 2.5 seconds long here.
+namespace bf
+
+test "a scene is as long as its sound, and its sound moves with it" {
+    let film = Film {
+        fps: 10,
+        audio: [Track { file: "voice.mp3", trim: 0.5, speed: 2.0 }],
+        scenes: [
+            Scene { name: "A", seconds: 2.0, linger: 0.5 },
+            Scene { name: "B", audio: [Track { file: "voice.mp3", at: 0.5 }, Track { file: "voice.mp3", loops: true }, Track { file: "voice.mp3", at: 1.0, until: 1.5 }] },
+        ],
+    }
+    provide { Known } {
+        let r = ready(move film)
+        assert r.scenes[1].seconds == 3.0 && length(r) == 45
+        let places = parts(r)
+        // A stays under B, which starts half a second earlier.
+        assert places[0].end == 25 && places[1].start == 15 && places[1].end == 45
+        assert begin(r, 20).place_of("B").start == 15 && begin(r, 20).number == 1 && whole(begin(r, 20)).index == 20
+        // Half a second before the end of a file that lasts 1.25 seconds at this speed.
+        assert r.audio.len() == 4 && r.audio[0].until == 0.75
+        assert r.audio[1].at == 2.0 && r.audio[1].until < 0.0 && r.audio[3].at == 2.5 && r.audio[3].until == 3.0
+    }
+}
+
+test "a film without scenes is as long as its sound, or 5 seconds" {
+    provide { Known } {
+        assert ready(Film {}).seconds == 5.0
+        assert ready(Film { audio: [Track { file: "voice.mp3", at: 1.0 }] }).seconds == 3.5
+        assert ready(Film { seconds: 2.0, audio: [Track { file: "voice.mp3" }] }).seconds == 2.0
+    }
+}
+
+test "the mixer is told how to duck, and the effects in their order" {
+    let t = Track { file: "a.mp3", gain_db: -4.0, duck: true, ducking: Ducking { depth_db: -6.0 }, effects: [.Highpass { hz: 80.0, q: 1.0 }, .Width(0.5)], lufs: -16.0 }
+    let told = track_json(t, 10.0)
+    assert told.contains("\"gainDb\":-4.0,") && told.contains("\"duck\":{\"depthDb\":-6.0,\"attack\":0.2,")
+    assert told.contains("[{\"type\":\"highpass\",\"hz\":80.0,\"q\":1.0},{\"type\":\"width\",\"width\":0.5},{\"type\":\"normalizeLufs\",\"lufs\":-16.0}]")
+    assert trouble(Film { audio: [Track { file: "a.mp3", fade_curve: "round" }] }).starts_with("fade_curve of the track a.mp3 is \"round\". It can be")
+    assert trouble(Film { scenes: [Scene { name: "A" }] }) == "Scene A has no `seconds`, and no sound to take them from"
+}

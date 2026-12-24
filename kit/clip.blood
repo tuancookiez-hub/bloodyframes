@@ -11,22 +11,32 @@ pub struct Clip {
     pub to: f64 = -1.0,
     pub speed: f64 = 1.0,
     pub loops: bool = false,
+    /// Plays from `to` back to `from`.
+    pub backwards: bool = false,
     /// Read at this many pixels across, which is quicker for a large film shown small. 0: as it is.
     pub width: u64 = 0,
 }
 
+/// Speed counts in thousandths.
+priv fn Clip.pace(c: Clip) -> f64 { std.f64.max(1.0, (c.speed * 1000.0).round()) / 1000.0 }
+
+/// How long it plays, for the `seconds` of a scene that shows it.
+pub fn Clip.seconds(c: Clip) -> f64 needs { Renderer } { std.f64.max(0.0, (if c.to < 0.0 { seconds_of(c.file) } else { c.to }) - c.from) / c.pace() }
+
 /// The address of the clip's picture in frame `f`, for `<image href>`. Nothing before it starts and after it ends.
 pub fn Clip.href(c: Clip, f: Frame) -> str {
+    if !(c.speed > 0.0) || !c.speed.is_finite() { return note("The speed of the clip ${c.file} is ${c.speed}, it must be above 0") }
+    if c.backwards && c.to < 0.0 { return note("${c.file} can only play backwards when the clip says where it ends: give it `to`") }
     let first = frames_in(c.at, f.fps)
     if f.index < first { return "" }
-    let (n, step) = (f.index - first, c.speed / f.fps.to_f64())
+    let (n, step) = (f.index - first, c.pace() / f.fps.to_f64())
     let played = n.to_f64() * step
     if c.to >= 0.0 {
-        let count = frames_in((c.to - c.from) / c.speed, f.fps)
+        let count = frames_in(std.f64.max(0.0, c.to - c.from) / c.pace(), f.fps)
         if count == 0 || (n >= count && !c.loops) { return "" }
         played = (n % count).to_f64() * step
     }
-    let out = still(c.file, c.from + played)
+    let out = still(c.file, if c.backwards { std.f64.max(c.from, c.to - step - played) } else { c.from + played })
     if c.width > 0 { out.push("&w=${c.width}") }
     if c.loops && c.to < 0.0 { out.push("&loop=${c.from}") }
     out

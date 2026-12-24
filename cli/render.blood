@@ -23,7 +23,7 @@ priv fn can_nvenc(ffmpeg: str, codec: str) -> bool needs { std.sys.Process } {
 }
 
 /// `render SCENE [OUT]`.
-priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, SceneError } {
+priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, FontError, SceneError } {
     let path = scene_path(a, "render SCENE [OUT]")?
     // The spelling scripts already use: SCENE OUT FFMPEG nvenc|x264 gpu|cpu JOBS.
     let fixed = a.words.len() == 6
@@ -44,15 +44,15 @@ priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio
     let encoder = if fixed { a.words[3].clone() } else { a.pick("encoder", ["auto", "nvenc", "x264"])? }
     let draw = if fixed { if a.words[4] == "gpu" { "card" } else { "processor" } } else { a.pick("draw", ["auto", "processor", "card"])? }
 
-    let m = Media.open(media_of(path), ffmpeg)
+    let m = Media.for_scene(media_of(path), ffmpeg, compiling(false))
     defer m.close()
     let fonts = Fonts.load(m.dir)?
     let r = open_reel(path, mut fonts, m)?
     let (info, times) = (r.info, r.times)
     let sound = if a.has("silent") { "" } else { scene_sound(r.id, mut fonts, m)? }
     // Told now rather than after the whole film is drawn.
-    for t in audio_tracks(sound)? { if !m.has_file(t.file) { fail SceneError { message: "There is no ${t.file} in ${m.dir}" } } }
-    script_close(r.id)
+    for t in audio_tracks(sound)? { if !m.has_file(t.file) { fail SceneError { message: told(explain("There is no ${t.file} in ${m.dir}", r.files, path)) } } }
+    scene_close(r.id)
     let (from, to) = times.frames_in(a.get("range", "all"))?
     let k = a.number("scale", if a.has("draft") { 0.5 } else { 1.0 })?
     let (w, h) = (even(info.width, k), even(info.height, k))
@@ -112,7 +112,7 @@ priv fn jobs_for(card: bool, nvenc: bool, w: u64, h: u64) -> u64 needs { std.tas
 priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }
 
 /// Exports next to `out`, showing how far it is.
-priv fn export_shown(e: Export, scene: str, fonts: Fonts, out: str) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+priv fn export_shown(e: Export, scene: str, fonts: Fonts, out: str) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
     let dir = "$out.parts"
     let over = std.sync.Atomic.new(false)
     let done = std.sync.Atomic.new(0u64)
@@ -125,7 +125,7 @@ priv fn export_shown(e: Export, scene: str, fonts: Fonts, out: str) needs { Medi
     if result is .Some(x) { fail SceneError { message: x.message.clone() } }
 }
 
-priv fn export_guarded(e: Export, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>, over: std.sync.Atomic<bool>) -> Option<SceneError> needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } {
+priv fn export_guarded(e: Export, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>, over: std.sync.Atomic<bool>) -> Option<SceneError> needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } {
     let wrong: Option<SceneError> = .None
     try { export_film_counting(e, scene, fonts, dir, out, done)? } catch {
         SceneError { message } => { wrong = .Some(SceneError { message }) }

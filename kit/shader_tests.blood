@@ -1,4 +1,4 @@
-/// Shaders: the text in an address, which has to say the same as what runtime/shaders.js writes.
+/// Shaders: the text in an address.
 namespace bf
 
 /// Second 1.5 of a film of 640x360.

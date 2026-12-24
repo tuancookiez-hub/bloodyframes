@@ -1,0 +1,50 @@
+/// Colours, transforms and lists that move, steps that start again, and clips that play backwards.
+namespace bf
+
+priv fn at_second(seconds: f64) -> Frame { begin(Film { seconds: 60.0 }, frames_in(seconds, 30)) }
+
+test "steps that are over start again" {
+    let steps: Vec<Step<f64>> = [
+        Step { at: 0.0, until: 2.0, from: 0.0, to: 20.0, ease: .Linear },
+        Step { at: 2.0, until: 4.0, from: 20.0, to: 0.0, ease: .Linear },
+        Step { at: 4.0, from: 0.0, to: -20.0, ease: .Linear },
+    ]
+    // The last step has no end, so a round is 4 seconds long.
+    assert at_second(5.0).animate_loop(steps) == 10.0 && at_second(3.0).animate_loop(steps) == 10.0 && at_second(41.0).animate_loop(steps) == 10.0
+    let one: Vec<Step<f64>> = [Step { at: 0.0, duration: 0.5, from: 0.0, to: 1.0, ease: .Linear }]
+    assert at_second(1.2).animate_loop(one) > 0.399 && at_second(1.2).animate_loop(one) < 0.401
+}
+
+test "a transform moves in all its parts and is written as SVG has it" {
+    let from = Transform { around_x: 5.0, around_y: 5.0 }
+    let to = Transform { x: 4.0, scale_x: 2.0, scale_y: 3.0, rotate: 90.0 }
+    let half = bf.svg"${mix<Transform>(from, to, 0.5)}"
+    assert half.text == "translate(2.0 0.0) rotate(45.0 5.0 5.0) scale(1.5 2.0)"
+    let plain = bf.svg"${Transform { x: 3.0, scale: 2.0, skew_y: 10.0 }}"
+    assert plain.text == "translate(3.0 0.0) scale(2.0 2.0) skewY(10.0)"
+}
+
+test "colours move by steps, and what is no colour is told" {
+    let steps: Vec<Step<Color>> = [Step { at: 0.0, until: 1.0, from: BLACK, to: WHITE, ease: .Linear }, Step { at: 2.0, until: 3.0, from: WHITE, to: rgba(255.0, 0.0, 0.0, 0.0), ease: .Linear }]
+    let seen = bf.svg"${at_second(0.2).animate_as<Color>(steps)} ${at_second(1.5).animate_as<Color>(steps)} ${at_second(9.0).animate_as<Color>(steps)}"
+    assert seen.text == "rgb(51,51,51) rgb(255,255,255) rgba(255,0,0,0.0)"
+    assert at_second(0.5).mix<Color>(0.0, 1.0, BLACK, WHITE, .Linear).r == 127.0
+    for wrong in ["red", "#12", "#12345g"] {
+        let picture = bf.svg"<rect fill='${hex(wrong)}'/>"
+        assert (noted_in(picture.text) ?? "") .starts_with("\"$wrong\" is not a colour. Write one like #0ea5e9")
+    }
+}
+
+test "chance is the same in every run, and the same for a number and its text" {
+    let r = Random.of("7")
+    let (a, b) = (r.next(), r.next())
+    assert a == random(7) && a == random_of("7") && a != b && b >= 0.0 && b < 1.0
+}
+
+test "a clip plays backwards from its end, also round and round" {
+    let film = Film { seconds: 10.0 }
+    let c = Clip { file: "c.mp4", from: 0.0, to: 1.0, speed: 2.0, backwards: true, loops: true }
+    assert c.href(begin(film, 0)) == "c.mp4#t=0.933333" && c.href(begin(film, 14)) == "c.mp4#t=0.0" && c.href(begin(film, 16)) == "c.mp4#t=0.866667"
+    let open = Clip { file: "c.mp4", backwards: true }
+    assert (noted_in(open.href(begin(film, 0))) ?? "").ends_with("give it `to`")
+}

@@ -1,0 +1,51 @@
+/// Lottie animations.
+namespace bf
+
+/// A Lottie animation, drawn as vectors: `bf.Lottie { file: "badge.json", x: 100.0, width: 480.0 }.draw(f)`. Times are seconds.
+pub struct Lottie {
+    /// A file in `media`,
+    pub file: str = "",
+    /// or the JSON itself, for an animation that the scene makes.
+    pub json: str = "",
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// One of them sets the size and the other follows. Both make a box, and the animation fits into its middle. 0: not set.
+    pub width: f64 = 0.0,
+    pub height: f64 = 0.0,
+    /// When it starts in the scene. Nothing is there before.
+    pub start: f64 = 0.0,
+    pub speed: f64 = 1.0,
+    /// Start again at the end. Otherwise the last frame stays.
+    pub loops: bool = false,
+}
+
+/// The animation at the time of frame `f`.
+pub fn Lottie.draw(l: Lottie, f: Frame) -> Svg needs { Renderer } { l.at((f.seconds - l.start) * l.speed) }
+
+/// The animation `seconds` from its own beginning. `start` and `speed` do not count here.
+pub fn Lottie.at(l: Lottie, seconds: f64) -> Svg needs { Renderer } {
+    for v in [seconds, l.x, l.y, l.width, l.height] { if !v.is_finite() { return stopped<Svg>("${lottie_called(l)} got a time, place or size that is not a number") } }
+    if seconds < -1.0 { return Svg {} }
+    Svg { text: Renderer.answer("lottie {\"at\":$seconds,\"loops\":${l.loops},\"x\":${l.x},\"y\":${l.y},\"width\":${l.width},\"height\":${l.height}}\n${lottie_source(l)}") }
+}
+
+@derive(std.Json)
+priv struct LottieFacts { seconds: f64, width: f64, height: f64 }
+
+/// How many seconds it lasts, at its own speed.
+pub fn Lottie.seconds(l: Lottie) -> f64 needs { Renderer } { lottie_facts(l).seconds }
+
+/// How wide and how high it is by itself.
+pub fn Lottie.size(l: Lottie) -> (f64, f64) needs { Renderer } { let facts = lottie_facts(l); (facts.width, facts.height) }
+
+priv fn lottie_facts(l: Lottie) -> LottieFacts needs { Renderer } {
+    std.json.decode<LottieFacts>(Renderer.answer("lottie {\"about\":true}\n${lottie_source(l)}")) catch { _ => stopped<LottieFacts>("${lottie_called(l)} has no length") }
+}
+
+priv fn lottie_called(l: Lottie) -> str { if l.file != "" { "The Lottie ${l.file}" } else { "A Lottie" } }
+
+priv fn lottie_source(l: Lottie) -> str needs { Renderer } {
+    if l.file != "" && l.json != "" { stop("A Lottie has either a file or json, not both: ${l.file}") }
+    if l.file == "" && l.json == "" { stop("A Lottie needs a file in media, or json") }
+    if l.file != "" { "file ${l.file}" } else { "json ${l.json}" }
+}

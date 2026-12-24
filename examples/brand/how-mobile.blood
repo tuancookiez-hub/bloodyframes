@@ -1,0 +1,39 @@
+/// The diagram for narrow screens, from top to bottom.
+namespace how_mobile
+
+pub fn film() -> bf.Film { narrow().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg { narrow().draw(f) }
+
+fn narrow() -> how.Layout {
+    how.Layout {
+        width: 720, height: 960, text: 32.0,
+        stops: [
+            how.Stop { name: "scene.blood", x: 36.0, y: 76.0, width: 280.0, height: 92.0 },
+            how.Stop { name: "media", x: 404.0, y: 76.0, width: 280.0, height: 92.0 },
+            how.Stop { name: "library", x: 36.0, y: 258.0, width: 280.0, height: 92.0 },
+            how.Stop { name: "engine", x: 220.0, y: 440.0, width: 280.0, height: 92.0 },
+            how.Stop { name: "processor", x: 36.0, y: 640.0, width: 280.0, height: 92.0 },
+            how.Stop { name: "NVIDIA GPU", x: 404.0, y: 640.0, width: 280.0, height: 92.0 },
+            how.Stop { name: "film.mp4", x: 220.0, y: 838.0, width: 280.0, height: 92.0, wet: true },
+        ],
+        veins: [
+            how.Vein { from: (176.0, 168.0), to: (176.0, 258.0), begins: 0.0, ends: 0.1 },
+            how.Vein { from: (600.0, 168.0), to: (450.0, 440.0), begins: 0.05, ends: 0.42 },
+            how.Vein { from: (176.0, 350.0), to: (290.0, 440.0), begins: 0.3, ends: 0.42 },
+            how.Vein { from: (290.0, 532.0), to: (176.0, 640.0), begins: 0.6, ends: 0.72 },
+            how.Vein { from: (430.0, 532.0), to: (544.0, 640.0), begins: 0.6, ends: 0.72 },
+            how.Vein { from: (176.0, 732.0), to: (290.0, 838.0), begins: 0.88, ends: 1.0 },
+            how.Vein { from: (544.0, 732.0), to: (430.0, 838.0), begins: 0.88, ends: 1.0 },
+        ],
+        notes: [
+            how.Note { words: "you write this", x: 176.0, y: 54.0 },
+            how.Note { words: "pictures, sound", x: 544.0, y: 54.0 },
+            how.Note { words: "Blood compiles it", x: 206.0, y: 221.0, anchor: .Start },
+            how.Note { words: "frame in,", x: 346.0, y: 298.0, anchor: .Start },
+            how.Note { words: "SVG out", x: 346.0, y: 330.0, anchor: .Start },
+            how.Note { words: "reads SVG", x: 520.0, y: 494.0, anchor: .Start },
+            how.Note { words: "either draws", x: 360.0, y: 616.0 },
+            how.Note { words: "by FFmpeg", x: 524.0, y: 894.0, anchor: .Start },
+        ],
+    }
+}

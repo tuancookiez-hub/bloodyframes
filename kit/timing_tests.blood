@@ -1,0 +1,38 @@
+/// Moves against values worked out from fframes' formulas in 32-bit numbers, apart from this code.
+namespace bf
+
+priv fn timing_near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000005 }
+
+/// `steps` at `seconds`, which is a whole frame.
+priv fn timing_at(steps: Vec<Step<f64>>, seconds: f64) -> f64 { begin(Film { seconds: 20.0 }, (seconds * 30.0).round().to_u64()).animate(steps) }
+
+test "springs settle and curves bend as in fframes" {
+    let springs: Vec<(f64, f64, f64, f64, f64)> = [(1.0, 100.0, 10.0, 4.111136, 1.02336), (1.85, 130.0, 16.0, 4.166692, 0.876379), (1.0, 400.0, 8.0, 4.250026, 1.005545), (1.0, 100.0, 20.0, 3.888911, 0.712703)]
+    for (mass, stiffness, damping, rest, quarter) in springs {
+        let s: Easing = .Spring { mass, stiffness, damping }
+        assert timing_near(settles(s), rest) && timing_near(eased(s, 0.0, 0.25), quarter)
+    }
+    assert timing_near(eased(.CubicBezier { x1: 0.1, y1: -0.3, x2: 0.9, y2: 1.3 }, 0.25, 0.0), 0.151589)
+    assert eased(.CubicBezier { x1: 0.3, y1: 0.3, x2: 0.7, y2: 0.7 }, 1.5, 0.0) == 1.5
+}
+
+test "steps hold, start late and overlap as in fframes" {
+    let there: Vec<Step<f64>> = [Step { at: 1.0, until: 2.0, from: 0.0, to: 10.0, ease: .Linear }, Step { at: 3.0, until: 4.0, from: 10.0, to: 0.0, ease: .Linear }]
+    let at: Vec<f64> = [0.0, 1.0, 1.5, 2.0, 2.5, 3.5, 9.0]
+    assert [timing_at(there, t) for t in at] == [0.0, 0.0, 5.0, 10.0, 10.0, 5.0, 0.0]
+    // The step that ends in the frame where the next one starts is over.
+    assert timing_at([Step { at: 0.1, until: 0.3, from: 0.0, to: 1.0, ease: .Linear }, Step { at: 0.3, until: 1.0, from: 7.0, to: 7.0 }], 0.3) == 7.0
+    assert timing_at([Step { at: 0.0, until: 3.0, from: 0.0, to: 3.0, ease: .Linear }, Step { at: 1.0, until: 2.0, from: 9.0, to: 9.0 }], 1.5) == 1.5
+    assert timing_at([Step { at: 0.0, from: 0.0, to: 1.0, ease: .Spring { mass: 1.0, stiffness: 100.0, damping: 10.0 } }, Step { at: 0.2, until: 1.0, from: 5.0, to: 5.0 }], 0.2) == 5.0
+}
+
+test "seconds, colours and clips are rounded as in fframes" {
+    let times: Vec<(f64, u64, u64)> = [(2.1, 30, 63), (4.2, 30, 126), (0.29, 100, 29), (1.02, 30, 30), (1.0334, 30, 31), (-1.0, 30, 0)]
+    for (seconds, fps, frames) in times { assert frames_in(seconds, fps) == frames }
+    let half = bf.svg"${hex("#fff").mix(hex("#0ea5e9"), 0.5)}"
+    assert half.text == "rgb(134,210,244)"
+    let part = Clip { file: "c.mp4", from: 19.0, to: 20.5, at: 1.0 }
+    let film = Film { seconds: 5.0 }
+    assert part.href(begin(film, 29)) == "" && part.href(begin(film, 75)) == ""
+    assert part.href(begin(film, 30)) == "c.mp4#t=19.0" && part.href(begin(film, 45)) == "c.mp4#t=19.5"
+}

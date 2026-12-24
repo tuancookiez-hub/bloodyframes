@@ -1,0 +1,85 @@
+namespace bf3
+
+priv fn test_frame() -> bf.Frame { bf.begin(bf.Film { width: 200, height: 100 }, 0) }
+priv fn test_camera() -> Camera { Camera.perspective(40.0).orbit(ZERO, 5.0) }
+
+/// The first mistake that is found when the picture is made.
+priv fn told(s: Scene, c: Camera, v: View = View {}) -> str {
+    let w = Writer {}
+    push_moment(mut w, s, c, 2.0)
+    head_of(w, test_frame(), v, 1).wrong.clone()
+}
+priv fn written(s: Scene) -> str { let w = Writer {}; push_moment(mut w, s, test_camera(), 2.0); w.out.clone() }
+
+test "a point in 3D is found in the picture" {
+    let c = Camera.perspective(90.0).at(0.0, 0.0, 5.0)
+    let side = Camera.orthographic(10.0).orbit(ZERO, 5.0, 90.0)
+    let cases: Vec<(Camera, Vec3, f64, f64)> = [(c, ZERO, 100.0, 50.0), (c, vec3(5.0, 5.0, 0.0), 150.0, 0.0), (side, vec3(0.0, 0.0, -5.0), 150.0, 50.0)]
+    for (camera, point, x, y) in cases {
+        let .Some(at) = camera.project(point, 200.0, 100.0) else { assert false; return }
+        assert (at.x - x).abs() < 0.0001 && (at.y - y).abs() < 0.0001
+    }
+    assert c.project(vec3(0.0, 0.0, 6.0), 200.0, 100.0).is_none()
+    // Half of 100 pixels are 5 metres at this distance.
+    assert (c.pixel_size(ZERO, 1.0, 100.0) - 10.0).abs() < 0.0001
+}
+
+test "a node moves, turns, grows and hides with what it is in" {
+    let s = Scene {}
+    let arm = s.add(Node.group().at(1.0, 0.0, 0.0).euler(0.0, 0.0, deg(90.0)).scaled(2.0))
+    let hand = s.add_to(arm, Node.mesh(Geometry.cuboid(), Material.standard("#fff")).at(3.0, 0.0, 0.0).named("hand"))
+    assert s.find("hand") == .Some(hand) && s.find("foot") == .None
+    assert s.world_position(hand).sub(vec3(1.0, 6.0, 0.0)).length() < 0.0001
+    assert s.local_to_world(hand, vec3(0.0, 1.0, 0.0)).sub(vec3(-1.0, 6.0, 0.0)).length() < 0.0001
+    let before = written(s)
+    let other = s.clone()
+    other.nodes[arm].visible = false
+    assert before.contains(" M ") && !written(other).contains(" M ") && written(s) == before
+}
+
+priv fn near(a: Rotation, b: Rotation) -> bool { a.x.sub(b.x).length() + a.y.sub(b.y).length() + a.z.sub(b.z).length() < 0.000001 }
+
+test "rotations agree with each other" {
+    assert near(euler(0.0, 0.7, 0.0), around(UP, 0.7))
+    // three.js turns around z first, then y, then x.
+    assert near(euler(0.3, 0.5, 0.7), euler(0.0, 0.0, 0.7).then(euler(0.0, 0.5, 0.0)).then(euler(0.3, 0.0, 0.0)))
+    for to in [vec3(1.0, 2.0, 3.0), vec3(0.0, -1.0, 0.0), UP] {
+        assert from_to(UP, to).apply(UP).sub(to.unit()).length() < 0.000001
+        assert facing(to).apply(vec3(0.0, 0.0, 1.0)).sub(to.unit()).length() < 0.000001
+    }
+}
+
+test "what is used twice is described once" {
+    let s = Scene {}
+    for x in [0.0f64, 1.0, 2.0] { s.add(Node.mesh(Geometry.sphere(0.5), Material.standard("#f00").map(Texture.file("NaN 1.png"))).at(x, 0.0, 0.0)) }
+    let w = Writer {}
+    push_moment(mut w, s, test_camera(), 2.0)
+    assert w.geometries.len() == 1 && w.materials.len() == 1 && w.textures == ["1,file,=%4EaN%201.png"] && w.wrong == ""
+}
+
+test "mistakes in a 3D scene are told in words" {
+    let zero: f64 = 0.0
+    let none = zero / zero
+    let cube = Geometry.cuboid()
+    let red = Material.standard("#f00")
+    let lamps = Scene {}
+    for _ in 0..3 { lamps.add(Node.light(Light.sun("#fff"))) }
+    let lost = Scene {}
+    lost.add_to(7, Node.group())
+    let cases: Vec<(Scene, str)> = [
+        (Scene { nodes: [Node.mesh(cube.clone(), red.clone()).at(none, 0.0, 0.0).named("lid")] }, "\"lid\": position is NaN, 0.0, 0.0"),
+        (Scene { nodes: [Node.mesh(cube.clone(), red.clone().roughness(3.0))] }, "Node 0: roughness of a material is 3.0, it must be from 0.0 to 1.0"),
+        (Scene { nodes: [Node.mesh(cube.clone(), Material.standard("red"))] }, "Node 0, the color of its material: \"red\" is not a colour."),
+        (Scene { nodes: [Node.mesh(Geometry.sphere(1.0, 2), red.clone())] }, "Node 0: around of a geometry is 2, it must be from 3 to 4096"),
+        (Scene { nodes: [Node.mesh(Geometry.merge([Geometry.tube([])]).flat(), red.clone())] }, "Node 0: Geometry.tube needs a list of at least two points"),
+        (Scene { nodes: [Node.mesh(Geometry.cuboid(none), red.clone())] }, "Node 0: Number 1 of a geometry (box) is NaN"),
+        (Scene { nodes: [Node.model("chair.stl")] }, "chair.stl is not a .glb or .gltf file"),
+        (Scene { fog: .Linear { color: WHITE, near: 5.0, far: 2.0 } }, "Fog goes from 5.0 to 2.0 metres"),
+        (lamps, "Two lights of a scene can cast shadows"),
+        (lost, "Node 0 was put into node 7, which is not in the scene"),
+    ]
+    for (scene, want) in cases { assert told(scene, test_camera()).starts_with(want) }
+    assert told(Scene {}, Camera.orthographic(0.0)).starts_with("The height of an orthographic camera must be above 0")
+    assert told(Scene {}, test_camera(), View { samples: 3 }).starts_with("samples is 3")
+    assert told(Scene {}, test_camera()) == ""
+}

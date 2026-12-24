@@ -1,0 +1,21 @@
+/// Proof of timing: the clip shows its own frame numbers in bits, and a click sounds on every whole second.
+/// Make the files first: python make_media.py
+namespace sync
+
+pub fn film() -> bf.Film {
+    bf.Film { width: 256, height: 256, seconds: 4.0, audio: [bf.Track { file: "clicks.wav" }] }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg {
+    bf.svg"""
+    ${row(f, 0, bf.Clip { file: "count.mp4", from: 1.0, to: 5.0 })}
+    ${row(f, 1, bf.Clip { file: "count.mp4", from: 1.0, to: 5.0, backwards: true })}
+    ${row(f, 2, bf.Clip { file: "count.mp4", from: 1.0, to: 5.0, speed: 2.0, loops: true })}
+    ${row(f, 3, bf.Clip { file: "count.mp4", from: 9.0, at: 1.0, loops: true })}
+    """
+}
+
+/// One of four clips under each other. Before it starts it has no address, and nothing is drawn.
+fn row(f: bf.Frame, n: u64, clip: bf.Clip) -> bf.Svg {
+    bf.svg"<image href='${clip.href(f)}' y='${n * 64}' width='256' height='64'/>"
+}

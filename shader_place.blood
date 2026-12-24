@@ -1,0 +1,36 @@
+/// Where a shader stands that was written inside a scene file, so that a mistake in it can be shown there.
+namespace bloodyframes
+
+/// `why` with the place in the scene's own files, for a message such as `Shader, line 2: undefined variable`. `program` is what
+/// the driver was given: the author's lines are those between `#line 1` and `#line 1000000`.
+priv fn shader_told(why: str, program: str, folder: str) -> str needs { std.sys.Fs } {
+    if !why.starts_with("Shader, line ") { return why.clone() }
+    let colon = why.find(": ") ?? why.len()
+    let line = std.num.parse_u64(why[13..colon]) ?? 0
+    let from = (program.find("\n\x23line 1\n") ?? program.len()) + 9
+    let to = program.find("\n\x23line 1000000\n") ?? 0
+    if line == 0 || from >= to { return why.clone() }
+    let code = program[from..to].clone()
+    for file in scene_sources(folder) {
+        let first = shader_first_line(std.sys.Fs.read_text(file) ?? "", code)
+        if first > 0 { return "Shader${why[colon..why.len()]}\nat $file:${first + line - 1}" }
+    }
+    why.clone()
+}
+
+/// The line of `text` at which `code` begins, or 0. A block string loses the blanks in front of its lines, so they do not count.
+priv fn shader_first_line(text: str, code: str) -> u64 {
+    let lines = [l.trim().clone() for l in text.lines()]
+    let wanted = [l.trim().clone() for l in std.text.trim_end(code).lines()]
+    if wanted.len() == 0 || wanted.len() > lines.len() { return 0 }
+    for at in 0..lines.len() - wanted.len() + 1 {
+        let same = true
+        for n in 0..wanted.len() {
+            let there = lines[at + n].clone()
+            // The first and the last line can share theirs with the quotes around the string.
+            if there != wanted[n] && !(n == 0 && there.ends_with(wanted[n])) && !(n + 1 == wanted.len() && there.starts_with(wanted[n])) { same = false; break }
+        }
+        if same { return at + 1 }
+    }
+    0
+}

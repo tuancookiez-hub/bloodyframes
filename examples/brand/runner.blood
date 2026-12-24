@@ -1,0 +1,11 @@
+/// The scene the explainer edits: it shows `draw` word for word. Open it with
+/// `bf.exe preview examples/brand/runner.blood`, change the size and save.
+namespace runner
+
+pub fn film() -> bf.Film { bf.Film { width: 640, height: 360, fps: 24, seconds: 4.0, background: brand.GROUND } }
+
+pub fn draw(f: bf.Frame) -> bf.Svg {
+    let step = f.seconds
+    let size = 120.0
+    brand.runner(step, size)
+}

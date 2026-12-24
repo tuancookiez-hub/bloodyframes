@@ -1,0 +1,17 @@
+/// The speed chart for narrow screens.
+namespace speed_mobile
+
+pub fn film() -> bf.Film { tall().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg { tall().draw() }
+
+fn tall() -> speed.Chart {
+    speed.Chart {
+        width: 720, height: 740, left: 28.0, x: 244.0, scale: 17.0, bar: 56.0, gap: 10.0, text: 28.0, big: 44.0,
+        title: "SECONDS, SHORTER IS BETTER",
+        groups: [
+            speed.Group { words: "a real film,", more: "encoded on the graphics card", y: 172.0, times: numbers.GPU },
+            speed.Group { words: "the same film,", more: "encoded with x264", y: 400.0, times: numbers.PROCESSOR },
+        ],
+        notes: [("the film: 28 s, 1080x1920, 836 frames,", 580.0), ("with captions, footage and sound.", 614.0), ("middle of seven runs on a", 662.0), ("busy PC with an RTX 3070.", 696.0)],
+    }
+}

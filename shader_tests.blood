@@ -1,0 +1,90 @@
+/// Shaders from the kit to pixels. Without a graphics card these tests check nothing and say so.
+namespace bloodyframes
+
+/// Stands in for the renderer: every file in `media` is this one.
+layer OneFile: bf.Renderer {
+    fn answer(question: str) -> str { if question == "read own.glsl" { "// one\nuniform vec2 a;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(a, oops, 1); }\n" } else { "" } }
+}
+
+priv fn frame_of_two(index: u64) -> bf.Frame { bf.begin(bf.Film { width: 2, height: 2 }, index) }
+
+/// Draws the shader on frame `index`, two by two pixels with `dots.png` at hand: red and green above blue and white. Gives the
+/// pixels, or what went wrong as text.
+priv fn shaded(s: bf.Shader, index: u64) -> Result<Picture, str> needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { svg.Error } {
+    let address = provide { OneFile } { s.href(frame_of_two(index)) }
+    let m = Media.open("none", "ffmpeg")
+    defer m.close()
+    let clips = Clips.new()
+    defer clips.close()
+    let p = Painter.new(2, 2)?
+    p.keep_picture("dots.png", Picture { width: 2, height: 2, pixels: [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8] })
+    try { .Ok(shader_layer(address[10..address.len()].clone(), m, mut clips, mut p)?) } catch {
+        SceneError { message } => { if message.contains("OpenGL 3.3") { std.sys.Stdio.eprintln("NOT CHECKED: $message") }; .Err(message) }
+    }
+}
+
+/// Pixel `at` is `want` (0xRRGGBBAA), give or take one.
+priv fn is_colour(r: Result<Picture, str>, at: u64, want: u32) -> bool needs { std.sys.Stdio } {
+    match r {
+        .Ok(p) => {
+            for i in 0u64..4 {
+                let (a, b) = (p.pixels[at * 4 + i].to_i64(), ((want >> (24u32 - i.to_u32() * 8u32)) & 255u32).to_i64())
+                if a - b > 1 || b - a > 1 { std.sys.Stdio.eprintln("Pixel $at has $a, not $b, at $i"); return false }
+            }
+            true
+        }
+        .Err(m) => { std.sys.Stdio.eprintln(m); m.contains("OpenGL 3.3") }
+    }
+}
+
+priv fn complains(r: Result<Picture, str>, of: str, place: str) -> bool needs { std.sys.Stdio } {
+    match r {
+        .Ok(_) => false,
+        .Err(m) => { std.sys.Stdio.eprintln(m); m.contains("OpenGL 3.3") || (m.contains(of) && m.contains(place)) }
+    }
+}
+
+test "the first row is the top, and see-through colours arrive multiplied" {
+    provide { MediaSys, std.sys.Host, SceneSys } {
+        let up = "void mainImage(out vec4 c, in vec2 p) { c = p.y > 1.0 ? vec4(1, 0, 0, 0.5) : vec4(0, 0, 1, 1); }"
+        let clear = shaded(bf.Shader { source: up.clone(), transparent: true }, 0)?
+        assert is_colour(clear, 0, 0x80000080u32) && is_colour(clear, 2, 0x0000FFFFu32)
+        assert is_colour(shaded(bf.Shader { source: up }, 0)?, 0, 0xFF0000FFu32)
+        let skia = shaded(bf.Shader { source: "half4 main(float2 p) { return p.y < 1 ? half4(half3(1, 0, 0) * 0.5, 0.5) : half4(0, 0, 1, 1); }" }, 0)?
+        assert is_colour(skia, 0, 0x80000080u32) && is_colour(skia, 2, 0x0000FFFFu32)
+    }
+}
+
+test "values reach vectors, lists and matrices, and one left out goes back to its own" {
+    provide { MediaSys, std.sys.Host, SceneSys } {
+        let source = "uniform float v = 0.2; uniform vec3 tint; uniform float bars[3]; uniform mat2 m; uniform int n;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(v, tint.g * bars[2], (m * vec2(1, 0)).y, 1); if (n == 3 && iFrame == 0) c.r = 1.0; }"
+        let same = bf.Shader { source }.color("tint", bf.hex("#00ff00")).numbers("bars", [0.0, 0.0, 0.4]).numbers("m", [0.0, 0.6, 1.0, 1.0])
+        assert is_colour(shaded(same.clone().number("v", 0.8), 1)?, 0, 0xCC6699FFu32)
+        assert is_colour(shaded(same.clone().number("n", 3.0), 0)?, 0, 0xFF6699FFu32)
+        assert is_colour(shaded(same, 2)?, 0, 0x336699FFu32)
+    }
+}
+
+test "pictures are upright in both forms, and a shader can read another" {
+    provide { MediaSys, std.sys.Host, SceneSys } {
+        let toy = bf.Shader { source: "void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, p / iResolution.xy); if (iChannelResolution[0].x != 2.0) c = vec4(0); }" }
+        let one = shaded(toy.clone().input("iChannel0", "dots.png", filter: .Nearest), 0)?
+        assert is_colour(one, 0, 0xFF0000FFu32) && is_colour(one, 1, 0x00FF00FFu32) && is_colour(one, 2, 0x0000FFFFu32)
+        let inner = provide { OneFile } { toy.clone().input("iChannel0", "dots.png").href(frame_of_two(0)) }
+        let two = shaded(bf.Shader { source: "uniform shader a; half4 main(float2 p) { return a.eval(p).bgra; }" }.input("a", inner), 0)?
+        assert is_colour(two, 0, 0x0000FFFFu32) && is_colour(two, 1, 0x00FF00FFu32) && is_colour(two, 2, 0xFF0000FFu32)
+    }
+}
+
+test "a mistake names the line in the shader, and its file" {
+    provide { MediaSys, std.sys.Host, SceneSys } {
+        let given: Vec<f64> = [1.0, 2.0]
+        for (source, words, line) in [
+            ("uniform vec2 a;\nvoid mainImage(out vec4 c, in vec2 p) {\n  c = vec4(oops, a, 1);\n}", "oops", "3"),
+            ("uniform vec3 a;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(a, 1); }", "a is a vec3", ""),
+            ("uniform vec2 a;\nvoid mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, a); }", "iChannel0", ""),
+            ("uniform vec2 a;\nvoid mainImage(out vec4 c, in vec2 p) {\n c = vec4(1);", "bracket", ""),
+        ] { assert complains(shaded(bf.Shader { source: source.clone() }.numbers("a", given), 0)?, words, line) }
+        assert complains(shaded(bf.Shader { file: "own.glsl" }.numbers("a", given), 0)?, "oops", "(media/own.glsl:3)")
+    }
+}

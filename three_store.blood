@@ -38,15 +38,15 @@ priv fn get_str(mut p: Unpack) -> str {
 @overflow(wrap)
 priv fn key_of(s: str) -> u64 { std.hash.wyhash(s, 0x3D3D_3D3Du64) }
 
-priv fn three_words() -> str needs { ScriptSys } {
+priv fn three_words() -> str needs { SceneSys } {
     let words = Vec.filled<u8>(4096, 0u8)
-    let n = ScriptSys.made_text(mut words.slice_mut(0, 4096))
+    let n = SceneSys.made_text(mut words.slice_mut(0, 4096))
     std.text.from_utf8_slice(words.view_of()[0..std.num.min<u64>(n, 4096)]) ?? ""
 }
 
-priv fn keep_packet(p: Packet) needs { ScriptSys } fails { SceneError } {
+priv fn keep_packet(p: Packet) needs { SceneSys } fails { SceneError } {
     let none = Vec.filled<u8>(4, 0u8)
-    if ScriptSys.made(1i32, p.b.view_of(), mut none.slice_mut(0, 4), 1u32, 1u32) != 0i32 { fail SceneError { message: three_words() } }
+    if SceneSys.made(1i32, p.b.view_of(), mut none.slice_mut(0, 4), 1u32, 1u32) != 0i32 { fail SceneError { message: three_words() } }
 }
 
 priv fn start_keep(key: u64, kind: u32) -> Packet {
@@ -57,7 +57,7 @@ priv fn start_keep(key: u64, kind: u32) -> Packet {
     p
 }
 
-priv fn keep_solid(key: u64, s: Solid) needs { ScriptSys } fails { SceneError } {
+priv fn keep_solid(key: u64, s: Solid) needs { SceneSys } fails { SceneError } {
     let p = start_keep(key, KEEP_MESH)
     let n = s.points()
     put_u(mut p, n)
@@ -76,7 +76,7 @@ priv fn keep_solid(key: u64, s: Solid) needs { ScriptSys } fails { SceneError } 
 }
 
 /// `pixels` is RGBA, colours not multiplied by alpha. `color` is false for textures that hold numbers, such as normal maps.
-priv fn keep_texture(key: u64, w: u64, h: u64, color: bool, pixels: Vec<u8>) needs { ScriptSys } fails { SceneError } {
+priv fn keep_texture(key: u64, w: u64, h: u64, color: bool, pixels: Vec<u8>) needs { SceneSys } fails { SceneError } {
     let p = start_keep(key, KEEP_TEXTURE)
     put_u(mut p, w)
     put_u(mut p, h)
@@ -85,7 +85,7 @@ priv fn keep_texture(key: u64, w: u64, h: u64, color: bool, pixels: Vec<u8>) nee
     keep_packet(p)?
 }
 
-priv fn keep_words(key: u64, words: [u8]) needs { ScriptSys } fails { SceneError } {
+priv fn keep_words(key: u64, words: [u8]) needs { SceneSys } fails { SceneError } {
     let p = start_keep(key, KEEP_WORDS)
     put_u(mut p, words.len)
     p.b.push_bytes(words)
@@ -94,7 +94,7 @@ priv fn keep_words(key: u64, words: [u8]) needs { ScriptSys } fails { SceneError
 }
 
 /// What `keep_words` was given, or nothing when nobody has kept it yet.
-priv fn kept_words(key: u64) -> Option<Vec<u8>> needs { ScriptSys } {
+priv fn kept_words(key: u64) -> Option<Vec<u8>> needs { SceneSys } {
     let size: u64 = 1 << 16
     while true {
         let p = Packet { b: [] }
@@ -102,7 +102,7 @@ priv fn kept_words(key: u64) -> Option<Vec<u8>> needs { ScriptSys } {
         put_key(mut p, key)
         put_u(mut p, size - 4)
         let out = Vec.filled<u8>(size, 0u8)
-        if ScriptSys.made(1i32, p.b.view_of(), mut out.slice_mut(0, size), 1u32, 1u32) != 0i32 { return .None }
+        if SceneSys.made(1i32, p.b.view_of(), mut out.slice_mut(0, size), 1u32, 1u32) != 0i32 { return .None }
         let n = std.bytes.load_u32_le(out, 0).to_u64()
         if n + 4 <= size { return .Some(out.view_of()[4..n + 4].to_vec()) }
         size = n + 4

@@ -1,0 +1,23 @@
+/// Lottie animations are drawn as vectors, at the time of the frame. `width` sets the size, the height follows.
+namespace scene
+
+fn sunset() -> bf.Lottie { bf.Lottie { file: "sunset.json", loops: true, x: 720.0, y: 280.0, width: 480.0 } }
+
+pub fn film() -> bf.Film needs { bf.Renderer } {
+    bf.Film { fps: 60, width: 1920, height: 1080, background: "#f8fafc", seconds: sunset().seconds() * 2.0 }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let loader = bf.Lottie { file: "loader.json", loops: true, x: 100.0, y: 280.0, width: 480.0 }
+    let badge = bf.Lottie { file: "badge.json", start: 0.5, x: 1340.0, y: 280.0, width: 480.0 }
+    bf.svg"
+        ${loader.draw(f)}
+        ${caption(340, "looping")}
+        ${sunset().draw(f)}
+        ${caption(960, "mask, matte and gradients")}
+        ${badge.draw(f)}
+        ${caption(1580, "from 0.5 s, then stays")}
+    "
+}
+
+fn caption(x: u64, words: str) -> bf.Svg { bf.svg"<text x='$x' y='860' font-size='44' fill='#475569' text-anchor='middle'>$words</text>" }

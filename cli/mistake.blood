@@ -1,4 +1,4 @@
-/// Turns an error from the script engine into words, a place, and the lines around it.
+/// Turns a mistake in a scene into words, a place, and the lines around it.
 namespace bloodyframes
 
 @derive(Eq, Show)
@@ -22,24 +22,18 @@ priv fn leading_number(s: str) -> u64 {
     n
 }
 
-/// `message` is the error, then one line for each place, innermost first: `at name (FILE:LINE)`, maybe with a column.
-/// Some errors name the place on their first line instead, as `(FILE:LINE)`, or `(line N)` of the file read last.
+/// `message` is the mistake, then where it is: a line `at FILE:LINE`. Some name the place on their first line instead, as
+/// `(FILE:LINE)`.
 priv fn explain(message: str, files: Vec<str>, scene: str) -> Mistake needs { std.sys.Fs } {
     let lines = message.split("\n")
     let m = Mistake { what: lines[0].trim(), file: "", line: 0, source: [] }
     // The words of a scene can have several lines.
     for i in 1..lines.len() { if lines[i].trim_start().starts_with("at ") { break }; m.what.push("\n${lines[i]}") }
     m.what = m.what.trim()
-    let translated = m.what.rfind(" (line ") ?? std.u64.MAX
-    if translated != std.u64.MAX && m.what.ends_with(")") {
-        m.line = leading_number(m.what[translated + 7..m.what.len()])
-        m.file = if files.len() > 0 { files[files.len() - 1].clone() } else { scene.clone() }
-        m.what = m.what[0..translated].clone()
-    }
     // A shader's file is named as the scene names it, `(media/silk.glsl:6)`.
     let known = files.clone()
     let inside = m.what.rfind("(media/") ?? std.u64.MAX
-    if inside != std.u64.MAX && m.line == 0 {
+    if inside != std.u64.MAX {
         let name = m.what[inside + 1..m.what.rfind(":") ?? m.what.len()].clone()
         known.push("${folder_of(scene)}$name")
         lines = [m.what.replace("($name:", "(${folder_of(scene)}$name:")]
@@ -54,6 +48,12 @@ priv fn explain(message: str, files: Vec<str>, scene: str) -> Mistake needs { st
             m.file = f.clone()
             if m.what.ends_with(")") { m.what = m.what.replace(" ($f:${m.line})", "") }
         }
+    }
+    if m.line == 0 && scene != "" {
+        m.what = place_hint(m.what, scene)
+        let (file, line) = place_of_words(m.what, files, scene)
+        m.file = file
+        m.line = line
     }
     if m.line > 0 {
         let text = std.sys.Fs.read_text(m.file) ?? ""

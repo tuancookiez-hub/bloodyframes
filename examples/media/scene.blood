@@ -1,0 +1,34 @@
+/// Sound you can see, and film inside a film. Make the files first: python make_media.py
+namespace scene
+
+pub fn film() -> bf.Film {
+    bf.Film {
+        width: 1280,
+        height: 720,
+        seconds: 6.0,
+        background: "#0b1020",
+        audio: [
+            // The music gets quieter while the voice is heard.
+            bf.Track { file: "music.wav", gain_db: -4.0, fade_in: 0.5, fade_out: 1.5, duck: true },
+            bf.Track { file: "voice.wav", at: 2.0, voice: true, pan: -0.3 },
+        ],
+    }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let behind = bf.Clip { file: "bars.mp4", to: 6.0 }
+    // Seconds 1 to 3 of the same file at half speed, so it plays for four.
+    let inset = bf.Clip { file: "bars.mp4", at: 1.0, from: 1.0, to: 3.0, speed: 0.5, width: 320 }
+    let loud = f.spectrum("music.wav", smooth: 3)
+    bf.svg"""
+    <image href="${behind.href(f)}" width="1280" height="720" opacity="0.35"/>
+    ${[bar(n, loud[n]) for n in 0..48]}
+    <image href="${inset.href(f)}" x="920" y="40" width="320" height="180" opacity="${f.move_to(1.0, 1.4, 0.0, 1.0, .EaseOut)}"/>
+    """
+}
+
+/// How loud one pitch is, the lowest at the left.
+fn bar(n: u64, loud: f64) -> bf.Svg {
+    let height = std.f64.min(560.0, 12.0 + loud * 24.0)
+    bf.svg"<rect x='${40 + n * 25}' y='${680.0 - height}' width='18' height='$height' rx='6' fill='#38bdf8'/>"
+}

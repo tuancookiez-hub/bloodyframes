@@ -1,0 +1,458 @@
+/// Reads captions: WebVTT, SRT, and timed words in JSON, also as Whisper and other transcribers write them.
+namespace bloodyframes
+
+/// A word and when it is said, in seconds. `metadata` is a JSON object.
+@derive(std.Json)
+priv struct CaptionSaid { text: str, start: f64, end: f64, id: str, space_before: bool, @std.Json(raw: true) metadata: str }
+
+/// What a WebVTT file says about the place of a cue. -1 and empty: nothing.
+@derive(std.Json)
+priv struct CaptionSettings { vertical: str, line: f64, line_percent: bool, position: f64, size: f64, align: str }
+
+/// A phrase on screen from `start` until just before `end`, with `text`, or with words that have times of their own.
+@derive(std.Json)
+priv struct CaptionCue {
+    start: f64,
+    end: f64,
+    text: str,
+    words: Vec<CaptionSaid> = [],
+    id: str = "",
+    speaker: str = "",
+    @std.Json(raw: true) metadata: str = "{}",
+    /// The line above the time, and the comment above that.
+    name: str = "",
+    note: str = "",
+    settings: CaptionSettings = CaptionSettings { vertical: "", line: -1.0, line_percent: false, position: -1.0, size: -1.0, align: "" },
+}
+
+/// A `name: value` line at the top of a WebVTT file.
+@derive(std.Json)
+priv struct CaptionSlug { name: str, value: str }
+
+/// Cues in order of their start. They may overlap: two people talking.
+@derive(std.Json)
+priv struct CaptionTrack { cues: Vec<CaptionCue>, slugs: Vec<CaptionSlug> = [], style: str = "" }
+
+/// How words become phrases. See `caption_groups`.
+@derive(std.Json)
+priv struct CaptionGrouping { max_words: u64, max_chars: u64, max_gap: f64, max_seconds: f64, hold: f64 }
+
+/// A mistake at a place in the data, such as `cues[2].end`. `file` is empty for captions that the scene made.
+priv fn caption_wrong(file: str, place: str, why: str) -> SceneError {
+    SceneError { message: if file == "" { "Captions, $place: $why" } else { "media/$file, $place: $why" } }
+}
+
+/// A mistake in a line of the file, written so that `explain` shows the line.
+priv fn caption_wrong_line(file: str, line: u64, why: str) -> SceneError {
+    SceneError { message: if file == "" { "Captions, line $line: $why" } else { "$why (media/$file:$line)" } }
+}
+
+/// WebVTT, SRT or JSON, recognised by its content. `grouping` is for JSON that is only a list of words. `made`: the cues come
+/// from the scene, which may have taken them from WebVTT, where a cue may last no time at all.
+priv fn read_captions(source: str, file: str, grouping: CaptionGrouping, made: bool) -> CaptionTrack fails { SceneError } {
+    let from: u64 = 0
+    for c in source.chars() { if !caption_blank(c) { break }; from += caption_size(c) }
+    let text = source[from..source.len()].clone().replace("\r\n", "\n").replace("\r", "\n")
+    // Line numbers count the empty lines before the text too.
+    let first = source[0..from].clone().replace("\r\n", "\n").replace("\r", "\n").count("\n") + 1
+    if text.starts_with("WEBVTT") { return captions_from_vtt(text.split("\n"), file, first)? }
+    if text.starts_with("{") || text.starts_with("[") {
+        let data = std.json.Value.parse(text) catch { b => {
+            let line = b.location(text).line
+            fail caption_wrong_line(file, first + line - 1, "This is not JSON: ${b.expected} was expected")
+        } }
+        return captions_from_json(data, file, grouping, made)?
+    }
+    let lines = text.split("\n")
+    let numbered = lines.len() > 1 && caption_digits(lines[0].trim()) && lines[0].trim() != ""
+    if !caption_begins_with_time(lines[if numbered { 1u64 } else { 0u64 }]) { fail SceneError { message: "${if file == "" { "The text of these captions" } else { "media/$file" }} is not WebVTT, SRT or JSON captions" } }
+    captions_from_srt(lines, file, first)?
+}
+
+/// What JavaScript's regular expressions and most subtitle programs take for a space.
+priv fn caption_blank(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+priv fn caption_size(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+/// `s` without the blanks around it.
+priv fn caption_trim(s: str) -> str {
+    let (from, to, at): (u64, u64, u64) = (s.len(), 0, 0)
+    for c in s.chars() {
+        let next = at + caption_size(c)
+        if !caption_blank(c) { if from > at { from = at }; to = next }
+        at = next
+    }
+    if to == 0 { "" } else { s[from..to].clone() }
+}
+
+/// The words between the blanks.
+priv fn caption_split(s: str) -> Vec<str> {
+    let (out, word): (Vec<str>, str) = ([], "")
+    for c in s.chars() {
+        if caption_blank(c) { if word != "" { out.push(std.mem.take(mut word)) } } else { std.text.push_scalar(mut word, c) }
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+priv fn caption_digits(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+/// Whether a line starts with something like `00:01.000 -->`.
+priv fn caption_begins_with_time(line: str) -> bool {
+    let at = line.find("-->") ?? 0
+    let stamp = line[0..at].trim()
+    for i in 0..stamp.len() { let c = stamp.byte(i); if !(c >= '0' && c <= '9') && c != ':' && c != ',' && c != '.' { return false } }
+    stamp != ""
+}
+
+/// The seconds of `01:02.500`, `1:01:02,500` with at least two digits for the hours, or nothing.
+priv fn caption_seconds(stamp: str) -> Option<f64> {
+    let parts = stamp.replace(",", ".").split(":")
+    let n = parts.len()
+    if n < 2 || n > 3 || parts[n - 1].len() != 6 || parts[n - 1].byte(2) != '.' { return .None }
+    let whole = parts[n - 1].split(".")
+    if n == 3 && parts[0].len() < 2 { return .None }
+    for p in [parts[n - 2].clone(), whole[0].clone()] { if p.len() != 2 || p.byte(0) > '5' { return .None } }
+    let total: f64 = 0.0
+    for i in 0..n - 1 { total = total * 60.0 + caption_number(parts[i])? }
+    .Some(total * 60.0 + caption_number(whole[0])? + caption_number(whole[1])? / 1000.0)
+}
+
+priv fn caption_number(digits: str) -> Option<f64> {
+    if digits == "" || !caption_digits(digits) { return .None }
+    let n: Option<f64> = try std.num.parse_f64(digits)
+    n
+}
+
+/// `00:01.000 --> 00:02.000 align:end`: both times, and what follows them.
+priv fn caption_times(line: str, file: str, n: u64, like: str) -> (f64, f64, str) fails { SceneError } {
+    let at = line.find("-->") ?? line.len()
+    let right = if at == line.len() { "" } else { line[at + 3..line.len()].trim_start() }
+    let stop = right.len()
+    for i in 0..right.len() { if right.byte(i) <= ' ' { stop = i; break } }
+    let (from, to) = (line[0..at].trim(), right[0..stop].clone())
+    if from == "" || to == "" || caption_split(from).len() != 1 { fail caption_wrong_line(file, n, "Expected a time like $like") }
+    let .Some(start) = caption_seconds(from) else { fail caption_wrong_line(file, n, "\"$from\" is not a time like 00:01.200") }
+    let .Some(end) = caption_seconds(to) else { fail caption_wrong_line(file, n, "\"$to\" is not a time like 00:01.200") }
+    (start, end, right[stop..right.len()].clone())
+}
+
+/// Lines without an empty one between them. `at` is the number of the first.
+priv struct CaptionBlock { at: u64, lines: Vec<str> }
+
+priv fn caption_blocks(lines: Vec<str>, from: u64, first: u64) -> Vec<CaptionBlock> {
+    let out: Vec<CaptionBlock> = []
+    let open = false
+    for i in from..lines.len() {
+        if lines[i] == "" { open = false; continue }
+        if !open { out.push(CaptionBlock { at: first + i, lines: [] }); open = true }
+        out[out.len() - 1].lines.push(lines[i].clone())
+    }
+    out
+}
+
+/// Which line of a block has the times: the first, or the second under a name.
+priv fn caption_time_line(b: CaptionBlock, file: str, like: str) -> u64 fails { SceneError } {
+    for i in 0..b.lines.len() {
+        if !b.lines[i].contains("-->") { continue }
+        if i > 1 { fail caption_wrong_line(file, b.at + i, "Expected a time like $like at most one line further up") }
+        return i
+    }
+    fail caption_wrong_line(file, b.at, "Expected a time like $like")
+}
+
+/// Whether a line is this keyword of WebVTT, perhaps with something after it.
+priv fn caption_keyword(line: str, word: str) -> bool { line == word || line.starts_with("$word ") || line.starts_with("$word\t") }
+
+priv fn captions_from_vtt(lines: Vec<str>, file: str, first: u64) -> CaptionTrack fails { SceneError } {
+    if !caption_keyword(lines[0], "WEBVTT") { fail caption_wrong_line(file, first, "A WebVTT file starts with WEBVTT") }
+    let track = CaptionTrack { cues: [] }
+    let from: u64 = 1
+    while from < lines.len() && !lines[from].contains("-->") {
+        let line: view str = lines[from]
+        from += 1
+        if line == "" { break }
+        let at = line.find(":") ?? 0
+        if at > 0 { track.slugs.push(CaptionSlug { name: line[0..at].clone(), value: caption_trim(line[at + 1..line.len()]) }) }
+    }
+    let note = ""
+    let styles: Vec<str> = []
+    for b in caption_blocks(lines, from, first) {
+        let timed = false
+        for l in b.lines { if l.contains("-->") { timed = true } }
+        if !timed && caption_keyword(b.lines[0], "NOTE") { let all = std.text.join(b.lines, "\n"); note = caption_trim(all[4..all.len()]); continue }
+        if !timed && (b.lines[0].trim() == "STYLE" || b.lines[0].trim() == "REGION") { styles.push(std.text.join(b.lines.slice(1, b.lines.len()), "\n")); continue }
+        let at = caption_time_line(b, file, "00:01.000 --> 00:02.000")?
+        let (start, end, rest) = caption_times(b.lines[at], file, b.at + at, "00:01.000 --> 00:02.000")?
+        if end < start { fail caption_wrong_line(file, b.at + at, "The end must come after the start") }
+        let text = std.text.join(b.lines.slice(at + 1, b.lines.len()), "\n")
+        if caption_trim(text) != "" { track.cues.push(CaptionCue { start, end, text, name: if at > 0 { b.lines[0].clone() } else { "" }, note: note.clone(), settings: caption_settings(rest) }) }
+        note = ""
+    }
+    track.style = std.text.join(styles, "\n")
+    captions_in_order(track, file)?
+    track
+}
+
+/// `line:10% align:end` and the like. What is not understood is left out.
+priv fn caption_settings(rest: str) -> CaptionSettings {
+    let s = CaptionSettings { vertical: "", line: -1.0, line_percent: false, position: -1.0, size: -1.0, align: "" }
+    for word in caption_split(rest) {
+        let colon = word.find(":") ?? 0
+        let (key, value) = (word[0..colon].clone(), word[colon + (if colon > 0 { 1 } else { 0 })..word.len()].clone())
+        // `10%,start`: which side of the text that is, which nothing here uses.
+        value = value[0..value.find(",") ?? value.len()].clone()
+        let percent = value.ends_with("%")
+        let number = caption_number(if percent { value[0..value.len() - 1].clone() } else { value.clone() }) ?? -1.0
+        match key {
+            "vertical" => { if value == "rl" || value == "lr" { s.vertical = value } }
+            "line" => { s.line = number; s.line_percent = percent && number >= 0.0 }
+            "position" => { if percent { s.position = number } }
+            "size" => { if percent { s.size = number } }
+            "align" => { if value == "start" || value == "middle" || value == "center" || value == "end" { s.align = value } }
+            _ => {}
+        }
+    }
+    s
+}
+
+priv fn captions_from_srt(lines: Vec<str>, file: str, first: u64) -> CaptionTrack fails { SceneError } {
+    let plain: Vec<str> = []
+    for l in lines { plain.push(if caption_trim(l) == "" { "" } else { l.clone() }) }
+    let track = CaptionTrack { cues: [] }
+    for b in caption_blocks(plain, 0, first) {
+        let at = caption_time_line(b, file, "00:00:01,000 --> 00:00:02,000")?
+        let (start, end, _) = caption_times(b.lines[at], file, b.at + at, "00:00:01,000 --> 00:00:02,000")?
+        let text = without_srt_tags(std.text.join(b.lines.slice(at + 1, b.lines.len()), "\n"))
+        if caption_trim(text) != "" && end > start { track.cues.push(CaptionCue { start, end, text, name: if at > 0 { caption_trim(b.lines[0]) } else { "" } }) }
+    }
+    track.cues.sort_by { a, b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
+    track
+}
+
+/// SRT has no rules for markup. `<i>`, `<font color=red>` and `{\an8}` are what players understand.
+priv fn without_srt_tags(s: str) -> str {
+    let (out, from, at): (str, u64, u64) = ("", 0, 0)
+    while at < s.len() {
+        let end: u64 = 0
+        if s.byte(at) == '<' {
+            let word = at + (if at + 1 < s.len() && s.byte(at + 1) == '/' { 2 } else { 1 })
+            let after = word
+            while after < s.len() && in_caption_tag(s.byte(after)) { after += 1 }
+            let name = s[word..after].lower()
+            if name == "b" || name == "i" || name == "u" || name == "s" || name == "font" { end = (s.find_from(">", after) ?? std.u64.MAX - 1) + 1 }
+        } else if s.byte(at) == '{' && at + 1 < s.len() && s.byte(at + 1) == '\\' { end = (s.find_from("}", at) ?? std.u64.MAX - 1) + 1 }
+        if end > 0 && end <= s.len() { out.push(s[from..at]); from = end; at = end } else { at += 1 }
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn in_caption_tag(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+priv fn captions_from_json(data: std.json.Value, file: str, grouping: CaptionGrouping, made: bool) -> CaptionTrack fails { SceneError } {
+    if data.is_array() { return CaptionTrack { cues: caption_groups(caption_heard(data, file, "words")?, grouping) } }
+    if caption_field(data, "cues") is .Some(list) {
+        caption_known(data, ["cues"], file, "the file")?
+        let track = CaptionTrack { cues: [] }
+        if !list.is_array() { fail caption_wrong(file, "cues", "must be a list") }
+        let ids: Vec<str> = []
+        for i in 0..list.len() {
+            let cue = caption_cue(list.at(i) ?? .Null, file, "cues[$i]", made)?
+            caption_unused(cue.id, mut ids, file, "cues[$i].id")?
+            track.cues.push(cue)
+        }
+        captions_in_order(track, file)?
+        return track
+    }
+    if caption_field(data, "words") is .Some(list) { return CaptionTrack { cues: caption_groups(caption_heard(list, file, "words")?, grouping) } }
+    let .Some(segments) = caption_field(data, "segments") else { fail SceneError { message: "${if file == "" { "Captions in JSON need" } else { "media/$file needs" }} \"cues\", or a list of words" } }
+    let words: Vec<CaptionSaid> = []
+    for i in 0..segments.len() {
+        let .Some(list) = caption_field(segments.at(i) ?? .Null, "words") else { fail caption_wrong(file, "segments[$i]", "has no words. Transcribe with word timestamps") }
+        for w in move caption_heard(list, file, "segments[$i].words")? { words.push(move w) }
+    }
+    CaptionTrack { cues: caption_groups(caption_settled(move words), grouping) }
+}
+
+/// A field that is there and not null.
+priv fn caption_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if v.get_view(key) is .Some(x) { if x.is_null() { .None } else { .Some(x.to_owned()) } } else { .None }
+}
+
+/// Only the fields in `allowed`, so that a misspelt one is noticed.
+priv fn caption_known(v: std.json.Value, allowed: Vec<str>, file: str, place: str) fails { SceneError } {
+    let .Object { keys, .. } = v else { fail caption_wrong(file, place, "must be an object") }
+    for i in 0..keys.len() {
+        // What WebVTT says about a cue is allowed too: tracks that were read once have it.
+        let key: view str = keys.get(i)
+        if allowed.contains(key) || (allowed.len() > 1 && (key == "name" || key == "note" || key == "settings")) { continue }
+        fail caption_wrong(file, place, "has no \"$key\". It can have: ${std.text.join(allowed, ", ")}")
+    }
+}
+
+priv fn caption_time(v: std.json.Value, key: str, file: str, place: str) -> f64 fails { SceneError } {
+    let .Some(x) = caption_field(v, key) else { fail caption_wrong(file, "$place.$key", "is missing. It is a number of seconds") }
+    let n = x.as_f64() ?? -1.0
+    if !(n >= 0.0) { fail caption_wrong(file, "$place.$key", "${x.encode()} is not a number of seconds from 0 up") }
+    n
+}
+
+/// Text that may be left out, but is not blank.
+priv fn caption_label(v: std.json.Value, key: str, file: str, place: str) -> str fails { SceneError } {
+    let .Some(x) = caption_field(v, key) else { return "" }
+    let .Some(s) = x.as_str() else { fail caption_wrong(file, "$place.$key", "must be text") }
+    if caption_trim(s) == "" { fail caption_wrong(file, "$place.$key", "must not be blank") }
+    s
+}
+
+priv fn caption_unused(id: str, mut seen: Vec<str>, file: str, place: str) fails { SceneError } {
+    if id == "" { return }
+    if seen.contains(id) { fail caption_wrong(file, place, "\"$id\" is used twice") }
+    seen.push(id.clone())
+}
+
+priv fn caption_metadata(v: std.json.Value, file: str, place: str) -> str fails { SceneError } {
+    let .Some(x) = v.get_view("metadata") else { return "{}" }
+    if !x.is_object() { fail caption_wrong(file, "$place.metadata", "must be an object") }
+    x.encode()
+}
+
+/// `space_before`, or `spaceBefore` as JavaScript writes it.
+priv fn caption_space(v: std.json.Value, file: str, place: str) -> Option<bool> fails { SceneError } {
+    for key in ["space_before", "spaceBefore"] {
+        let .Some(x) = caption_field(v, key) else { continue }
+        let .Some(b) = x.as_bool() else { fail caption_wrong(file, "$place.$key", "must be true or false") }
+        return .Some(b)
+    }
+    .None
+}
+
+priv fn caption_cue(v: std.json.Value, file: str, place: str, made: bool) -> CaptionCue fails { SceneError } {
+    caption_known(v, ["start", "end", "text", "words", "id", "speaker", "metadata"], file, place)?
+    let (start, end) = (caption_time(v, "start", file, place)?, caption_time(v, "end", file, place)?)
+    if end < start || (end == start && !made) { fail caption_wrong(file, "$place.end", "the end must come after the start") }
+    let cue = CaptionCue { start, end, text: "", id: caption_label(v, "id", file, place)?, speaker: caption_label(v, "speaker", file, place)?, metadata: caption_metadata(v, file, place)? }
+    if caption_field(v, "text") is .Some(x) {
+        let .Some(s) = x.as_str() else { fail caption_wrong(file, "$place.text", "must be text") }
+        cue.text = s
+    }
+    let list = caption_field(v, "words") ?? std.json.Value.parse("[]") ?? .Null
+    if !list.is_array() { fail caption_wrong(file, "$place.words", "must be a list") }
+    if list.len() > 0 && cue.text != "" { fail caption_wrong(file, place, "give either text or words, not both") }
+    if list.len() == 0 && caption_trim(cue.text) == "" { fail caption_wrong(file, place, "give some text, or a list of words") }
+    let (ids, before): (Vec<str>, f64) = ([], start)
+    for i in 0..list.len() {
+        let (w, at) = (list.at(i) ?? .Null, "$place.words[$i]")
+        caption_known(w, ["text", "start", "end", "id", "space_before", "metadata", "spaceBefore"], file, at)?
+        let .Some(text) = (caption_field(w, "text") ?? .Null).as_str() else { fail caption_wrong(file, "$at.text", "must be text") }
+        if caption_trim(text) == "" { fail caption_wrong(file, "$at.text", "must not be blank") }
+        let (from, to) = (caption_time(w, "start", file, at)?, caption_time(w, "end", file, at)?)
+        if to <= from { fail caption_wrong(file, "$at.end", "the end must come after the start") }
+        if from < start || to > end { fail caption_wrong(file, at, "the word must lie inside its cue") }
+        if from < before { fail caption_wrong(file, "$at.start", "words must be in order and not overlap") }
+        let id = caption_label(w, "id", file, at)?
+        caption_unused(id, mut ids, file, "$at.id")?
+        before = to
+        cue.words.push(CaptionSaid { text, start: from, end: to, id, space_before: caption_space(w, file, at)? ?? true, metadata: caption_metadata(w, file, at)? })
+    }
+    cue
+}
+
+priv fn captions_in_order(t: CaptionTrack, file: str) fails { SceneError } {
+    for i in 1..t.cues.len() { if t.cues[i].start < t.cues[i - 1].start { fail caption_wrong(file, "cues[$i].start", "cues must be in the order they start") } }
+}
+
+/// The words of a transcriber. It writes `word` for `text`, may put the space inside the word, and may give a word no length.
+priv fn caption_heard(list: std.json.Value, file: str, place: str) -> Vec<CaptionSaid> fails { SceneError } {
+    if !list.is_array() { fail caption_wrong(file, place, "must be a list") }
+    let out: Vec<CaptionSaid> = []
+    for i in 0..list.len() {
+        let (w, at) = (list.at(i) ?? .Null, "$place[$i]")
+        let said = caption_field(w, "text") ?? caption_field(w, "word") ?? .Null
+        let .Some(text) = said.as_str() else { fail caption_wrong(file, "$at.text", "must be text") }
+        let (from, to) = ((caption_field(w, "start") ?? .Null).as_f64(), (caption_field(w, "end") ?? .Null).as_f64())
+        let (.Some(start), .Some(end)) = (from, to) else { fail caption_wrong(file, at, "\"${text.trim()}\" needs a start and an end in seconds") }
+        // Without `space_before` the text keeps its own space until all words are here.
+        let space = caption_space(w, file, at)?
+        let id = (caption_field(w, "id") ?? .Null).as_str() ?? ""
+        out.push(CaptionSaid { text: if space is .Some(b) { "${if b { " " } else { "" }}${caption_trim(text)}" } else { text }, start, end, id, space_before: space is .Some(_), metadata: caption_metadata(w, file, at)? })
+    }
+    if place == "words" { caption_settled(move out) } else { out }
+}
+
+/// Puts heard words one after another, and decides where spaces go: where the words have them, or everywhere.
+priv fn caption_settled(move words: Vec<CaptionSaid>) -> Vec<CaptionSaid> {
+    let spaced = false
+    for w in words { if !w.space_before && caption_leads(w.text) { spaced = true } }
+    let (out, before): (Vec<CaptionSaid>, f64) = ([], 0.0)
+    for i in 0..words.len() {
+        let w: view CaptionSaid = words[i]
+        let start = std.f64.max(before, w.start)
+        let end = std.f64.max(start + 0.001, w.end)
+        before = end
+        let space_before = caption_leads(w.text) || (!w.space_before && (i == 0 || !spaced))
+        let text = caption_trim(w.text)
+        if text != "" { out.push(CaptionSaid { text, start, end, id: w.id.clone(), space_before, metadata: w.metadata.clone() }) }
+    }
+    out
+}
+
+/// Whether `s` begins with a blank.
+priv fn caption_leads(s: str) -> bool {
+    for c in s.chars() { return caption_blank(c) }
+    false
+}
+
+/// How long `s` is as subtitle programs count: letters beyond the first 65536 are two.
+priv fn caption_length(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += if c > 0xffff { 2 } else { 1 } }
+    n
+}
+
+/// Whether a sentence ends with `s`, perhaps inside quotes or brackets.
+priv fn caption_ends(s: str) -> bool {
+    let ends = false
+    for c in s.chars() {
+        match c {
+            '.' | '!' | '?' | 0x2026 | 0x3002 | 0xff01 | 0xff1f => { ends = true }
+            '"' | '\'' | ')' | 0x201d | 0x2019 => {}
+            _ => { ends = false }
+        }
+    }
+    ends
+}
+
+/// Timed words to phrases. A phrase ends after a sentence, before a pause of `max_gap` seconds, and when it would get longer
+/// than `max_words`, `max_chars` or `max_seconds`. `hold` keeps it on screen for up to that long after its last word.
+priv fn caption_groups(words: Vec<CaptionSaid>, g: CaptionGrouping) -> Vec<CaptionCue> {
+    let out: Vec<CaptionCue> = []
+    let chars: u64 = 0
+    for i in 0..words.len() {
+        let w: view CaptionSaid = words[i]
+        let long = caption_length(w.text)
+        let fresh = i == 0
+        if i > 0 {
+            let (now, last): (view CaptionCue, view CaptionSaid) = (out[out.len() - 1], words[i - 1])
+            let full = now.words.len() >= g.max_words || chars + 1 + long > g.max_chars || w.end - now.start > g.max_seconds || caption_ends(last.text)
+            fresh = (w.space_before && full) || w.start - last.end > g.max_gap
+        }
+        if fresh { out.push(CaptionCue { start: w.start, end: w.end, text: "" }); chars = 0 }
+        let n = out.len() - 1
+        chars += long + (if out[n].words.len() > 0 && w.space_before { 1 } else { 0 })
+        out[n].words.push(w.to_owned())
+        out[n].end = w.end
+    }
+    for i in 0..out.len() {
+        let held = out[i].end + g.hold
+        if i + 1 < out.len() { held = std.f64.min(held, out[i + 1].start) }
+        out[i].end = std.f64.max(out[i].end, held)
+    }
+    out
+}

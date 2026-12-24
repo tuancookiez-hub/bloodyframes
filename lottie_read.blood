@@ -1,0 +1,598 @@
+/// Reads the JSON of a Lottie file into a `LottieFile`. Fields that are missing or odd get the value lottie-web gives them.
+namespace bloodyframes
+
+/// A value of the file, or, when it is not `there`, the lack of one. `n` is then just any value.
+@derive(Copy)
+priv struct LottieData { there: bool, n: std.json.DocNode }
+
+/// The field `key`. Null counts as missing.
+priv fn lottie_get(d: LottieData, key: str) -> LottieData from { d } {
+    if d.there { if d.n.get(key) is .Some(x) { if !x.is_null() { return LottieData { there: true, n: x } } } }
+    LottieData { there: false, n: d.n }
+}
+
+priv fn lottie_none(d: LottieData) -> LottieData from { d } { LottieData { there: false, n: d.n } }
+
+/// A number. True is 1, as in JavaScript, which these files are written for.
+priv fn lottie_value(n: std.json.DocNode) -> f64 {
+    if n.as_f64() is .Some(v) { return v }
+    if n.as_bool() is .Some(b) { return if b { 1.0 } else { 0.0 } }
+    if n.as_str() is .Some(s) { return std.num.parse_f64(s.trim()) ?? LOTTIE_NAN }
+    if n.is_null() { 0.0 } else { LOTTIE_NAN }
+}
+
+priv fn lottie_num(d: LottieData, key: str, fallback: f64) -> f64 { let v = lottie_get(d, key); if v.there { lottie_value(v.n) } else { fallback } }
+priv fn lottie_flag(d: LottieData, key: str) -> bool { let v = lottie_num(d, key, 0.0); v < 0.0 || v > 0.0 }
+
+priv fn lottie_str(d: LottieData, key: str) -> str {
+    let v = lottie_get(d, key)
+    if v.there { if v.n.as_str() is .Some(s) { return s.clone() } }
+    ""
+}
+
+/// A name in a file, which can be a number too.
+priv fn lottie_name(d: LottieData, key: str) -> str {
+    let v = lottie_get(d, key)
+    if v.there { if v.n.is_number() { return lottie_exact(lottie_value(v.n)) } }
+    lottie_str(d, key)
+}
+
+/// A small whole number, such as the kind of a layer.
+priv fn lottie_code(d: LottieData, key: str, fallback: u64) -> u64 {
+    let v = lottie_num(d, key, fallback.to_f64())
+    if v >= 0.0 && v < 1000000.0 && v == v.floor() { v.to_u64() } else { fallback }
+}
+
+/// The numbers of a list, or the one that stands alone.
+priv fn lottie_numbers(d: LottieData, scale: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if !d.there { return out }
+    if !d.n.is_array() { out.push(lottie_value(d.n) * scale); return out }
+    let all = d.n.elems()
+    while all.next(d.n) is .Some(v) { out.push(lottie_value(v) * scale) }
+    out
+}
+
+/// The number of a list that is for value `n`. A shorter list has one for all.
+priv fn lottie_pick(all: Vec<f64>, n: u64) -> f64 { if n < all.len() { all[n] } else if all.len() > 0 { all[0] } else { 0.0 } }
+
+/// The easing curves of a key, one for each number, or one for all.
+priv fn lottie_eases(key: LottieData) -> Vec<LottieCurve> {
+    let arrive = lottie_get(key, "i")
+    let leave = lottie_get(key, "o")
+    if !arrive.there || !leave.there { return [lottie_straight()] }
+    let x1 = lottie_numbers(lottie_get(leave, "x"), 1.0)
+    let y1 = lottie_numbers(lottie_get(leave, "y"), 1.0)
+    let x2 = lottie_numbers(lottie_get(arrive, "x"), 1.0)
+    let y2 = lottie_numbers(lottie_get(arrive, "y"), 1.0)
+    let count = std.num.max(std.num.max(std.num.max(x1.len(), y1.len()), std.num.max(x2.len(), y2.len())), 1)
+    [lottie_curve(lottie_clamp(lottie_pick(x1, n), 0.0, 1.0), lottie_pick(y1, n), lottie_clamp(lottie_pick(x2, n), 0.0, 1.0), lottie_pick(y2, n)) for n in 0..count]
+}
+
+/// What a value is read as. `closed` is for old files, which say it on the shape and not on the path.
+@derive(Copy)
+priv enum LottieRead { Numbers { scale: f64 }, Outline { closed: bool } }
+
+/// The numbers of `d`, and whether the path they make is closed.
+priv fn lottie_read(d: LottieData, how: LottieRead) -> (Vec<f64>, bool) {
+    match how {
+        .Numbers(scale) => (if d.there { lottie_numbers(d, scale) } else { [LOTTIE_NAN] }, false),
+        .Outline(closed) => {
+            if d.there && d.n.is_array() {
+                if d.n.at(0) is .Some(first) { return lottie_outline(LottieData { there: true, n: first }, closed) }
+            }
+            lottie_outline(d, closed)
+        }
+    }
+}
+
+/// A path: six numbers for each corner.
+priv fn lottie_outline(d: LottieData, closed: bool) -> (Vec<f64>, bool) {
+    let out: Vec<f64> = []
+    let shut = if lottie_get(d, "c").there { lottie_flag(d, "c") } else { closed }
+    let v = lottie_get(d, "v")
+    let o = lottie_get(d, "o")
+    let i = lottie_get(d, "i")
+    if !v.there { return (out, shut) }
+    let corners = v.n.elems()
+    let leaving = o.n.elems()
+    let arriving = i.n.elems()
+    while corners.next(v.n) is .Some(corner) {
+        let at = lottie_numbers(LottieData { there: true, n: corner }, 1.0)
+        if at.len() < 2 { continue }
+        let leave: Vec<f64> = if leaving.next(o.n) is .Some(h) { lottie_numbers(LottieData { there: o.there, n: h }, 1.0) } else { [] }
+        let arrive: Vec<f64> = if arriving.next(i.n) is .Some(h) { lottie_numbers(LottieData { there: i.there, n: h }, 1.0) } else { [] }
+        out.push(at[0])
+        out.push(at[1])
+        out.push(at[0] + (if leave.len() > 1 { leave[0] } else { 0.0 }))
+        out.push(at[1] + (if leave.len() > 1 { leave[1] } else { 0.0 }))
+        out.push(at[0] + (if arrive.len() > 1 { arrive[0] } else { 0.0 }))
+        out.push(at[1] + (if arrive.len() > 1 { arrive[1] } else { 0.0 }))
+    }
+    (out, shut)
+}
+
+/// Reads a value: its `k`, or itself, or what the file's slots have under its name. `closed` gets an entry for each key.
+priv fn lottie_track(data: LottieData, slots: LottieData, fallback: Vec<f64>, how: LottieRead, mut closed: Vec<bool>) -> LottieTrack {
+    let named = lottie_str(data, "sid")
+    if named != "" {
+        let slot = lottie_get(lottie_get(slots, named), "p")
+        if slot.there { return lottie_track_of(slot, fallback, how, mut closed) }
+    }
+    lottie_track_of(data, fallback, how, mut closed)
+}
+
+priv fn lottie_track_of(d: LottieData, fallback: Vec<f64>, how: LottieRead, mut closed: Vec<bool>) -> LottieTrack {
+    if d.there { if d.n.is_object() { if d.n.get("k") is .Some(_) { return lottie_keys(lottie_get(d, "k"), fallback, how, mut closed) } } }
+    lottie_keys(d, fallback, how, mut closed)
+}
+
+/// Whether `k` is a list of keys.
+priv fn lottie_keyed(k: LottieData) -> bool {
+    if k.there { if k.n.at(0) is .Some(first) { return k.n.is_array() && first.is_object() && first.get("t") is .Some(_) } }
+    false
+}
+
+priv fn lottie_keys(k: LottieData, fallback: Vec<f64>, how: LottieRead, mut closed: Vec<bool>) -> LottieTrack {
+    if !k.there { closed.push(false); return lottie_still(fallback) }
+    if !lottie_keyed(k) {
+        let (v, shut) = lottie_read(k, how)
+        closed.push(shut)
+        return lottie_still(v)
+    }
+    // Files from before 2018 keep the end value of a step in `e`, and give the last key no value.
+    let keys: Vec<LottieKey> = []
+    let own: Vec<bool> = []
+    let handles: Vec<(Vec<f64>, Vec<f64>)> = []
+    let end: Vec<f64> = []
+    let end_shut = false
+    let all = k.n.elems()
+    while all.next(k.n) is .Some(n) {
+        let key = LottieData { there: true, n }
+        let s = lottie_get(key, "s")
+        let e = lottie_get(key, "e")
+        let (from, shut) = if s.there { lottie_read(s, how) } else if keys.len() > 0 { (end.clone(), end_shut) } else { lottie_read(e, how) }
+        if e.there {
+            let (v, last) = lottie_read(e, how)
+            end = v
+            end_shut = last
+        } else { end = from.clone(); end_shut = shut }
+        closed.push(shut)
+        own.push(s.there)
+        handles.push((lottie_numbers(lottie_get(key, "to"), 1.0), lottie_numbers(lottie_get(key, "ti"), 1.0)))
+        keys.push(LottieKey { t: lottie_num(key, "t", 0.0), hold: lottie_num(key, "h", 0.0) == 1.0, ease: lottie_eases(key), from, to: end.clone(), route: [] })
+    }
+    for n in 0..keys.len() {
+        if n + 1 < keys.len() { if own[n + 1] { let next = keys[n + 1].from.clone(); keys[n].to = next } }
+        if how is .Numbers(_) { let route = lottie_route(keys[n].from, keys[n].to, handles[n].0, handles[n].1); keys[n].route = route }
+    }
+    LottieTrack { keys }
+}
+
+/// The value under `key`: some numbers, times `scale`.
+priv fn lottie_vector(d: LottieData, key: str, slots: LottieData, fallback: Vec<f64>, scale: f64) -> LottieTrack {
+    let unused: Vec<bool> = []
+    lottie_track(lottie_get(d, key), slots, fallback, .Numbers(scale), mut unused)
+}
+
+priv fn lottie_single(d: LottieData, key: str, slots: LottieData, fallback: f64, scale: f64) -> LottieTrack { lottie_vector(d, key, slots, [fallback], scale) }
+
+/// The transform in `ks`. `follows` turns it to where it is going.
+priv fn lottie_transform(ks: LottieData, slots: LottieData, follows: bool) -> LottieTransform {
+    let p = lottie_get(ks, "p")
+    let apart = !lottie_get(p, "k").there && lottie_get(p, "x").there
+    let place_y: Option<LottieTrack> = if apart { .Some(lottie_single(p, "y", slots, 0.0, 1.0)) } else { .None }
+    let t = LottieTransform {
+        moves: false,
+        kept: lottie_same(),
+        place: if apart { lottie_single(p, "x", slots, 0.0, 1.0) } else { lottie_vector(ks, "p", slots, [0.0, 0.0], 1.0) },
+        place_y,
+        anchor: lottie_vector(ks, "a", slots, [0.0, 0.0], 1.0),
+        scale: lottie_vector(ks, "s", slots, [100.0, 100.0], 1.0),
+        turn: lottie_single(ks, "r", slots, 0.0, 1.0),
+        skew: lottie_single(ks, "sk", slots, 0.0, 1.0),
+        axis: lottie_single(ks, "sa", slots, 0.0, 1.0),
+        space: [],
+        follows: .None,
+    }
+    let place_moves = lottie_moves(t.place)
+    let first = t.place.keys[0].t
+    let last = t.place.keys[t.place.keys.len() - 1].t
+    if t.place_y is .Some(y) {
+        if lottie_moves(y) {
+            let y_last = y.keys[y.keys.len() - 1].t
+            if !place_moves || y.keys[0].t < first { first = y.keys[0].t }
+            if !place_moves || y_last > last { last = y_last }
+            place_moves = true
+        }
+    }
+    if !lottie_get(ks, "r").there && (lottie_get(ks, "rx").there || lottie_get(ks, "ry").there || lottie_get(ks, "rz").there) {
+        for axis in ["rx", "ry", "rz"] { t.space.push(lottie_single(ks, axis, slots, 0.0, 1.0)) }
+        t.space.push(lottie_vector(ks, "or", slots, [0.0, 0.0, 0.0], 1.0))
+    } else if follows && place_moves { t.follows = .Some((first, last)) }
+    let moves = place_moves || lottie_moves(t.anchor) || lottie_moves(t.scale) || lottie_moves(t.turn) || lottie_moves(t.skew) || lottie_moves(t.axis)
+    for s in t.space { if lottie_moves(s) { moves = true } }
+    t.moves = moves
+    let kept = lottie_matrix_at(t, 0.0)
+    t.kept = kept
+    t
+}
+
+/// Whether a colour counts to 255, as bodymovin 4 wrote them. In a gradient of `count` colours the places of the stops and the
+/// alphas say nothing about it.
+priv fn lottie_counts_to_255(k: LottieTrack, count: u64) -> bool {
+    for key in k.keys { if lottie_above_one(key.from, count) || lottie_above_one(key.to, count) { return true } }
+    false
+}
+
+priv fn lottie_above_one(v: Vec<f64>, count: u64) -> bool {
+    for i in 0..v.len() { if v[i] > 1.0 && (count == 0 || (i < count * 4 && i % 4 > 0)) { return true } }
+    false
+}
+
+priv fn lottie_style(d: LottieData, kind: str, slots: LottieData, id: str) -> LottieStyle {
+    let stroke = kind == "st" || kind == "gs"
+    let gradient = kind == "gf" || kind == "gs"
+    let g = lottie_get(d, "g")
+    let count = lottie_code(g, "p", 0)
+    let paint = if gradient { lottie_vector(g, "k", slots, [], 1.0) } else { lottie_vector(d, "c", slots, [0.0, 0.0, 0.0], 1.0) }
+    let colour_scale: f64 = if lottie_counts_to_255(paint, if gradient { count } else { 0 }) { 1.0 / 255.0 } else { 1.0 }
+    if !gradient && colour_scale != 1.0 { let black: Vec<f64> = [0.0, 0.0, 0.0]; paint = lottie_vector(d, "c", slots, black, colour_scale) }
+    let dashes: Vec<LottieTrack> = []
+    let dash_shift: Option<LottieTrack> = .None
+    let all = lottie_get(d, "d")
+    if stroke && all.there {
+        let each = all.n.elems()
+        while each.next(all.n) is .Some(n) {
+            let dash = LottieData { there: true, n }
+            let v = lottie_single(dash, "v", slots, 0.0, 1.0)
+            if lottie_str(dash, "n") != "o" { dashes.push(v) } else if dash_shift is .None { dash_shift = .Some(v) }
+        }
+    }
+    let style = LottieStyle {
+        id: id.clone(), stroke, gradient, count, colour_scale, paint, dashes, dash_shift,
+        radial: lottie_num(d, "t", 1.0) == 2.0,
+        from: lottie_vector(d, "s", slots, [0.0, 0.0], 1.0),
+        to: lottie_vector(d, "e", slots, [0.0, 0.0], 1.0),
+        far: lottie_single(d, "h", slots, 0.0, 0.01),
+        angle: lottie_single(d, "a", slots, 0.0, 1.0),
+        opacity: lottie_single(d, "o", slots, 1.0, 0.01),
+        width: lottie_single(d, "w", slots, 1.0, 1.0),
+        limit: lottie_single(d, if lottie_get(d, "ml2").there { "ml2" } else { "ml" }, slots, 4.0, 1.0),
+        cap: match lottie_code(d, "lc", 2) { 1 => "butt", 3 => "square", _ => "round" },
+        join: match lottie_code(d, "lj", 2) { 1 => "miter", 3 => "bevel", _ => "round" },
+        even_odd: lottie_num(d, "r", 1.0) == 2.0,
+        blend: lottie_code(d, "bm", 0),
+        moves: false,
+        kept: [],
+    }
+    let moves = lottie_moves(style.paint) || lottie_moves(style.opacity)
+        || (stroke && (lottie_moves(style.width) || lottie_moves(style.limit)))
+        || (gradient && (lottie_moves(style.from) || lottie_moves(style.to) || lottie_moves(style.far) || lottie_moves(style.angle)))
+    for v in style.dashes { if lottie_moves(v) { moves = true } }
+    if style.dash_shift is .Some(v) { if lottie_moves(v) { moves = true } }
+    style.moves = moves
+    style
+}
+
+/// Reads the shape `d`, if it is one, and gives its entry.
+priv fn lottie_shape(mut f: LottieFile, d: LottieData, kind: str, slots: LottieData) -> Option<LottieNode> {
+    let s = LottieShape {
+        still: LOTTIE_NONE, free: kind == "sh", points: lottie_still([]), closed: [], form: .Rectangle, flipped: lottie_num(d, "d", 1.0) == 3.0,
+        at: lottie_vector(d, "p", slots, [0.0, 0.0], 1.0), size: lottie_vector(d, "s", slots, [0.0, 0.0], 1.0), numbers: [],
+    }
+    match kind {
+        "sh" => {
+            let closed: Vec<bool> = []
+            s.points = lottie_track(lottie_get(d, "ks"), slots, [], .Outline(lottie_flag(d, "closed")), mut closed)
+            s.closed = closed
+        }
+        "rc" => { s.numbers.push(lottie_single(d, "r", slots, 0.0, 1.0)) }
+        "el" => { s.form = .Ellipse }
+        "sr" => {
+            s.form = if lottie_num(d, "sy", 1.0) == 2.0 { .Polygon } else { .Star }
+            for key in ["pt", "r", "or", "os", "ir", "is"] { s.numbers.push(lottie_single(d, key, slots, 0.0, 1.0)) }
+        }
+        _ => { return .None }
+    }
+    let moves = if s.free { lottie_moves(s.points) } else { lottie_moves(s.at) || ((kind == "rc" || kind == "el") && lottie_moves(s.size)) }
+    for n in s.numbers { if lottie_moves(n) { moves = true } }
+    if !moves {
+        s.still = f.paths.len()
+        f.paths.push(lottie_shape_at(s, 0.0))
+    }
+    f.shapes.push(s)
+    .Some(LottieNode { kind: .Shape, at: f.shapes.len() - 1, moves })
+}
+
+/// Reads the modifier `d`, if it is one, and gives its entry.
+priv fn lottie_change(mut f: LottieFile, d: LottieData, kind: str, slots: LottieData) -> Option<LottieNode> {
+    let numbers: Vec<LottieTrack> = []
+    let effect: LottieEffect = .Trim
+    match kind {
+        "tm" => {
+            if lottie_num(d, "m", 1.0) == 2.0 { effect = .TrimInTurn }
+            numbers.push(lottie_single(d, "s", slots, 0.0, 0.01))
+            numbers.push(lottie_single(d, "e", slots, 1.0, 0.01))
+            numbers.push(lottie_single(d, "o", slots, 0.0, 1.0))
+        }
+        "rd" => { effect = .Round; numbers.push(lottie_single(d, "r", slots, 0.0, 1.0)) }
+        "pb" => { effect = .Pucker; numbers.push(lottie_single(d, "a", slots, 0.0, 1.0)) }
+        "zz" => {
+            effect = .ZigZag
+            numbers.push(lottie_single(d, "s", slots, 0.0, 1.0))
+            numbers.push(lottie_single(d, "r", slots, 0.0, 1.0))
+            numbers.push(lottie_single(d, "pt", slots, 1.0, 1.0))
+        }
+        _ => { return .None }
+    }
+    let moves = false
+    for n in numbers { if lottie_moves(n) { moves = true } }
+    f.changes.push(LottieChange { effect, numbers })
+    .Some(LottieNode { kind: .Change, at: f.changes.len() - 1, moves })
+}
+
+/// Puts a list into the file and gives its place there.
+priv fn lottie_add_list(mut f: LottieFile, nodes: Vec<LottieNode>, move place: LottieTransform, move opacity: LottieTrack, blend: u64) -> u64 {
+    let still = true
+    for n in nodes { if n.moves { still = false } }
+    let moves = !still || place.moves || lottie_moves(opacity)
+    f.lists.push(LottieList { nodes: nodes.clone(), place, opacity, blend, still, moves, kept: [] })
+    f.lists.len() - 1
+}
+
+/// Reads the shapes in `items`. `name` begins the ids of what is in them.
+priv fn lottie_list(mut f: LottieFile, items: LottieData, slots: LottieData, name: str, blend: u64) -> u64 {
+    let nodes: Vec<LottieNode> = []
+    let nothing = lottie_none(items)
+    let place = lottie_transform(nothing, slots, false)
+    let opacity = lottie_still([1.0])
+    let n: u64 = 0
+    let all = items.n.elems()
+    while all.next(items.n) is .Some(item) {
+        let d = LottieData { there: items.there, n: item }
+        let id = "$name-$n"
+        n += 1
+        if !item.is_object() || lottie_flag(d, "hd") { continue }
+        let kind = lottie_str(d, "ty")
+        match kind {
+            "tr" => { place = lottie_transform(d, slots, false); opacity = lottie_single(d, "o", slots, 1.0, 0.01) }
+            "gr" => {
+                let at = lottie_list(mut f, lottie_get(d, "it"), slots, id, lottie_code(d, "bm", 0))
+                nodes.push(LottieNode { kind: .Group, at, moves: f.lists[at].moves })
+            }
+            "rp" => {
+                let inner = lottie_add_list(mut f, nodes, lottie_transform(nothing, slots, false), lottie_still([1.0]), 0)
+                let node = lottie_repeater(mut f, d, slots, inner)
+                nodes.clear()
+                nodes.push(node)
+            }
+            "fl" | "st" | "gf" | "gs" => {
+                let style = lottie_style(d, kind, slots, id)
+                nodes.push(LottieNode { kind: .Style, at: f.styles.len(), moves: style.moves })
+                f.styles.push(style)
+            }
+            _ => {
+                if lottie_shape(mut f, d, kind, slots) is .Some(node) { nodes.push(node) }
+                else if lottie_change(mut f, d, kind, slots) is .Some(node) { nodes.push(node) }
+            }
+        }
+    }
+    lottie_add_list(mut f, nodes, place, opacity, blend)
+}
+
+/// Reads a repeater of the list `inner` and gives its entry.
+priv fn lottie_repeater(mut f: LottieFile, d: LottieData, slots: LottieData, inner: u64) -> LottieNode {
+    let tr = lottie_get(d, "tr")
+    let c = LottieCopies {
+        inner,
+        numbers: [lottie_single(d, "c", slots, 0.0, 1.0), lottie_single(d, "o", slots, 0.0, 1.0), lottie_single(tr, "r", slots, 0.0, 1.0),
+            lottie_single(tr, "so", slots, 1.0, 0.01), lottie_single(tr, "eo", slots, 1.0, 0.01)],
+        place: lottie_vector(tr, "p", slots, [0.0, 0.0], 1.0),
+        anchor: lottie_vector(tr, "a", slots, [0.0, 0.0], 1.0),
+        scale: lottie_vector(tr, "s", slots, [100.0, 100.0], 1.0),
+        below: lottie_num(d, "m", 1.0) == 2.0,
+    }
+    let moves = f.lists[inner].moves || lottie_moves(c.place) || lottie_moves(c.anchor) || lottie_moves(c.scale)
+    for v in c.numbers { if lottie_moves(v) { moves = true } }
+    f.copies.push(c)
+    LottieNode { kind: .Copies, at: f.copies.len() - 1, moves }
+}
+
+/// The asset called `id`.
+priv fn lottie_asset(all: LottieData, id: str) -> LottieData from { all } {
+    if all.there {
+        let each = all.n.elems()
+        while each.next(all.n) is .Some(n) {
+            let a = LottieData { there: true, n }
+            if lottie_name(a, "id") == id { return a }
+        }
+    }
+    LottieData { there: false, n: all.n }
+}
+
+/// Every name that a layer of the file refers to, as often as it does.
+priv fn lottie_uses(root: LottieData) -> Vec<str> {
+    let out: Vec<str> = []
+    lottie_push_uses(mut out, lottie_get(root, "layers"))
+    let assets = lottie_get(root, "assets")
+    if assets.there {
+        let each = assets.n.elems()
+        while each.next(assets.n) is .Some(n) { let a = LottieData { there: true, n }; lottie_push_uses(mut out, lottie_get(a, "layers")) }
+    }
+    out
+}
+
+priv fn lottie_push_uses(mut out: Vec<str>, layers: LottieData) {
+    if !layers.there { return }
+    let each = layers.n.elems()
+    while each.next(layers.n) is .Some(n) { let name = lottie_name(LottieData { there: true, n }, "refId"); if name != "" { out.push(name) } }
+}
+
+/// A composition whose layers are still to be read.
+priv struct LottieWaiting { asset: str, width: f64, height: f64 }
+
+/// Prepares a file from its text. `name` is for messages.
+priv fn lottie_open(name: str, text: str) -> LottieFile fails { SceneError } {
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { max_depth: 2000 }) catch { b => {
+        let bytes: [u8] = text
+        let at = b.location(bytes)
+        fail SceneError { message: "$name is not valid JSON, at line ${at.line}, column ${at.column}" }
+    } }
+    let root = LottieData { there: true, n: doc.root() }
+    let layers = lottie_get(root, "layers")
+    let assets = lottie_get(root, "assets")
+    let rate = lottie_num(root, "fr", 0.0)
+    let first = lottie_num(root, "ip", LOTTIE_NAN)
+    let last = lottie_num(root, "op", LOTTIE_NAN)
+    let width = lottie_num(root, "w", 0.0)
+    let height = lottie_num(root, "h", 0.0)
+    if !layers.there || !layers.n.is_array() || !(rate > 0.0) || !(last > first) || !(width > 0.0) || !(height > 0.0) {
+        fail SceneError { message: "$name is not a Lottie animation: it needs layers, fr, ip, op, w and h" }
+    }
+    let f = LottieFile {
+        width, height, first, length: last - first, rate, comps: [], layers: [], lists: [], styles: [], shapes: [], changes: [], copies: [], paths: [],
+        modes: [true, false, false, false],
+    }
+    let uses = lottie_uses(root)
+    let waiting: Vec<LottieWaiting> = [LottieWaiting { asset: "", width, height }]
+    let next: u64 = 0
+    while next < waiting.len() {
+        let w = waiting[next].width
+        let h = waiting[next].height
+        let from = f.layers.len()
+        if next == 0 { lottie_layers(mut f, root, layers, "", 0, uses, mut waiting) } else {
+            let name = waiting[next].asset.clone()
+            let asset = lottie_asset(assets, name)
+            lottie_layers(mut f, root, lottie_get(asset, "layers"), "p${next - 1}_", next, uses, mut waiting)
+        }
+        f.comps.push(LottieComp { width: w, height: h, from, to: f.layers.len() })
+        next += 1
+    }
+    lottie_settle(mut f)
+    f
+}
+
+/// How the layers of a composition point to each other, by their numbers.
+@derive(Copy)
+priv struct LottieLinks { number: f64, parent: f64, matte: f64, matte_kind: u64, above: bool }
+
+/// Reads the layers of composition `comp`. `prefix` begins their ids.
+priv fn lottie_layers(mut f: LottieFile, root: LottieData, all: LottieData, prefix: str, comp: u64, uses: Vec<str>, mut waiting: Vec<LottieWaiting>) {
+    if !all.there { return }
+    let from = f.layers.len()
+    let links: Vec<LottieLinks> = []
+    let each = all.n.elems()
+    while each.next(all.n) is .Some(n) {
+        if !n.is_object() { continue }
+        let d = LottieData { there: true, n }
+        let layer = lottie_layer(mut f, root, d, "$prefix${links.len()}", comp, uses, mut waiting)
+        f.layers.push(layer)
+        links.push(LottieLinks {
+            number: lottie_num(d, "ind", LOTTIE_NAN), parent: lottie_num(d, "parent", LOTTIE_NAN), matte: lottie_num(d, "tp", LOTTIE_NAN),
+            matte_kind: lottie_code(d, "tt", 0), above: !lottie_get(d, "tp").there,
+        })
+    }
+    for n in 0..links.len() {
+        let l = links[n]
+        let kind = l.matte_kind
+        if kind > 0 {
+            f.modes[lottie_matte_mode(kind)] = true
+            f.layers[from + n].matte_kind = kind
+            if l.above && n > 0 { f.layers[from + n].matte = from + n - 1 }
+        }
+        // The later one of two layers with the same number counts.
+        for k in 0..links.len() {
+            if links[k].number == l.parent { f.layers[from + n].parent = from + k }
+            if kind > 0 && links[k].number == l.matte { f.layers[from + n].matte = from + k }
+        }
+    }
+}
+
+priv fn lottie_mask(d: LottieData, slots: LottieData) -> LottieMask {
+    let closed: Vec<bool> = []
+    let points = lottie_track(lottie_get(d, "pt"), slots, [], .Outline(true), mut closed)
+    let how: LottieMasking = match lottie_str(d, "mode") { "a" => .Add, "s" => .Subtract, "i" | "f" => .Intersect, "d" => .Difference, "" => .Other, _ => .Lighten }
+    LottieMask { how, inverted: lottie_flag(d, "inv"), points, closed, opacity: lottie_single(d, "o", slots, 1.0, 0.01), grow: lottie_single(d, "x", slots, 0.0, 1.0) }
+}
+
+/// Whether a mask only cuts, with nothing half seen through.
+priv fn lottie_cuts(m: LottieMask) -> bool {
+    m.how is .Add && !m.inverted && !lottie_moves(m.opacity) && lottie_number(m.opacity, 0.0) >= 1.0 && !lottie_moves(m.grow) && lottie_number(m.grow, 0.0) == 0.0
+}
+
+priv fn lottie_layer(mut f: LottieFile, root: LottieData, d: LottieData, id: str, comp: u64, uses: Vec<str>, mut waiting: Vec<LottieWaiting>) -> LottieLayer {
+    let slots = lottie_get(root, "slots")
+    let ks = lottie_get(d, "ks")
+    let l = LottieLayer {
+        id: id.clone(), comp, hidden: lottie_flag(d, "hd"), matte_only: lottie_flag(d, "td"),
+        first: lottie_num(d, "ip", 0.0), last: lottie_num(d, "op", 1.0e300),
+        place: lottie_transform(ks, slots, lottie_num(d, "ao", 0.0) == 1.0), opacity: lottie_single(ks, "o", slots, 1.0, 0.01),
+        blend: lottie_code(d, "bm", 0), parent: LOTTIE_NONE, matte: LOTTIE_NONE, matte_kind: 0, masks: [], clip_only: true,
+        content: .Nothing, inside: 0, start: lottie_num(d, "st", 0.0), stretch: 1.0, remap: .None, shared: false, width: 0.0, height: 0.0, source: "", words: [],
+    }
+    let masks = lottie_get(d, "masksProperties")
+    if masks.there {
+        let each = masks.n.elems()
+        while each.next(masks.n) is .Some(n) {
+            let m = LottieData { there: true, n }
+            if lottie_str(m, "mode") == "n" { continue }
+            let mask = lottie_mask(m, slots)
+            if !lottie_cuts(mask) { l.clip_only = false }
+            l.masks.push(mask)
+        }
+    }
+    let name = lottie_name(d, "refId")
+    let assets = lottie_get(root, "assets")
+    let asset = lottie_asset(assets, name)
+    match lottie_code(d, "ty", 999) {
+        0 => {
+            if !lottie_get(asset, "layers").there { return l }
+            l.width = lottie_num(d, "w", lottie_num(asset, "w", f.width))
+            l.height = lottie_num(d, "h", lottie_num(asset, "h", f.height))
+            let stretch = lottie_num(d, "sr", 1.0)
+            if stretch < 0.0 || stretch > 0.0 { l.stretch = stretch }
+            let tm = lottie_get(d, "tm")
+            if tm.there { if !tm.n.is_number() || lottie_value(tm.n) != 0.0 { l.remap = .Some(lottie_single(d, "tm", slots, 0.0, f.rate)) } }
+            let times: u64 = 0
+            for u in uses { if u == name { times += 1 } }
+            l.shared = times > 1
+            l.content = .Composition
+            l.inside = LOTTIE_NONE
+            for i in 1..waiting.len() { if waiting[i].asset == name && waiting[i].width == l.width && waiting[i].height == l.height { l.inside = i } }
+            if l.inside == LOTTIE_NONE { l.inside = waiting.len(); waiting.push(LottieWaiting { asset: name, width: l.width, height: l.height }) }
+        }
+        1 => {
+            l.content = .Solid
+            l.width = lottie_num(d, "sw", 0.0)
+            l.height = lottie_num(d, "sh", 0.0)
+            l.source = lottie_solid(lottie_str(d, "sc"))
+        }
+        2 => {
+            let p = lottie_str(asset, "p")
+            if p == "" { return l }
+            l.content = .Image
+            l.width = lottie_num(asset, "w", LOTTIE_NAN)
+            l.height = lottie_num(asset, "h", LOTTIE_NAN)
+            if p.starts_with("data:") { l.source = p; return l }
+            let path = "${lottie_str(asset, "u")}$p"
+            let from: u64 = 0
+            while from < path.len() && path.byte(from) == 47u8 { from += 1 }
+            l.source = path[from..path.len()].clone()
+        }
+        4 => { l.content = .Shapes; l.inside = lottie_list(mut f, lottie_get(d, "shapes"), slots, id, 0) }
+        5 => { l.content = .Text; l.words = lottie_words(root, d) }
+        _ => {}
+    }
+    l
+}
+
+/// The colour of a solid, or black when it is none.
+priv fn lottie_solid(text: str) -> str {
+    if text.len() < 4 || text.len() > 9 || text.byte(0) != 35u8 { return "#000" }
+    for i in 1..text.len() {
+        let c = text.byte(i)
+        if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8) || (c >= 65u8 && c <= 70u8)) { return "#000" }
+    }
+    text.clone()
+}

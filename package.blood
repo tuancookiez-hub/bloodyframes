@@ -6,9 +6,9 @@ Package {
     unloaded: ["examples/**"]
     deps: [Dep { name: "svg", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "xml", source: .Blood }]
     ffi: Ffi {
-        symbols: ["bf_gpu_*", "bf_js_*", "bf_made_*", "bf_media_*", "bf_preview_*"]
-        windows: Link { c_sources: ["gpu.c", "script.c", "made.c", "gl.c", "shade.c", "three.c", "three_store.c", "media.c", "preview.c", "vendor/quickjs/quickjs-amalgam.c"], include_dirs: ["."], c_flags: ["-std=c11", "-O2", "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"] }
-        linux: Link { c_sources: ["gpu.c", "script.c", "made.c", "gl.c", "shade.c", "three.c", "three_store.c", "media.c", "preview.c", "vendor/quickjs/quickjs-amalgam.c"], include_dirs: ["."], c_flags: ["-std=gnu11", "-O2"], libs: ["m", "dl", "pthread"] }
-        macos: Link { c_sources: ["gpu.c", "script.c", "made.c", "gl.c", "shade.c", "three.c", "three_store.c", "media.c", "preview.c", "vendor/quickjs/quickjs-amalgam.c"], include_dirs: ["."], c_flags: ["-std=gnu11", "-O2"], frameworks: ["OpenGL"] }
+        symbols: ["bf_gpu_*", "bf_run_*", "bf_made_*", "bf_media_*", "bf_preview_*"]
+        windows: Link { c_sources: ["gpu.c", "scene_run.c", "made.c", "gl.c", "shade.c", "three.c", "three_store.c", "media.c", "preview.c"], include_dirs: ["."], c_flags: ["-std=c11", "-O2", "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"] }
+        linux: Link { c_sources: ["gpu.c", "scene_run.c", "made.c", "gl.c", "shade.c", "three.c", "three_store.c", "media.c", "preview.c"], include_dirs: ["."], c_flags: ["-std=gnu11", "-O2"], libs: ["m", "dl", "pthread"] }
+        macos: Link { c_sources: ["gpu.c", "scene_run.c", "made.c", "gl.c", "shade.c", "three.c", "three_store.c", "media.c", "preview.c"], include_dirs: ["."], c_flags: ["-std=gnu11", "-O2"], frameworks: ["OpenGL"] }
     }
 }

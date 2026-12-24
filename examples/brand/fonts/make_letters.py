@@ -1,6 +1,6 @@
 """Turns Anton into data that scenes can use: outlines, and signed distances for the wet letters.
 
-uv run --no-project --with fonttools --with pillow --with numpy --with scipy make_letters.py Anton-Regular.ttf ../anton.js
+uv run --no-project --with fonttools --with pillow --with numpy --with scipy make_letters.py Anton-Regular.ttf ../anton.blood
 """
 import sys
 
@@ -61,20 +61,64 @@ def distances(c):
     return wide, "".join(CODE[int(round(x)) + LEVELS] for x in v.ravel())
 
 
-lines = [
-    "// Made by fonts/make_letters.py from Anton (SIL Open Font License 1.1, see fonts/Anton-OFL.txt). This data keeps that licence.",
-    f"export const unitsPerEm = {font['head'].unitsPerEm}, capHeight = {capital}, cells = {{ cap: {CAP}, pad: {PAD}, reach: {REACH}, levels: {LEVELS} }}",
-    f"export const code = {CODE!r}",
-    "// character: [advance, outline]",
-    "export const plain = {",
-]
-for c in PLAIN:
+def text(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def char(c):
+    return str(ord(c)) if ord(c) > 126 else "'" + c.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def outline(c):
     pen = SVGPathPen(glyphs, ntos=lambda v: str(round(v)))
     glyphs[names[ord(c)]].draw(pen)
-    lines.append(f"  {c!r}: [{glyphs[names[ord(c)]].width}, '{pen.getCommands()}'],")
-lines += ["}", "export const kern = {" + ", ".join(f"{k!r}: {v}" for k, v in sorted(kerning().items())) + "}", "// character: [cells across, distances]", "export const wet = {"]
+    return pen.getCommands()
+
+
+kern = {}
+for pair, v in sorted(kerning().items()):
+    kern.setdefault(pair[0], []).append(f"{char(pair[1])} => {float(v)}")
+skipped = [c for c in "$\\`" if ord(c) < ord(CODE[-1])]
+lines = [
+    "/// Made by fonts/make_letters.py from Anton (SIL Open Font License 1.1, see fonts/Anton-OFL.txt). This data keeps that licence.",
+    "namespace anton",
+    "",
+    "/// How high capitals are, in the units of the outlines.",
+    f"pub const CAP_HEIGHT: f64 = {float(capital)}",
+    "/// Cells per capital height, cells around a letter, and the furthest distance that is kept, in cells.",
+    f"pub const CAP: f64 = {float(CAP)}",
+    f"pub const PAD: f64 = {float(PAD)}",
+    f"pub const REACH: f64 = {float(REACH)}",
+    "",
+    "/// What a sign of the distances means: from -1, far outside, to 1, deep inside. It is the square root of the distance.",
+    f"pub fn level(sign: u8) -> f64 {{",
+    f"    let n = sign.to_f64() - {float(ord(CODE[0]))}",
+    *[f"    if sign > {ord(c)}u8 {{ n -= 1.0 }}" for c in skipped],
+    f"    (n - {float(LEVELS)}) / {float(LEVELS)}",
+    "}",
+    "",
+    "/// How far the next letter moves towards this one.",
+    "pub fn kern(c: u32, next: u32) -> f64 {",
+    "    match c {",
+    *[f"        {char(c)} => match next {{ {', '.join(rows)}, _ => 0.0 }}," for c, rows in kern.items()],
+    "        _ => 0.0,",
+    "    }",
+    "}",
+    "",
+    "/// How wide a character is, and its outline. Other characters than these are as wide as a space.",
+    "pub fn plain(c: u32) -> (f64, view str) {",
+    "    match c {",
+    *[f"        {char(c)} => ({float(glyphs[names[ord(c)]].width)}, {text(outline(c))})," for c in PLAIN if c != " "],
+    f"        _ => ({float(glyphs[names[32]].width)}, \"\"),",
+    "    }",
+    "}",
+    "",
+    "/// Cells across, and the distance of each cell to the edge, row by row. 0 for a character without them.",
+    "pub fn wet(c: u32) -> (u64, view str) {",
+    "    match c {",
+]
 for c in WET:
-    wide, text = distances(c)
-    lines.append(f"  {c!r}: [{wide}, {text!r}],")
-lines.append("}\n")
+    wide, cells = distances(c)
+    lines.append(f"        {char(c)} => ({wide}, {text(cells)}),")
+lines += ['        _ => (0, ""),', "    }", "}", ""]
 open(OUT, "w", encoding="utf-8", newline="\n").write("\n".join(lines))

@@ -1,0 +1,209 @@
+/// Scenes while they run: libraries made from Blood (scene_build.blood), called by scene_run.c. One belongs to one worker.
+namespace bloodyframes
+
+pub shareable extern service SceneSys {
+    priv fn open() -> u64 = "bf_run_open";
+    priv fn close(id: u64) = "bf_run_close";
+    priv fn load(id: u64, path: [u8]) -> i32 = "bf_run_load";
+    priv fn frame(id: u64, index: u32) -> i32 = "bf_run_frame";
+    priv fn timeline(id: u64, tracks: i32) -> i32 = "bf_run_timeline";
+    priv fn answer(id: u64, ok: i32, text: [u8]) -> i32 = "bf_run_answer";
+    priv fn text(id: u64, files: i32, mut out: [u8]) -> u64 = "bf_run_text";
+    priv fn made(kind: i32, spec: [u8], mut out: [u8], w: u32, h: u32) -> i32 = "bf_made_draw";
+    priv fn made_text(mut out: [u8]) -> u64 = "bf_made_text";
+}
+
+/// A mistake in a scene file, in words, with the file and line it happened at.
+@derive(Eq, Show)
+pub struct SceneError { pub message: str }
+
+@derive(std.Json)
+pub struct SceneInfo { pub width: u64, pub height: u64, pub fps: u64, pub frames: u64, pub background: str }
+
+/// Room for a scene. Give the id back to `scene_close`.
+pub fn scene_open() -> u64 needs { SceneSys } fails { SceneError } {
+    let id = SceneSys.open()
+    if id == 0 { fail SceneError { message: "There is not enough memory for a scene" } }
+    id
+}
+
+pub fn scene_close(id: u64) needs { SceneSys } { SceneSys.close(id) }
+
+priv fn scene_text(id: u64, files: i32) -> str needs { SceneSys } {
+    let probe = Vec.filled<u8>(1, 0u8)
+    let n = SceneSys.text(id, files, mut probe.slice_mut(0, 0))
+    let out = Vec.filled<u8>(n + 1, 0u8)
+    SceneSys.text(id, files, mut out.slice_mut(0, n))
+    std.text.from_utf8_slice(out.view_of()[0..n]) ?? ""
+}
+
+/// Answers questions until the scene is done, and gives its result.
+priv fn scene_finish(id: u64, first: i32, answer: (str, str) -> Result<str, str>) -> str needs { SceneSys } fails { SceneError } {
+    let state = first
+    while state == 2i32 {
+        let question = scene_text(id, 0i32)
+        let at = question.find("\n") ?? question.len()
+        let kind = question[0..at].clone()
+        let args = if at < question.len() { question[at + 1..question.len()].clone() } else { "" }
+        state = match answer(kind, args) {
+            .Ok(text) => { let b = std.bytes.of_str(text); SceneSys.answer(id, 1i32, b.view_of()) }
+            .Err(message) => { let b = std.bytes.of_str(message); SceneSys.answer(id, 0i32, b.view_of()) }
+        }
+    }
+    let text = scene_text(id, 0i32)
+    if state != 0i32 { fail SceneError { message: if text.starts_with("trap: ") { crash_told(text, scene_files(id)) } else { text } } }
+    text
+}
+
+/// Loads what `loadable` gives. `answer(kind, args)` gives the answer to what the scene asks, or a message that ends it there.
+/// The same question must always get the same answer: frames are drawn in any order and remember them.
+pub fn scene_load_with(id: u64, path: str, answer: (str, str) -> Result<str, str>) -> SceneInfo needs { SceneSys } fails { SceneError } {
+    let name = std.bytes.of_str(path.replace("\\", "/"))
+    let text = scene_finish(id, SceneSys.load(id, name.view_of()), answer)?
+    std.json.decode<SceneInfo>(text) catch { _ => { fail SceneError { message: "The scene could not be read: $text" } } }
+}
+
+/// The frame as an SVG document.
+pub fn scene_frame_with(id: u64, index: u64, answer: (str, str) -> Result<str, str>) -> str needs { SceneSys } fails { SceneError } {
+    scene_finish(id, SceneSys.frame(id, index.to_u32()), answer)?
+}
+
+/// The sound of a loaded scene, as a JSON list of tracks. `start` and `end` are seconds of the film; an `end` of null is the end
+/// of the sound file.
+pub fn scene_audio_with(id: u64, answer: (str, str) -> Result<str, str>) -> str needs { SceneSys } fails { SceneError } {
+    scene_finish(id, SceneSys.timeline(id, 1i32), answer)?
+}
+
+/// Whether a scene that says this was given up. It draws nothing more until it is loaded anew.
+pub fn was_given_up(message: str) -> bool {
+    for words in ["The scene ran for 10 seconds", "The scene took more than 2 GB", "The scene went too deep"] { if message.starts_with(words) { return true } }
+    false
+}
+
+/// The scenes of a loaded film.
+pub fn scene_timeline_with(id: u64, answer: (str, str) -> Result<str, str>) -> SceneTimeline needs { SceneSys } fails { SceneError } {
+    let text = scene_finish(id, SceneSys.timeline(id, 0i32), answer)?
+    std.json.decode<SceneTimeline>(text) catch { _ => { fail SceneError { message: "The scenes could not be read: $text" } } }
+}
+
+/// The files the scene was made from.
+pub fn scene_files(id: u64) -> Vec<str> needs { SceneSys } {
+    let out: Vec<str> = []
+    for f in scene_text(id, 1i32).split("\n") { if f.len() > 0 { out.push(f.clone()) } }
+    out
+}
+
+/// A scene and its frames, `end` not included. Neighbours share frames during a transition.
+@derive(std.Json)
+pub struct SceneRange { pub name: str, pub start: u64, pub end: u64 }
+
+@derive(std.Json)
+pub struct SceneTimeline { pub fps: u64, pub frames: u64, pub scenes: Vec<SceneRange> }
+
+/// The frame that shows `seconds`. A time that is a rounding error away from the next frame is that frame.
+pub fn frames_of(seconds: f64, fps: u64) -> u64 {
+    let frames = seconds * fps.to_f64()
+    if !(frames > 0.0) { return 0 }
+    if frames > 1000000000.0 { return 1_000_000_000 }
+    let slack = frames * 4.0 * 0.00000011920929
+    (frames + (if slack > 0.001 { slack } else { 0.001 })).to_u64()
+}
+
+/// The frame `spec` names: `120`, `3.2s`, `500ms`, `1:05.5`, `50%`, `start`, `end`, `Intro`, `#1`, `Intro[1]` or `Intro@2s`.
+pub fn SceneTimeline.frame_at(t: SceneTimeline, spec: str) -> u64 fails { SceneError } {
+    let at = point(t, spec.trim(), false)?
+    if at >= t.frames { fail SceneError { message: "Frame $at is outside the film, which has ${t.frames}" } }
+    at
+}
+
+/// First frame and the one after the last: `1s..2s`, `5s..`, `Intro`, `Intro..Outro` (both whole), `all`, or a single frame.
+pub fn SceneTimeline.frames_in(t: SceneTimeline, spec: str) -> (u64, u64) fails { SceneError } {
+    let s = spec.trim()
+    let (from, to): (u64, u64) = (0, t.frames)
+    if found_at(s, "..") is .Some(dots) {
+        let left = s[0..dots].trim()
+        let right = s[dots + 2..s.len()].trim()
+        if left != "" { from = point(t, left, false)? }
+        if right != "" { to = point(t, right, true)? }
+    } else if s != "all" && s != "*" {
+        if number_in(t, s, t.frames, false) is .Some(n) { from = n; to = n + 1 }
+        else if s == "start" || s == "end" || s.contains("@") { from = point(t, s, false)?; to = from + 1 }
+        else { let r = scene_named(t, s)?; from = r.start; to = r.end }
+    }
+    if to > t.frames { to = t.frames }
+    if from >= to { fail SceneError { message: "There are no frames in \"$s\"" } }
+    (from, to)
+}
+
+/// `ending`: the point closes a range, so a scene means its end and `end` is one past the last frame.
+priv fn point(t: SceneTimeline, spec: str, ending: bool) -> u64 fails { SceneError } {
+    if found_at(spec, "@") is .Some(at) {
+        let r = scene_named(t, spec[0..at].trim())?
+        let offset = spec[at + 1..spec.len()].trim()
+        return r.start + (number_in(t, offset, r.end - r.start, ending) ?? bad_spec(spec)?)
+    }
+    if number_in(t, spec, t.frames, ending) is .Some(n) { return n }
+    if t.scenes.len() == 0 { return bad_spec(spec)? }
+    let r = scene_named(t, spec)?
+    if ending { r.end } else { r.start }
+}
+
+priv fn found_at(s: str, what: str) -> Option<u64> { let at: Option<u64> = try s.find(what); at }
+
+priv fn bad_spec(spec: str) -> u64 fails { SceneError } {
+    fail SceneError { message: "\"$spec\" is not a moment. Use a frame (120), a time (3.2s, 1:05), a part (50%), start, end or a scene (Intro, #1, Intro@1.5s)" }
+}
+
+priv fn decimal(s: str) -> Option<f64> { let n: Option<f64> = try std.num.parse_f64(s); n }
+
+/// A frame, time or part of a stretch `length` frames long.
+priv fn number_in(t: SceneTimeline, s: str, length: u64, ending: bool) -> Option<u64> {
+    let last = if ending || length == 0 { length } else { length - 1 }
+    if s == "start" { return .Some(0) }
+    if s == "end" { return .Some(last) }
+    if s.ends_with("%") {
+        let part = decimal(s[0..s.len() - 1].trim())?
+        let n = if part > 0.0 { (length.to_f64() * part / 100.0).to_u64() } else { 0 }
+        return .Some(if n < last { n } else { last })
+    }
+    if s.ends_with("ms") { return .Some(frames_of(decimal(s[0..s.len() - 2].trim())? / 1000.0, t.fps)) }
+    if s.ends_with("s") { return .Some(frames_of(decimal(s[0..s.len() - 1].trim())?, t.fps)) }
+    if s.contains(":") {
+        let seconds: f64 = 0.0
+        for part in s.split(":") { seconds = seconds * 60.0 + decimal(part.trim())? }
+        return .Some(frames_of(seconds, t.fps))
+    }
+    let n: Option<u64> = try std.num.parse_u64(if s.ends_with("f") { s[0..s.len() - 1].clone() } else { s.clone() })
+    n
+}
+
+/// `intro`, `Intro`, `intro_scene` and `IntroScene` are all the scene `IntroScene`.
+priv fn plain_name(name: str) -> str {
+    let s = name.replace("_", "").replace("-", "").replace(" ", "").lower()
+    if s.len() > 5 && s.ends_with("scene") { s[0..s.len() - 5].clone() } else { s }
+}
+
+priv fn scene_named(t: SceneTimeline, query: str) -> SceneRange fails { SceneError } {
+    let known = ""
+    for i in 0..t.scenes.len() { known.push(if i > 0 { ", " } else { "" }); known.push("#$i ${t.scenes[i].name}") }
+    let missing = if t.scenes.len() > 0 { "There is no scene \"$query\". There are: $known" } else { "There is no scene \"$query\": the film has none" }
+    if query.starts_with("#") {
+        let i = std.num.parse_u64(query[1..query.len()]) ?? t.scenes.len()
+        if i >= t.scenes.len() { fail SceneError { message: missing } }
+        return t.scenes[i].clone()
+    }
+    let name = query.clone()
+    let nth: Option<u64> = .None
+    if query.ends_with("]") {
+        if found_at(query, "[") is .Some(open) {
+            nth = .Some(std.num.parse_u64(query[open + 1..query.len() - 1]) ?? t.scenes.len())
+            name = query[0..open].clone()
+        }
+    }
+    let found: Vec<u64> = []
+    for i in 0..t.scenes.len() { if plain_name(t.scenes[i].name) == plain_name(name) { found.push(i) } }
+    let pick = nth ?? 0
+    if pick >= found.len() { fail SceneError { message: missing } }
+    if found.len() > 1 && nth is .None { fail SceneError { message: "There are ${found.len()} scenes \"$name\". Use $name[0], $name[1] or #${found[0]}, #${found[1]}" } }
+    t.scenes[found[pick]].clone()
+}

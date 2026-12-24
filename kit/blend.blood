@@ -1,0 +1,118 @@
+/// What can move besides numbers: colours, transforms and lists of numbers. And numbers that look like chance.
+namespace bf
+
+/// Two values of a kind with something between them. Yours can have it too: `impl bf.Blend for Shape { ... }`.
+pub trait Blend {
+    /// `a` at 0 and `b` at 1. Springs go a little past 1.
+    fn blend(a: Self, b: Self, t: f64) -> Self
+}
+impl Blend for f64 { fn blend(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t } }
+impl Blend for Color { fn blend(a: Color, b: Color, t: f64) -> Color { a.mix(b, t) } }
+impl Blend for Vec<f64> { fn blend(a: Vec<f64>, b: Vec<f64>, t: f64) -> Vec<f64> { [a[i] + (b[i] - a[i]) * t for i in 0..a.len()] } }
+impl Blend for Transform {
+    fn blend(a: Transform, b: Transform, t: f64) -> Transform {
+        // A turn around no point in particular goes around the point of the other.
+        let turn = if a.around_x != 0.0 || a.around_y != 0.0 { a } else { b }
+        Transform {
+            x: Blend.blend(a.x, b.x, t), y: Blend.blend(a.y, b.y, t),
+            scale_x: Blend.blend(a.scale * a.scale_x, b.scale * b.scale_x, t), scale_y: Blend.blend(a.scale * a.scale_y, b.scale * b.scale_y, t),
+            rotate: Blend.blend(a.rotate, b.rotate, t), around_x: turn.around_x, around_y: turn.around_y,
+            skew_x: Blend.blend(a.skew_x, b.skew_x, t), skew_y: Blend.blend(a.skew_y, b.skew_y, t),
+        }
+    }
+}
+
+/// From `a` to `b` at `t`, 0 to 1.
+pub fn mix<T: Blend>(a: T, b: T, t: f64) -> T { Blend.blend(a, b, t) }
+
+/// `move_to` for a colour, a transform or a list: `f.mix(0.5, 2.0, bf.BLACK, bf.WHITE)`.
+pub fn Frame.mix<T: Blend + std.Clone>(f: Frame, at: f64, until: f64, from: T, to: T, ease: Easing = .EaseInOut) -> T {
+    value_at<T>([Step { at, until, from: from.clone(), to: to.clone(), ease: ease.clone() }], f.seconds)
+}
+
+/// `animate` for steps of colours, transforms or lists, whose kind it has to be told: `f.animate_as<bf.Color>([bf.Step { ... }])`.
+pub fn Frame.animate_as<T: Blend + std.Clone>(f: Frame, steps: Vec<Step<T>>) -> T { value_at<T>(steps, f.seconds) }
+
+/// `animate` that starts again whenever the steps are over. A last step without an end only says when that is.
+pub fn Frame.animate_loop(f: Frame, steps: Vec<Step<f64>>) -> f64 { value_at<f64>(steps, looped<f64>(steps, f.seconds)) }
+pub fn Frame.animate_loop_as<T: Blend + std.Clone>(f: Frame, steps: Vec<Step<T>>) -> T { value_at<T>(steps, looped<T>(steps, f.seconds)) }
+
+priv fn looped<T>(steps: Vec<Step<T>>, seconds: f64) -> f64 {
+    if steps.len() == 0 { return seconds }
+    let last = steps.len() - 1
+    let end = step_end<T>(steps[last])
+    let round = (if end >= 0.0 { end } else { steps[last].at }) - steps[0].at
+    if round == 0.0 {
+        // A single step without an end.
+        let rest = settles(steps[last].ease)
+        round = if rest < NEVER { rest } else { 1.0 }
+    }
+    seconds % round
+}
+
+/// Moves, turns in degrees, scales and skews: `<g transform='$t'>`. What is drawn is skewed first and moved last.
+@derive(Copy, Eq, Show)
+pub struct Transform {
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub rotate: f64 = 0.0,
+    /// The point that stays where it is while it turns.
+    pub around_x: f64 = 0.0,
+    pub around_y: f64 = 0.0,
+    pub scale: f64 = 1.0,
+    /// On top of `scale`, for one direction.
+    pub scale_x: f64 = 1.0,
+    pub scale_y: f64 = 1.0,
+    pub skew_x: f64 = 0.0,
+    pub skew_y: f64 = 0.0,
+}
+
+impl ToSvg for Transform {
+    fn write_svg(v: Transform, mut b: bf.svg.Builder) {
+        let (across, down) = (v.scale * v.scale_x, v.scale * v.scale_y)
+        b.lit("translate("); b.val(v.x); b.lit(" "); b.val(v.y); b.lit(")")
+        if v.rotate != 0.0 { b.lit(" rotate("); b.val(v.rotate); b.lit(" "); b.val(v.around_x); b.lit(" "); b.val(v.around_y); b.lit(")") }
+        if across != 1.0 || down != 1.0 { b.lit(" scale("); b.val(across); b.lit(" "); b.val(down); b.lit(")") }
+        if v.skew_x != 0.0 { b.lit(" skewX("); b.val(v.skew_x); b.lit(")") }
+        if v.skew_y != 0.0 { b.lit(" skewY("); b.val(v.skew_y); b.lit(")") }
+    }
+}
+
+pub const BLACK: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
+pub const WHITE: Color = Color { r: 255.0, g: 255.0, b: 255.0 }
+pub const TRANSPARENT: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+/// The green that editing programs take out, and see-through where a film can be.
+pub const CHROMA_KEY: Color = Color { r: 0.0, g: 177.0, b: 64.0, a: 0.0 }
+
+/// Red, green and blue from 0 to 255.
+pub fn rgb(r: f64, g: f64, b: f64) -> Color { Color { r, g, b } }
+/// `a` goes from 0 to 1.
+pub fn rgba(r: f64, g: f64, b: f64, a: f64) -> Color { Color { r, g, b, a } }
+/// The same colour, as solid as `a` says, 0 to 1.
+pub fn Color.with_alpha(c: Color, a: f64) -> Color { Color { r: c.r, g: c.g, b: c.b, a } }
+
+/// A row of numbers from 0 to 1 that look like chance and are the same in every run: `let r = bf.Random.of("stars")`, then
+/// `r.next()` for each.
+pub struct Random { priv state: u32 }
+
+/// Another seed gives another row.
+@overflow(wrap)
+pub fn Random.of(seed: str) -> Random {
+    let n = 2166136261u32
+    for c in seed.chars() { n = (n ^ c) * 16777619u32 }
+    Random { state: n }
+}
+
+@overflow(wrap)
+pub fn Random.next(mut r: Random) -> f64 {
+    r.state = r.state + 0x6D2B79F5u32
+    let s = r.state
+    let t = (s ^ (s >> 15u32)) * (1u32 | s)
+    t = (t + (t ^ (t >> 7u32)) * (61u32 | t)) ^ t
+    (t ^ (t >> 14u32)).to_f64() / 4294967296.0
+}
+
+/// A number from 0 to 1, always the same for the same seed.
+pub fn random(seed: u64) -> f64 { random_of("$seed") }
+/// The same for a seed in words: `bf.random_of("star $n")`.
+pub fn random_of(seed: str) -> f64 { let r = Random.of(seed); r.next() }

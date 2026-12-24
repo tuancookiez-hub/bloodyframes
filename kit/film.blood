@@ -7,8 +7,8 @@ pub struct Film {
     pub width: u64 = 1920,
     pub height: u64 = 1080,
     pub fps: u64 = 30,
-    /// How long the film is. With `scenes` it is as long as they are.
-    pub seconds: f64 = 5.0,
+    /// How long the film is. Left out, it is as long as its scenes, else as its sound, else 5 seconds.
+    pub seconds: f64 = AUTO,
     pub background: str = "black",
     pub audio: Vec<Track> = [],
     /// The parts of the film, one after another. `f.scene` tells `draw` which of them a frame is in.
@@ -18,9 +18,14 @@ pub struct Film {
 /// A named part of the film.
 pub struct Scene {
     pub name: str,
-    pub seconds: f64,
+    /// Left out, it is as long as its sound.
+    pub seconds: f64 = AUTO,
     /// How it comes in over the scene before it, such as `.Fade(0.5)` or `.Slide(0.5, .Left)`.
     pub enter: Enter = .None,
+    /// Stays this much longer, under the next scene, which starts this much earlier.
+    pub linger: f64 = 0.0,
+    /// Sound that moves with the scene. Its times count from the start of the scene.
+    pub audio: Vec<Track> = [],
 }
 
 /// A sound file in `media`, and when and how it plays. Times are seconds.
@@ -33,8 +38,12 @@ pub struct Track {
     /// Where in the file it begins.
     pub offset: f64 = 0.0,
     pub speed: f64 = 1.0,
+    /// Stops this many seconds before the end of the file, if there is no `until`.
+    pub trim: f64 = 0.0,
     /// 1 is as loud as the file.
     pub volume: f64 = 1.0,
+    /// The same in decibels: -6 is half as loud. With both, both count.
+    pub gain_db: f64 = 0.0,
     /// -1 is left, 1 is right.
     pub pan: f64 = 0.0,
     pub fade_in: f64 = 0.0,
@@ -45,6 +54,9 @@ pub struct Track {
     /// Speech: tracks with `duck` get quieter while it is heard.
     pub voice: bool = false,
     pub duck: bool = false,
+    /// How it does that.
+    pub ducking: Ducking = Ducking {},
+    pub effects: Vec<Effect> = [],
     /// The loudness to bring the file to, such as -16. 0 leaves it as it is.
     pub lufs: f64 = 0.0,
 }
@@ -54,17 +66,25 @@ pub struct Track {
 pub struct Frame {
     /// The name of the scene, or nothing when the film has none.
     pub scene: str,
+    /// Which scene of the film it is, from 0. For films made from a list.
+    pub number: u64 = 0,
     pub index: u64,
     pub seconds: f64,
     /// How many frames the scene has, with those it shares with the scene before it.
     pub frames: u64,
     /// The frame counted from the start of the film.
     pub film_index: u64,
+    /// How many frames the film has.
+    pub film_frames: u64,
+    /// How far the scene has come in, 0 to 1. For a way in of your own, together with `.Overlap`.
+    pub arrived: f64 = 1.0,
     pub fps: u64,
     pub width: u64,
     pub height: u64,
     /// The scenes that are on screen, the later ones on top.
     priv parts: Vec<Part> = [],
+    /// All scenes of the film.
+    priv places: Vec<Part> = [],
     /// The sound of the film, for `spectrum`.
     priv audio: Vec<Track> = [],
 }
@@ -77,9 +97,7 @@ pub fn frames_in(seconds: f64, fps: u64) -> u64 {
 }
 
 priv fn length(film: Film) -> u64 {
-    let n: u64 = 0
-    for s in film.scenes { n += frames_in(s.seconds, film.fps) }
-    if film.scenes.len() == 0 { n = frames_in(film.seconds, film.fps) }
+    let n = if film.scenes.len() > 0 && film.seconds == AUTO { end_of(film.scenes, film.fps) } else { frames_in(film.seconds, film.fps) }
     if n == 0 { 1 } else { n }
 }
 
@@ -87,18 +105,12 @@ priv fn length(film: Film) -> u64 {
 priv fn trouble(film: Film) -> str {
     if film.fps == 0 { return "fps is 0, it must be a whole number above 0" }
     if film.width == 0 || film.height == 0 || film.width % 2 == 1 || film.height % 2 == 1 { return "The size is ${film.width}x${film.height}. Video needs an even width and height" }
-    for s in film.scenes { if !(s.seconds > 0.0) || !s.seconds.is_finite() { return "Scene ${s.name} lasts ${s.seconds} seconds, it must be a number above 0" } }
-    let between = trouble_between(film)
-    if between != "" { return between }
-    if film.scenes.len() == 0 && (!(film.seconds > 0.0) || !film.seconds.is_finite()) { return "The film lasts ${film.seconds} seconds, it must be a number above 0" }
-    for t in film.audio { for n in [t.at, t.until, t.offset, t.speed, t.volume, t.pan, t.fade_in, t.fade_out, t.lufs] { if !n.is_finite() { return "A number of the track ${t.file} is $n" } } }
+    for s in film.scenes {
+        if s.seconds == AUTO && s.audio.len() == 0 { return "Scene ${s.name} has no `seconds`, and no sound to take them from" }
+        if s.seconds != AUTO && !(s.seconds > 0.0 && s.seconds.is_finite()) { return "Scene ${s.name} lasts ${s.seconds} seconds, it must be a number above 0" }
+        for t in s.audio { let wrong = trouble_in(t); if wrong != "" { return wrong } }
+    }
+    if film.seconds != AUTO && !(film.seconds > 0.0 && film.seconds.is_finite()) { return "The film lasts ${film.seconds} seconds, it must be a number above 0" }
+    for t in film.audio { let wrong = trouble_in(t); if wrong != "" { return wrong } }
     ""
-}
-
-priv fn track_json(t: Track, film: f64) -> str {
-    let end = if t.until < 0.0 { "null" } else { "${std.f64.min(std.f64.max(t.at, t.until), film)}" }
-    let effects = if t.lufs == 0.0 { "" } else { "{\"type\":\"normalizeLufs\",\"lufs\":${t.lufs}}" }
-    let duck = if t.duck { "{\"depthDb\":-12,\"attack\":0.2,\"hold\":0.3,\"release\":0.8,\"mergeGap\":0.8}" } else { "null" }
-    let gain = 20.0 * std.f64.log10(std.f64.max(t.volume, 0.000001))
-    "{\"file\":${std.json.encode(t.file)},\"start\":${t.at},\"end\":$end,\"offset\":${t.offset},\"rate\":${t.speed},\"loop\":${t.loops},\"gainDb\":$gain,\"pan\":${t.pan},\"fadeIn\":${t.fade_in},\"fadeOut\":${t.fade_out},\"fadeCurve\":${std.json.encode(t.fade_curve)},\"voice\":${t.voice},\"effects\":[$effects],\"duck\":$duck}"
 }

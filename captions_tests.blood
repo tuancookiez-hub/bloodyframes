@@ -1,0 +1,100 @@
+namespace bloodyframes
+
+priv fn usual_grouping() -> CaptionGrouping { CaptionGrouping { max_words: 7, max_chars: 42, max_gap: 0.6, max_seconds: 5.0, hold: 0.0 } }
+
+/// Every cue as `start-end phrase`, or the mistake.
+priv fn cues_told(source: str, g: CaptionGrouping) -> str {
+    let t = read_captions(source, "a.txt", g, false) catch { SceneError { message } => { return message.clone() } }
+    let out: Vec<str> = []
+    for c in t.cues {
+        let phrase = c.text.clone()
+        for i in 0..c.words.len() { phrase.push("${if i > 0 && c.words[i].space_before { " " } else { "" }}${c.words[i].text}") }
+        out.push("${c.start}-${c.end} $phrase")
+    }
+    std.text.join(out, "|")
+}
+
+test "WebVTT, SRT and lists of words become cues" {
+    let g = usual_grouping()
+    let vtt = "\u{feff}WEBVTT\r\nKind: captions\r\n\r\nNOTE one\r\ntwo\r\n\r\nintro\r\n00:01.200 --> 01:00:03.000 align:end line:10%\r\nFirst\r\nSecond\r\n\r\n01:00:04.000 --> 01:00:05.000\r\n\r\n"
+    assert cues_told(vtt, g) == "1.2-3603.0 First\nSecond"
+    let t = read_captions(vtt, "", g, false)?
+    assert t.slugs[0].name == "Kind" && t.slugs[0].value == "captions"
+    assert t.cues[0].name == "intro" && t.cues[0].note == "one\ntwo"
+    assert t.cues[0].settings.align == "end" && t.cues[0].settings.line == 10.0 && t.cues[0].settings.line_percent
+    assert cues_told("1\n00:00:01,000 --> 00:00:02,500\n<i>Hi</i> there\n\n2\n00:00:03,000 --> 00:00:04,000\nBye", g) == "1.0-2.5 Hi there|3.0-4.0 Bye"
+    let words = "[{\"word\":\" Hello\",\"start\":0,\"end\":0.4},{\"word\":\".\",\"start\":0.4,\"end\":0.5},{\"word\":\" New\",\"start\":0.6,\"end\":0.8},{\"word\":\" one\",\"start\":2,\"end\":2.2}]"
+    assert cues_told(words, g) == "0.0-0.5 Hello.|0.6-0.8 New|2.0-2.2 one"
+    assert cues_told("{\"segments\":[{\"words\":$words}]}", g) == cues_told(words, g)
+    assert cues_told(words, CaptionGrouping { hold: 0.5, ..usual_grouping() }) == "0.0-0.6 Hello.|0.6-1.3 New|2.0-2.7 one"
+}
+
+test "a broken caption file is told with its line or its field" {
+    let g = usual_grouping()
+    for (source, told) in [
+        ("WEBVTT\n\n00:60.000 --> 01:01.000\nx", "\"00:60.000\" is not a time like 00:01.200 (media/a.txt:3)"),
+        ("WEBVTT\n\n00:02.000 --> 00:01.000\nx", "The end must come after the start (media/a.txt:3)"),
+        ("WEBVTT\n\n00:00.000 --> 00:01.000\nok\n\ncut off", "Expected a time like 00:01.000 --> 00:02.000 (media/a.txt:6)"),
+        ("hello", "media/a.txt is not WebVTT, SRT or JSON captions"),
+        ("{\"segments\":[{\"text\":\"x\"}]}", "media/a.txt, segments[0]: has no words. Transcribe with word timestamps"),
+        ("{\"cues\":[{\"start\":0,\"end\":2,\"words\":[{\"text\":\"a\",\"start\":0,\"end\":1},{\"text\":\"b\",\"start\":0.5,\"end\":2}]}]}", "media/a.txt, cues[0].words[1].start: words must be in order and not overlap"),
+        ("{\"cues\":[{\"start\":0,\"end\":1,\"text\":\"x\",\"typo\":1}]}", "media/a.txt, cues[0]: has no \"typo\". It can have: start, end, text, words, id, speaker, metadata"),
+        ("{\"cues\":[{\"start\":1,\"end\":1,\"text\":\"x\"}]}", "media/a.txt, cues[0].end: the end must come after the start"),
+    ] {
+        assert cues_told(source, g) == told
+    }
+    assert cues_told("[\n  {\"text\": }\n]", g).contains("This is not JSON") && cues_told("[\n  {\"text\": }\n]", g).ends_with("(media/a.txt:2)")
+}
+
+/// The words on screen at second `at`, or the mistake. Every letter is as wide as the font is high.
+priv fn words_told(t: CaptionTrack, width: f64, single: bool, at: f64) -> str {
+    let look = CaptionLook { width, height: 94.0, family: "T", size: 10.0, weight: 600, italic: false, spacing: 0.0, line_height: 1.25, single }
+    try {
+        let places = place_captions(t, "", look, { s => s.len().to_f64() * 10.0 })?
+        let out: Vec<str> = []
+        for w in captions_at(t, "", places, look, captions_active(t, at), at, 13.0, 23.0)? { out.push("${w.text} ${w.state} ${w.progress} ${w.x} ${w.y} ${w.width}") }
+        std.text.join(out, "|")
+    } catch { SceneError { message } => message.clone() }
+}
+
+test "caption words are placed once and carry their state" {
+    let t = read_captions("{\"cues\":[{\"start\":0,\"end\":2,\"words\":[{\"text\":\"Hello\",\"start\":0,\"end\":0.5},{\"text\":\"world\",\"start\":1,\"end\":1.5}]}]}", "", usual_grouping(), false)?
+    assert words_told(t, 194.0, false, 0.25) == "Hello Active 0.5 55.0 104.5 50.0|world Upcoming 0.0 115.0 104.5 50.0"
+    assert words_told(t, 94.0, false, 1.25) == "Hello Spoken 1.0 35.0 92.0 50.0|world Active 0.5 35.0 104.5 50.0"
+    assert words_told(t, 194.0, true, 1.25) == "world Active 0.5 85.0 104.5 50.0"
+    assert words_told(t, 194.0, true, 0.75) == ""
+    assert words_told(t, 34.0, false, 0.0) == "Captions, cues[0]: \"Hello\" is 50 wide and the captions have 34. Make the rectangle wider or the font smaller"
+}
+
+test "a scene in Blood draws captions by its clock and looks cues up" {
+    provide { std.sys.Host, SceneSys, MediaSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer leave(move dir)
+        if have_blood() {
+            let path = scene_file(dir, "scene.blood", r#"
+namespace scene
+pub fn film() -> bf.Film { bf.Film { fps: 10, width: 64, height: 32, scenes: [bf.Scene { name: "One", seconds: 1.0 }, bf.Scene { name: "Two", seconds: 5.0 }] } }
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let track = bf.parse_captions("WEBVTT\n\n00:01.200 --> 00:03.000\nKeep\n")
+    let c = bf.Captions { cues: track.cues.clone(), width: 900.0, height: 200.0 }
+    let film = bf.Captions { clock: .Film, ..c.clone() }
+    if f.film_index == 58 { return bf.Captions { source: "WEBVTT", ..c.clone() }.draw(f) }
+    if f.film_index == 59 { return bf.Captions { source: "WEBVTT\n\nx" }.draw(f) }
+    bf.svg"<g class='${f.phrase(track)},${track.active_cues(3.0).len()},${c.words(f).len()},${film.words(f).len()}'/>"
+}
+"#)?
+            let fonts = Fonts.load(dir.path())?
+            let m = Media.open(dir.path(), "ffmpeg")
+            defer m.close()
+            let r = open_reel(path, mut fonts, m)?
+            // Second 0.5 of the scene and 1.5 of the film, then the moment the cue ends.
+            assert scene_markup(r.id, 15, mut fonts, m)?.contains("class=',0,0,1'")
+            assert scene_markup(r.id, 40, mut fonts, m)?.contains("class='Keep,0,0,0'")
+            let both = try { scene_markup(r.id, 58, mut fonts, m)? } catch { SceneError { message } => message.clone() }
+            assert both == "Captions need a `file` in media, a `source` or `cues`, and only one of them"
+            let broken = try { scene_markup(r.id, 59, mut fonts, m)? } catch { SceneError { message } => message.clone() }
+            assert broken.starts_with("Captions, line 3: Expected a time like")
+            scene_close(r.id)
+        }
+    }
+}

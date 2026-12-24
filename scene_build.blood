@@ -1,24 +1,22 @@
-/// Scenes written in Blood. The files beside the scene are compiled together with kit/ into a small library, which script.c
-/// calls in place of a script. It is named after what it was made from, so nothing is compiled twice.
+/// Scenes written in Blood. The files beside the scene are compiled together with kit/ into a small library, which scene_run.c
+/// calls. It is named after what it was made from, so nothing is compiled twice.
 namespace bloodyframes
 
-/// What script.c calls. SCENE is the namespace of the scene file.
+/// What scene_run.c calls. SCENE is the namespace of the scene file.
 priv const SCENE_CALLS: str = """
     /// Written by bloodyframes: what the renderer calls, and how a scene asks it.
     namespace bf_out
 
-    extern service Link {
-        fn at(renderer: u64) = "bf_ask_at";
-        fn ask(question: [u8], mut answer: [u8]) -> u64 = "bf_ask";
-    }
+    /// `renderer` is the address of the function that answers.
+    extern service Link { @indirect fn ask(renderer: u64, question: [u8], mut answer: [u8]) -> u64; }
 
-    layer Live: bf.Renderer needs { Link } {
+    layer Live(renderer: u64): bf.Renderer needs { Link } {
         fn answer(question: str) -> str {
             let q = std.bytes.of_str(question)
             let room: u64 = 256
             while true {
                 let out = Vec.filled<u8>(room, 0u8)
-                let n = Link.ask(q.view_of(), mut out.slice_mut(0, room))
+                let n = Link.ask(renderer, q.view_of(), mut out.slice_mut(0, room))
                 // There is no answer, and the renderer knows why. The scene ends here.
                 assert n != std.u64.MAX
                 if n <= room { return std.text.from_utf8_slice(out.view_of()[0..n]) ?? "" }
@@ -29,19 +27,17 @@ priv const SCENE_CALLS: str = """
     }
 
     @export("bf_scene_about") pub fn bf_scene_about(what: u64, renderer: u64) -> u64 {
-        provide { Link, Live } {
-            Link.at(renderer)
-            bf.made(bf.about(SCENE.film(), what))
-        }
+        provide { std.Unsafe } { provide { Link, Live(renderer) } {
+            bf.made(bf.about(bf.ready(SCENE.film()), what))
+        } }
     }
 
     @export("bf_scene_frame") pub fn bf_scene_frame(index: u64, renderer: u64) -> u64 {
-        provide { Link, Live } {
-            Link.at(renderer)
-            let f = bf.begin(SCENE.film(), index)
-            let picture = bf.each_scene(mut f) { g => SCENE.draw(g) }
+        provide { std.Unsafe } { provide { Link, Live(renderer) } {
+            let f = bf.begin(bf.ready(SCENE.film()), index)
+            let picture = bf.each_scene(mut f) { g => SCENE.draw(g) }AROUND
             bf.made(bf.finish(f, picture))
-        }
+        } }
     }
 
     """
@@ -49,23 +45,23 @@ priv const SCENE_CALLS: str = """
 priv const SCENE_PACKAGE: str = """
     Package {
         name: "scene"
-        ffi: Ffi { symbols: ["bf_scene_*", "bf_ask", "bf_ask_at"], common: Link { c_sources: ["bf_kit_ask.c"] } }
+        ffi: Ffi { symbols: ["bf_scene_*", "@indirect"] }
     }
 
     """
 
-/// What to load for the scene at `path`: the file itself, or for Blood its library and then the files that is made from, one
-/// per line. `path` can be such an answer already.
+/// What to load for the scene at `path`: its library and then the files that is made from, one per line. `path` can be such an
+/// answer already.
 priv fn loadable(path: str, m: Media) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
-    if path.contains("\n") || !path.ends_with(".blood") { return path.clone() }
+    if path.contains("\n") { return path.clone() }
     // Workers that come at the same time wait for the first one, and then find its library.
-    m.building.with_try { mut _ => build_scene(path)? }
+    m.building.with_try { mut _ => build_scene(path, m.compiling)? }
 }
 
 /// Has the engine watch `files` though there is nothing to run.
-priv fn script_watch(id: u64, files: Vec<str>) needs { ScriptSys } {
+priv fn scene_watch(id: u64, files: Vec<str>) needs { SceneSys } {
     let text = std.bytes.of_str("\n${std.text.join(files, "\n")}")
-    let _ = ScriptSys.load(id, text.view_of())
+    let _ = SceneSys.load(id, text.view_of())
 }
 
 /// The Blood files in the scene's folder, which all belong to it.
@@ -84,6 +80,18 @@ priv fn without_mark(text: str) -> str {
     if text.len() >= 3 && text.byte(0) == 239u8 && text.byte(1) == 187u8 && text.byte(2) == 191u8 { text[3..text.len()].clone() } else { text.clone() }
 }
 
+/// Whether the files of a scene have a `pub fn around` in the namespace `name`: what is drawn under and over all scenes.
+priv fn has_around(name: str, parts: Vec<(str, str)>) -> bool {
+    for p in parts {
+        let space = ""
+        for line in p.1.lines() {
+            if line.starts_with("namespace ") { space = namespace_in(line) }
+            if space == name && line.starts_with("pub fn around(") { return true }
+        }
+    }
+    false
+}
+
 /// The first namespace in a Blood file.
 priv fn namespace_in(text: str) -> str {
     for line in text.lines() {
@@ -94,7 +102,8 @@ priv fn namespace_in(text: str) -> str {
 }
 
 /// Everything a library is made from, and what it is called for that.
-priv struct SceneParts { folder: str, dir: str, made: str, sources: Vec<str>, parts: Vec<(str, str)> }
+/// `quick` is its name when it was compiled without optimising.
+priv struct SceneParts { folder: str, dir: str, made: str, quick: str, sources: Vec<str>, parts: Vec<(str, str)> }
 
 priv fn scene_parts(path: str) -> SceneParts needs { std.sys.Fs } fails { SceneError } {
     let folder = folder_of(path)
@@ -103,57 +112,101 @@ priv fn scene_parts(path: str) -> SceneParts needs { std.sys.Fs } fails { SceneE
         fail SceneError { message: if std.sys.Fs.exists(path) ?? false { "$path is not text in UTF-8" } else { "There is no file $path" } }
     } }
     let name = namespace_in(without_mark(text))
+    if name == "bf" || name == "bf3" || name == "bf_out" || name == "std" || name.starts_with("bf.") || name.starts_with("std.") { fail SceneError { message: "The namespace `$name` is not free. Give the scene one of its own, such as `namespace scene`\nat $path:1" } }
     if name == "" { fail SceneError { message: "A scene in Blood begins with a namespace, such as `namespace scene`\nat $path:1" } }
-    let parts = kit_files()
-    parts.push(("bf_out.blood", SCENE_CALLS.replace("SCENE", name)))
+    let own = [(file_name(s), without_mark(std.sys.Fs.read_text(s) ?? "")) for s in sources]
+    let around = if has_around(name, own) { "\n        picture = SCENE.around(bf.whole(f), picture)" } else { "" }
+    // Only a film with 3D in it waits for that part of the kit to be compiled.
+    let solid = false
+    for s in own { if s.1.contains("bf3") { solid = true } }
+    let parts = [p.clone() for p in kit_files() if solid || !p.0.starts_with("bf_kit_three")]
+    parts.push(("bf_out.blood", SCENE_CALLS.replace("AROUND", around).replace("SCENE", name)))
     parts.push(("package.blood", SCENE_PACKAGE))
     // So that a workspace around the film has no say in it.
     parts.push(("workspace.blood", "Workspace { members: [\".\"] }\n"))
-    for s in sources { parts.push((file_name(s), without_mark(std.sys.Fs.read_text(s) ?? ""))) }
+    for s in own { parts.push(s.clone()) }
     let sum: u64 = 0
     for p in parts { let b = std.bytes.of_str("${p.0}\n${p.1}\n"); sum = std.hash.wyhash(b.view_of(), sum) }
 
     let ending = match std.os.target() { .Windows => ".dll", .MacOs => ".dylib", _ => ".so" }
-    SceneParts { dir: "${folder}.bloodyframes", made: "scene-$sum$ending", folder, sources, parts }
+    SceneParts { dir: "${folder}.bloodyframes", made: "scene-$sum$ending", quick: "scene-$sum-quick$ending", folder, sources, parts }
 }
 
 /// Whether the scene at `path` has to be compiled before it can be seen.
 priv fn uncompiled(path: str) -> bool needs { std.sys.Fs } {
-    if !path.ends_with(".blood") { return false }
     let p = scene_parts(path) catch { _ => { return false } }
-    !(std.sys.Fs.exists("${p.dir}/${p.made}") ?? false)
+    library_of(p, true) == ""
 }
 
-priv fn build_scene(path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
+/// The library of a scene when it is there already, or nothing. The optimised one is always welcome.
+priv fn library_of(p: SceneParts, quick: bool) -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("${p.dir}/${p.made}") ?? false { return p.made.clone() }
+    if quick && (std.sys.Fs.exists("${p.dir}/${p.quick}") ?? false) { return p.quick.clone() }
+    ""
+}
+
+priv fn build_scene(path: str, how: Compiling) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     let p = scene_parts(path)?
-    if !(std.sys.Fs.exists("${p.dir}/${p.made}") ?? false) {
+    if library_of(p, how.quick) == "" {
         try {
             std.sys.Fs.make_dir_all(p.dir)?
             // A preview and another command can want the same film at once. The second one waits, and then finds the library.
-            std.sys.Fs.with_lock("${p.dir}/lock", .Exclusive) { compile_scene(p)? }?
+            std.sys.Fs.with_lock("${p.dir}/lock", .Exclusive) { compile_scene(p, how)? }?
         } catch {
             std.sys.IoError { path: where, .. } => { fail SceneError { message: "Could not write $where, which the scene is compiled in" } }
             SceneError { message } => { fail SceneError { message } }
         }
     }
-    "${p.dir}/${p.made}\n${std.text.join(p.sources, "\n")}"
+    "${p.dir}/${library_of(p, how.quick)}\n${std.text.join(p.sources, "\n")}"
 }
 
-priv fn compile_scene(p: SceneParts) -> () needs { std.sys.Fs, std.sys.Process } fails { SceneError, std.sys.IoError } {
-    if std.sys.Fs.exists("${p.dir}/${p.made}") ?? false { return }
+/// How a command has its scene compiled.
+pub struct Compiling {
+    /// The environment for the compiler, when it is not this program's own.
+    env: Option<Vec<str>> = .None,
+    /// Without optimising, which takes half as long. The pictures are the same, and each takes a little longer.
+    quick: bool = false,
+}
+
+/// The compiler looks through every folder in LIB, though it finds the libraries of Windows by itself, and that takes a quarter
+/// of a second. So LIB is left out.
+priv fn compiling(quick: bool) -> Compiling needs { std.sys.Env } {
+    if !(std.os.target() is .Windows) || std.sys.Env.var("LIB").is_none() { return Compiling { quick } }
+    Compiling { quick, env: .Some(["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != "LIB" && v.0 != "Lib" && v.0 != "lib"]) }
+}
+
+/// Runs the compiler as `how` says. Where it cannot link that way, it gets this program's environment.
+priv fn run_compiler(move c: std.sys.Command, how: Compiling) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    c.env = how.env.clone()
+    let ran = std.sys.Process.run_status(c)?
+    let done = ran.status is .Code { code: 0u8 }
+    if done || how.env.is_none() || has_mistake("${ran.stdout}\n${ran.stderr}") { return ran }
+    c.env = .None
+    std.sys.Process.run_status(c)?
+}
+
+/// Whether the compiler found something wrong in the scene, and not in how it is set up.
+priv fn has_mistake(said: str) -> bool {
+    for line in said.lines() { if line.starts_with("[") { return true } }
+    false
+}
+
+priv fn compile_scene(p: SceneParts, how: Compiling) -> () needs { std.sys.Fs, std.sys.Process } fails { SceneError, std.sys.IoError } {
+    if library_of(p, how.quick) != "" { return }
     lay_out(p.dir, p.parts)?
     // Under another name until it is whole, so that nobody opens half a library.
     let fresh = "new${p.made[p.made.rfind(".") ?? 0..p.made.len()]}"
     let c = std.sys.command("blood")
     for a in ["build", "scene", "--emit", "cdylib", "-o", fresh.clone()] { c.args.push(a.clone()) }
+    if how.quick { c.args.push("--dev") }
     c.cwd = p.dir.clone()
     std.sys.timeout(mut c, 300000000000)
-    let ran = std.sys.Process.run_status(c) catch { _ => { fail SceneError { message: if p.dir.len() > 220 { "The path of the film's folder is too long to compile a scene there" } else { "A scene in Blood is compiled when it changes, and `blood` could not be run. It has to be on the PATH: https://github.com/anomalyco/blood" } } } }
+    let ran = run_compiler(move c, how) catch { _ => { fail SceneError { message: if p.dir.len() > 220 { "The path of the film's folder is too long to compile a scene there" } else { "A scene in Blood is compiled when it changes, and `blood` could not be run. It has to be on the PATH: https://github.com/anomalyco/blood" } } } }
     if !(ran.status is .Code { code: 0u8 }) || !(std.sys.Fs.exists("${p.dir}/$fresh") ?? false) {
         if fresh.ends_with(".dll") && p.dir.len() > 220 { fail SceneError { message: "The path of the film's folder is too long to compile a scene there" } }
-        fail SceneError { message: compile_told("${ran.stdout}\n${ran.stderr}", p.folder) }
+        fail SceneError { message: compile_told("${ran.stdout}\n${ran.stderr}", p.folder, p.parts) }
     }
-    std.sys.Fs.rename("${p.dir}/$fresh", "${p.dir}/${p.made}")?
+    std.sys.Fs.rename("${p.dir}/$fresh", "${p.dir}/${if how.quick { p.quick } else { p.made }}")?
 }
 
 /// How many libraries stay at least. Another program may be about to open one, and going back to an earlier scene is then
@@ -183,7 +236,7 @@ priv fn lay_out(dir: str, parts: Vec<(str, str)>) needs { std.sys.Fs } fails { s
 }
 
 /// The compiler's first complaint, as `explain` reads mistakes: what is wrong, then `at FILE:LINE`.
-priv fn compile_told(said: str, folder: str) -> str {
+priv fn compile_told(said: str, folder: str, parts: Vec<(str, str)>) -> str {
     let first = ""
     let more: u64 = 0
     // `[check] rejected type_mismatch: expected `f64`, found `str` (scene.draw) at scene.blood:13:35 (expr 44)`
@@ -192,10 +245,7 @@ priv fn compile_told(said: str, folder: str) -> str {
     if at == 0 { return "The scene could not be compiled: ${said.trim()}" }
     let tail = first[at + 4..first.len()].clone()
     let place = tail.split(":")
-    if place[0] == "bf_out.blood" || place.len() < 2 {
-        if first.contains("service_wiring") { return "The only thing `film` and `draw` can need is `bf.Renderer`. Files in media are read with `bf.read`" }
-        return "The scene file needs `pub fn film() -> bf.Film` and `pub fn draw(f: bf.Frame) -> bf.Svg`"
-    }
+    if place[0] == "bf_out.blood" || place.len() < 2 { return told_outside(first, folder, parts) }
     let what = first[(first.find("] ") ?? 0) + 2..at].clone().replace("rejected ", "").clone()
     if what.ends_with(")") { what = what[0..what.rfind(" (") ?? what.len()].clone() }
     let colon = what.find(": ") ?? 0
@@ -203,6 +253,9 @@ priv fn compile_told(said: str, folder: str) -> str {
     what = "$code${what[colon..what.len()]}"
     if what.contains("needs `bf.Renderer`") { what = "This asks the renderer, so its function has to say `needs { bf.Renderer }` after what it returns" }
     if code == "untyped literal" { what = "It is open what kind of number this is. Write it down, as in `let x: f64 = 1.0`" }
+    let around: (str, str) = ("", "")
+    for p in parts { if p.0 == place[0] && place.len() > 2 { around = told_place(p.1, place[1], place[2].split(" ")[0]) } }
+    what = told_plainly(code, what, around.0, around.1, parts, said)
     if more > 0 { what.push(if more == 1 { " (and 1 more mistake)" } else { " (and $more more mistakes)" }) }
     "$what\nat $folder${place[0]}:${place[1]}"
 }
@@ -218,6 +271,9 @@ priv fn crash_told(text: str, files: Vec<str>) -> str {
     let place = tail.split(":")
     let end = at + 4 + place[0].len() + 1 + (if place.len() > 1 { place[1].len() } else { 0 })
     let why = if end + 2 < rest.len() { rest[end + 2..rest.len()].clone() } else { "$kind" }
+    if kind == "integer overflow" { why = "a whole number went below 0 or became too large. Counted ones such as f.index cannot be negative: write f.index.to_f64() - 5.0" }
     for f in files { if file_name(f) == place[0] && place.len() > 1 { return "The scene crashed: $why\nat $f:${place[1]}" } }
-    "The scene crashed: $why, ${rest[rest.find(" in ") ?? 0..at].trim()}"
+    let where = rest[rest.find(" in ") ?? 0..at].trim().split("#")[0].clone()
+    if where.ends_with("bf.value_at") && kind == "bounds check" { return "The scene crashed: a movement needs at least one step, and this list of steps is empty" }
+    "The scene crashed: $why, $where"
 }

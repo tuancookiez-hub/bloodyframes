@@ -1,0 +1,509 @@
+/// The blood look, for any scene: wet letters and shapes, drips, halftone, torn labels, hatching and rough lines.
+///
+/// Wet things are drawn in three steps. Make a `brand.pool`, put shapes in it (`letters`, `ball`, `box`, `runner`, `drip`, `cut`),
+/// then draw it with `wet`. Shapes in one pool melt into each other. All of it depends only on the numbers you pass in.
+namespace brand
+
+pub const GROUND: str = "#0a0a0a"
+pub const PANEL: str = "#161412"
+pub const BLOOD: str = "#dc1f3a"
+pub const LIGHT: str = "#ff4258"
+pub const DARK: str = "#7a0f20"
+pub const GLINT: str = "#ffe3dc"
+pub const TEXT: str = "#e3e1dd"
+pub const QUIET: str = "#a8a195"
+pub const LINE: str = "#686868"
+pub const SAND: str = "#d1bc8c"
+
+pub fn clamp(v: f64, lo: f64 = 0.0, hi: f64 = 1.0) -> f64 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+/// 0 to 1 while `t` goes from `from` to `to`, gently at both ends.
+pub fn ramp(t: f64, from: f64, to: f64) -> f64 { let k = clamp((t - from) / (to - from)); k * k * (3.0 - 2.0 * k) }
+
+/// Always the same number from 0 to 1 for the same `n`.
+pub fn chance(n: f64) -> f64 { let v = (n * 127.1 + 11.7).sin() * 43758.5453; v - v.floor() }
+
+/// To the nearest whole number, halves upwards.
+fn whole(v: f64) -> f64 { (v + 0.5).floor() }
+
+/// Writes `v` with one digit after the point, which is as fine as these pictures need and keeps them short.
+fn put(mut out: str, v: f64) {
+    let n = whole(v * 10.0).to_i64()
+    if n < 0 { out.push("-"); n = -n }
+    std.text.push_i64(mut out, n / 10)
+    if n % 10 != 0 { out.push("."); std.text.push_i64(mut out, n % 10) }
+}
+fn put_point(mut out: str, x: f64, y: f64) { put(mut out, x); out.push(" "); put(mut out, y) }
+
+// ---------------------------------------------------------------- wet shapes
+
+/// A sheet of cells over part of the picture. Each holds the distance to the nearest edge, positive inside. `.clone()` one that
+/// several things start from.
+pub struct Pool { pub x: f64, pub y: f64, pub cell: f64, pub across: u64, pub down: u64, pub depth: Vec<f32> }
+
+/// Smaller cells are sharper and slower: 3 for letters, 5 for a full screen.
+pub fn pool(x: f64, y: f64, width: f64, height: f64, cell: f64 = 4.0) -> Pool {
+    let (across, down) = ((width / cell).ceil().to_u64() + 1, (height / cell).ceil().to_u64() + 1)
+    Pool { x, y, cell, across, down, depth: Vec.filled<f32>(across * down, -1000.0f32) }
+}
+
+/// Joins two shapes; `melt` is how far apart they start to pull on each other.
+@inline
+fn join(a: f64, b: f64, melt: f64) -> f64 {
+    let near = melt - (a - b).abs()
+    (if a > b { a } else { b }) + (if near > 0.0 { near * near / (4.0 * melt) } else { 0.0 })
+}
+
+/// Changes the cells in a part of the pool. `change` gets what is there, and where it is.
+pub fn Pool.each(mut p: Pool, x0: f64, y0: f64, x1: f64, y1: f64, change: (f64, f64, f64) -> f64) {
+    let (left, top) = (std.f64.max(0.0, ((x0 - p.x) / p.cell).floor()), std.f64.max(0.0, ((y0 - p.y) / p.cell).floor()))
+    let right = std.f64.min(p.across.to_f64() - 1.0, ((x1 - p.x) / p.cell).ceil())
+    let bottom = std.f64.min(p.down.to_f64() - 1.0, ((y1 - p.y) / p.cell).ceil())
+    if right < left || bottom < top { return }
+    for row in top.to_u64()..=bottom.to_u64() {
+        let y = p.y + row.to_f64() * p.cell
+        for col in left.to_u64()..=right.to_u64() {
+            let at = row * p.across + col
+            p.depth[at] = change(p.depth[at].to_f64(), p.x + col.to_f64() * p.cell, y).to_f32()
+        }
+    }
+}
+
+/// A round drop. `stretch` pulls its tail upwards.
+pub fn Pool.ball(mut p: Pool, cx: f64, cy: f64, r: f64, stretch: f64 = 0.0, melt: f64 = 10.0) {
+    if r <= 0.0 { return }
+    let (tail, m) = (r * stretch, r + melt)
+    p.each(cx - m, cy - tail - m, cx + m, cy + m, { d, x, y =>
+        let up = if tail > 0.0 { clamp((cy - y) / tail) } else { 0.0 }
+        join(d, r * (1.0 - 0.8 * up) - (x - cx).hypot(y - (cy - up * tail)), melt)
+    })
+}
+
+/// A box with soft corners.
+pub fn Pool.box(mut p: Pool, x: f64, y: f64, width: f64, height: f64, round: f64 = 6.0, melt: f64 = 4.0) {
+    let (cx, cy) = (x + width / 2.0, y + height / 2.0)
+    p.each(x - melt, y - melt, x + width + melt, y + height + melt, { d, px, py =>
+        let (dx, dy) = ((px - cx).abs() - width / 2.0 + round, (py - cy).abs() - height / 2.0 + round)
+        join(d, round - std.f64.max(dx, 0.0).hypot(std.f64.max(dy, 0.0)) - std.f64.min(std.f64.max(dx, dy), 0.0), melt)
+    })
+}
+
+/// A round hole.
+pub fn Pool.cut(mut p: Pool, cx: f64, cy: f64, r: f64) {
+    p.each(cx - r - 24.0, cy - r - 24.0, cx + r + 24.0, cy + r + 24.0, { d, x, y => std.f64.min(d, (x - cx).hypot(y - cy) - r) })
+}
+
+/// A wet line from one point to the next. `r` gives how thick it is on its way, from 0 to 1.
+pub fn Pool.vein(mut p: Pool, x0: f64, y0: f64, x1: f64, y1: f64, melt: f64, r: f64 -> f64) {
+    let (dx, dy, m): (f64, f64, f64) = (x1 - x0, y1 - y0, 24.0)
+    let long = dx * dx + dy * dy
+    p.each(std.f64.min(x0, x1) - m, std.f64.min(y0, y1) - m, std.f64.max(x0, x1) + m, std.f64.max(y0, y1) + m, { d, x, y =>
+        let u = clamp(((x - x0) * dx + (y - y0) * dy) / long)
+        join(d, r(u) - (x - x0 - u * dx).hypot(y - y0 - u * dy), melt)
+    })
+}
+
+/// Cuts everything in `shape`, a pool of the same size and place, out of `p`.
+pub fn Pool.carve(mut p: Pool, shape: Pool) {
+    assert p.depth.len() == shape.depth.len()
+    for n in 0..p.depth.len() { if -shape.depth[n] < p.depth[n] { p.depth[n] = -shape.depth[n] } }
+}
+
+/// Keeps only what lies below the line `surface(x)`, inside the given part of the pool.
+pub fn Pool.level(mut p: Pool, x0: f64, y0: f64, x1: f64, y1: f64, surface: f64 -> f64) {
+    p.each(x0, y0, x1, y1, { d, x, y => std.f64.min(d, y - surface(x)) })
+}
+
+fn swing(at: f64, middle: f64, wide: f64) -> f64 { let off = ((at - middle) % 1.0 + 1.5) % 1.0 - 0.5; (-off * off / (wide * wide)).exp() }
+
+/// Where a limb ends. Angles count from straight down, in turns; forward is positive.
+fn reach(x: f64, y: f64, long: f64, turn: f64) -> (f64, f64) { (x + long * (turn * 2.0 * std.f64.PI).sin(), y + long * (turn * 2.0 * std.f64.PI).cos()) }
+
+/// Someone running to the right, `high` pixels tall, with the ground at `y`. `step` counts strides: 0 to 1 is left and right once,
+/// and 1 looks like 0. Drawn from thick lines that melt together at the joints.
+pub fn Pool.runner(mut p: Pool, x: f64, y: f64, high: f64, step: f64) {
+    let k = high / 100.0
+    let (hip_x, hip_y) = (x - 4.0 * k, y - (47.0 - 3.5 * (4.0 * std.f64.PI * (step - 0.06)).cos()) * k)
+    let (neck_x, neck_y) = reach(hip_x, hip_y, 31.0 * k, 0.47)
+    for side in [0.5f64, 0.0] {
+        let at = step + side
+        let (thigh, bend) = (0.035 + 0.125 * (2.0 * std.f64.PI * at).cos(), 0.05 + 0.27 * swing(at, 0.71, 0.17))
+        let (knee_x, knee_y) = reach(hip_x, hip_y, 23.0 * k, thigh)
+        let (heel_x, heel_y) = reach(knee_x, knee_y, 23.0 * k, thigh - bend)
+        let (toe_x, toe_y) = reach(heel_x, heel_y, 8.0 * k, thigh - bend + 0.22 - 0.06 * swing(at, 0.5, 0.15))
+        limb(mut p, k, hip_x, hip_y, knee_x, knee_y, 6.4, 4.6)
+        limb(mut p, k, knee_x, knee_y, heel_x, heel_y, 4.6, 2.7)
+        limb(mut p, k, heel_x, heel_y, toe_x, toe_y, 2.7, 2.0)
+        let upper = -0.03 - 0.13 * (2.0 * std.f64.PI * at).cos()
+        let (elbow_x, elbow_y) = reach(neck_x, neck_y + 4.0 * k, 15.0 * k, upper)
+        let (hand_x, hand_y) = reach(elbow_x, elbow_y, 14.0 * k, upper + 0.25)
+        limb(mut p, k, neck_x, neck_y + 4.0 * k, elbow_x, elbow_y, 4.0, 3.0)
+        limb(mut p, k, elbow_x, elbow_y, hand_x, hand_y, 3.0, 2.4)
+    }
+    limb(mut p, k, hip_x, hip_y, neck_x, neck_y + 5.0 * k, 6.5, 7.2)
+    p.ball(neck_x + 4.5 * k, neck_y - 9.5 * k, 7.6 * k, 0.0, 3.0 * k)
+}
+fn limb(mut p: Pool, k: f64, x0: f64, y0: f64, x1: f64, y1: f64, from: f64, to: f64) {
+    p.vein(x0, y0, x1, y1, 5.0 * k, { u => (from + (to - from) * u) * k })
+}
+
+/// The runner alone, wet. `y` is the ground.
+pub fn runner(step: f64, high: f64, x: f64 = 320.0, y: f64 = 300.0) -> bf.Svg {
+    let p = pool(x - high, y - high * 1.2, high * 2.0, high * 1.35, if high > 90.0 { 3.0 } else { 2.0 })
+    p.runner(x, y, high, step)
+    p.wet(soft: std.f64.max(high * 0.07, 5.0), dots: if high > 90.0 { 5.0 } else { 4.0 })
+}
+
+/// From one letter to the next, for capitals `size` high.
+fn advance(c: u32, next: u32, size: f64) -> f64 { (anton.plain(c).0 + anton.kern(c, next)) * size / anton.CAP_HEIGHT }
+
+fn letters_of(words: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c: u32 in words.chars() { out.push(c) }
+    out
+}
+
+/// How wide `letters` will be, for capitals `size` high.
+pub fn letters_width(words: str, size: f64, spacing: f64 = 0.0) -> f64 {
+    let (all, x): (Vec<u32>, f64) = (letters_of(words), 0.0)
+    for n in 0..all.len() { x += advance(all[n], if n + 1 < all.len() { all[n + 1] } else { 0u32 }, size) + spacing }
+    x - spacing
+}
+
+/// Anton capitals, `size` high, standing on `y`.
+pub fn Pool.letters(mut p: Pool, words: str, x: f64, y: f64, size: f64, spacing: f64 = 0.0) { p.letters_falling(words, x, y, size, spacing) { _ => 0.0 } }
+
+/// The same with letter `n` moved down by `fall(n)`.
+pub fn Pool.letters_falling(mut p: Pool, words: str, x: f64, y: f64, size: f64, spacing: f64, fall: u64 -> f64) {
+    let all = letters_of(words)
+    let k = size / anton.CAP
+    let left_of = x
+    let feet: Vec<f64> = []
+    for n in 0..all.len() { feet.push(y + fall(n)) }
+    // What each sign of the data means at this size.
+    let near: Vec<f64> = []
+    for c in 0u8..128u8 { let v = anton.level(c); near.push(v * v.abs() * anton.REACH * k) }
+    for n in 0..all.len() {
+        let (wide, text) = anton.wet(all[n])
+        if wide > 0 {
+            let cells: [u8] = text
+            let high = text.len() / wide
+            let (left, top) = (left_of - anton.PAD * k, feet[n] - (anton.CAP + anton.PAD) * k)
+            let (last_col, last_row) = (wide.to_f64() - 1.0, high.to_f64() - 1.0)
+            p.each(left, top, left + last_col * k, top + last_row * k, { d, px, py =>
+                let (u, v) = ((px - left) / k - 0.5, (py - top) / k - 0.5)
+                let (col, row) = (u.floor(), v.floor())
+                if col < 0.0 || row < 0.0 || col >= last_col || row >= last_row { d } else {
+                    let (a, b, i) = (u - col, v - row, row.to_u64() * wide + col.to_u64())
+                    let above = near[cells[i].to_u64()] * (1.0 - a) + near[cells[i + 1].to_u64()] * a
+                    let below = near[cells[i + wide].to_u64()] * (1.0 - a) + near[cells[i + wide + 1].to_u64()] * a
+                    join(d, above * (1.0 - b) + below * b, 3.0)
+                }
+            })
+        }
+        left_of += (anton.plain(all[n]).0 + anton.kern(all[n], if n + 1 < all.len() { all[n + 1] } else { 0u32 })) * k * anton.CAP / anton.CAP_HEIGHT + spacing
+    }
+}
+
+/// The lowest wet point above `y1` near `x`, not above `y0`: where a drip can hang.
+pub fn Pool.edge(p: Pool, x: f64, y0: f64, y1: f64) -> Option<f64> {
+    let col = whole((x - p.x) / p.cell)
+    if col < 0.0 || col >= p.across.to_f64() { return .None }
+    let row = std.f64.min(p.down.to_f64() - 1.0, ((y1 - p.y) / p.cell).floor())
+    while row >= 0.0 && row * p.cell + p.y >= y0 {
+        if p.depth[row.to_u64() * p.across + col.to_u64()].to_f64() > 1.5 * p.cell { return .Some(p.y + row * p.cell) }
+        row -= 1.0
+    }
+    .None
+}
+
+/// Pixels per second, per second.
+const FALL: f64 = 1500.0
+
+/// The time a drop needs for `distance` from the moment it lets go.
+pub fn fall_time(distance: f64) -> f64 { (2.0 * std.f64.max(distance, 0.0) / FALL).sqrt() }
+
+/// How thick and long a drip gets, and the second it lets go. The drop ends at `floor`.
+pub struct Drip { pub r: f64 = 6.0, pub long: f64 = 40.0, pub lets_go: f64 = 2.0, pub floor: f64 = 1000000000.0 }
+
+/// One drip that swells, stretches, pinches off, falls and pulls back. `t` is seconds since it began; for one that drips for ever
+/// let `t` start again. The fields of `Drip` can follow: `p.drip(90.0, 236.0, t, r: 8.0, long: 60.0)`.
+pub fn Pool.drip(mut p: Pool, x: f64, y: f64, t: f64, how: Drip = Drip {}) {
+    let (r, long, lets_go) = (how.r, how.long, how.lets_go)
+    let swell = ramp(t, 0.0, lets_go)
+    let (grow, back, hangs) = (swell * swell, ramp(t, lets_go, lets_go + 0.45), t < lets_go)
+    let rest = r * 0.9 // what hangs there all the time, so that the end meets the beginning
+    let reach = if hangs { rest + (long - rest) * grow } else { rest + (long * 0.55 - rest) * (1.0 - back) }
+    let bulb = if hangs { r * (0.62 + 0.38 * swell) } else { r * (0.42 + 0.2 * back) }
+    let neck = if hangs { r * (0.6 - 0.36 * ramp(t, lets_go * 0.55, lets_go)) } else { r * (0.3 + 0.3 * back) }
+    p.each(x - r - 14.0, y - r, x + r + 14.0, y + reach + r + 14.0, { d, px, py =>
+        let down = clamp((py - y) / reach)
+        let width = r * 0.85 * (1.0 - down) * (1.0 - down) + neck
+        join(d, width - (px - x).hypot(py - (y + down * reach)), 9.0)
+    })
+    p.ball(x, y + reach, bulb, 0.0, 4.0)
+    if !hangs {
+        let s = t - lets_go
+        let at = y + long + FALL * s * s / 2.0
+        if at < how.floor { p.ball(x, at, r, clamp(s * 7.0, 0.0, 2.6), 3.0) }
+    }
+}
+
+// ---------------------------------------------------------------- drawing what is in a pool
+
+const NOWHERE: u32 = 0xffffffffu32
+
+/// The outline of everything in `field` above 0, as one closed path with holes. Corners are cut to the middle of each side,
+/// which gives liquid its round shape for free.
+fn outline(p: Pool, field: Vec<f32>) -> str {
+    let (across, down, along) = (p.across, p.down, p.across * p.down)
+    // The line crosses the sides of cells. The upper sides come first, then the left ones. `next` leads from crossing to crossing.
+    let next = Vec.filled<u32>(2 * along, NOWHERE)
+    let found: Vec<u64> = []
+    for row in 0..down - 1 {
+        let (a, d) = (false, false) // the left two corners, carried over from the cell before
+        for col in 0..across - 1 {
+            let i = row * across + col
+            let b = row > 0 && col + 2 < across && field[i + 1] > 0.0f32
+            let c = row + 2 < down && col + 2 < across && field[i + across + 1] > 0.0f32
+            if a != b || b != c || c != d {
+                let (top, bottom, left, right) = (i, i + across, along + i, along + i + 1)
+                if a && !b { next[top] = (if d { if c { right } else { bottom } } else { if c { right } else { left } }).to_u32(); found.push(top) }
+                if b && !c { next[right] = (if a { if d { bottom } else { left } } else { if d { bottom } else { top } }).to_u32(); found.push(right) }
+                if c && !d { next[bottom] = (if b { if a { left } else { top } } else { if a { left } else { right } }).to_u32(); found.push(bottom) }
+                if d && !a { next[left] = (if c { if b { top } else { right } } else { if b { top } else { bottom } }).to_u32(); found.push(left) }
+            }
+            a = b
+            d = c
+        }
+    }
+    let path = ""
+    let ring: Vec<(f64, f64)> = []
+    for first in found {
+        ring.clear()
+        let id = first
+        while next[id] != NOWHERE {
+            ring.push(crossing(p, field, id))
+            let to = next[id].to_u64()
+            next[id] = NOWHERE
+            id = to
+        }
+        let count = ring.len()
+        if count < 4 { continue }
+        path.push("M")
+        put_point(mut path, (ring[0].0 + ring[1].0) / 2.0, (ring[0].1 + ring[1].1) / 2.0)
+        for n in 1..=count {
+            let (here, after) = (ring[n % count], ring[(n + 1) % count])
+            path.push("Q")
+            put_point(mut path, here.0, here.1)
+            path.push(" ")
+            put_point(mut path, (here.0 + after.0) / 2.0, (here.1 + after.1) / 2.0)
+        }
+        path.push("Z")
+    }
+    path
+}
+
+/// Where the outline crosses side `id`.
+fn crossing(p: Pool, field: Vec<f32>, id: u64) -> (f64, f64) {
+    let along = p.across * p.down
+    let upright = id >= along
+    let i = if upright { id - along } else { id }
+    let (col, row) = ((i % p.across).to_f64(), (i / p.across).to_f64())
+    let (from, to) = (field[i].to_f64(), field[if upright { i + p.across } else { i + 1 }].to_f64())
+    let k = clamp((0.0 - from) / (to - from), 0.02, 0.98)
+    (p.x + (col + (if upright { 0.0 } else { k })) * p.cell, p.y + (row + (if upright { k } else { 0.0 })) * p.cell)
+}
+
+/// The value of `field` between the cells `i`, its right neighbour, and the two below.
+@inline
+fn mixed(field: Vec<f32>, across: u64, i: u64, a: f64, b: f64) -> f64 {
+    (field[i].to_f64() * (1.0 - a) + field[i + 1].to_f64() * a) * (1.0 - b) + (field[i + across].to_f64() * (1.0 - a) + field[i + across + 1].to_f64() * a) * b
+}
+
+/// Draws a pool: a flat red shape, dark and light halftone dots whose size follows the light, and hard glints.
+/// `soft` is how far in the edge keeps curving, `dots` how far the dots are apart.
+pub fn Pool.wet(p: Pool, how: Wetness = Wetness {}) -> bf.Svg { p.wet_rippled(how.soft, how.dots) { _, _ => 0.0 } }
+pub struct Wetness { pub soft: f64 = 13.0, pub dots: f64 = 5.0 }
+
+/// The same with a surface that is raised by `ripple(x, y)` pixels, so that it moves.
+pub fn Pool.wet_rippled(p: Pool, soft: f64, dots: f64, ripple: (f64, f64) -> f64) -> bf.Svg {
+    let (across, down, cell, count) = (p.across, p.down, p.cell, p.depth.len())
+    let (high, shade, shine) = (Vec.filled<f32>(count, 0.0f32), Vec.filled<f32>(count, 0.0f32), Vec.filled<f32>(count, -1.0f32))
+    for i in 0..count {
+        let depth = p.depth[i].to_f64()
+        if depth < -cell { continue }
+        let k = 1.0 - clamp(depth / soft)
+        let up = if depth > 0.0 { ripple(p.x + (i % across).to_f64() * cell, p.y + (i / across).to_f64() * cell) } else { 0.0 }
+        high[i] = (soft * (1.0 - k * k).sqrt() + up).to_f32()
+    }
+    for row in 1..down - 1 {
+        for col in 1..across - 1 {
+            let i = row * across + col
+            let depth = p.depth[i].to_f64()
+            if depth < -cell { continue }
+            let nx = (high[i - 1].to_f64() - high[i + 1].to_f64()) / (2.0 * cell)
+            let ny = (high[i - across].to_f64() - high[i + across].to_f64()) / (2.0 * cell)
+            let size = (nx * nx + ny * ny + 1.0).sqrt()
+            // Light from the upper left, a little in front.
+            shade[i] = ((-0.5 * nx - 0.62 * ny + 0.6) / size).to_f32()
+            if depth <= 1.5 { continue }
+            // A glint is the reflection of a long lamp: a thin band of slopes, broken where the surface is uneven.
+            let (x, y) = (p.x + col.to_f64() * cell, p.y + row.to_f64() * cell)
+            let wave = (x * 0.031 + y * 0.023 + ripple(x, y) * 0.5).sin() + (x * 0.017 - y * 0.041 + 2.0).sin()
+            shine[i] = (0.13 - ((-0.62 * nx - 0.78 * ny) / size - 0.6).abs() - std.f64.max(0.0, 0.5 - wave) * 0.16).to_f32()
+        }
+    }
+    let (dark, light, step): (str, str, f64) = ("", "", dots * 0.7071067811865476)
+    // Rows of dots turned by 45 degrees and fixed to the picture, so that dots only grow and shrink.
+    let n = (p.y / step).ceil().to_i64()
+    while n.to_f64() * step < p.y + (down - 1).to_f64() * cell {
+        let m = (p.x / (2.0 * step)).ceil().to_i64() * 2 + (n & 1)
+        while m.to_f64() * step < p.x + (across - 1).to_f64() * cell {
+            let (x, y) = (m.to_f64() * step, n.to_f64() * step)
+            m += 2
+            let (u, v) = ((x - p.x) / cell, (y - p.y) / cell)
+            let (col, row) = (u.floor(), v.floor())
+            let (i, a, b) = (row.to_u64() * across + col.to_u64(), u - col, v - row)
+            if p.depth[i].to_f64() < -cell { continue }
+            let room = mixed(p.depth, across, i, a, b)
+            if room < 0.8 { continue }
+            let s = mixed(shade, across, i, a, b)
+            let r = std.f64.min(dots * 0.62 * clamp(if s < 0.57 { (0.57 - s) * 1.7 } else { (s - 0.66) * 2.4 }).sqrt(), room)
+            if r > 0.35 { if s < 0.57 { put_dot(mut dark, x, y, r) } else { put_dot(mut light, x, y, r) } }
+        }
+        n += 1
+    }
+    bf.Svg { text: "<g><path d='${outline(p, p.depth)}' fill='$BLOOD'/><g fill='$DARK'>$dark</g><g fill='$LIGHT'>$light</g><path d='${outline(p, shine)}' fill='$GLINT'/></g>" }
+}
+fn put_dot(mut out: str, x: f64, y: f64, r: f64) {
+    out.push("<circle cx='")
+    put(mut out, x)
+    out.push("' cy='")
+    put(mut out, y)
+    out.push("' r='")
+    put(mut out, r)
+    out.push("'/>")
+}
+
+// ---------------------------------------------------------------- marks and lettering
+
+/// Which part of a text stands at its `x`.
+@derive(Copy)
+pub enum Anchor { Start, Middle, End }
+
+pub struct HeadlineLook { pub fill: str = TEXT, pub anchor: Anchor = .Start }
+
+/// Plain Anton. `y` is the line the letters stand on.
+pub fn headline(words: str, x: f64, y: f64, size: f64, look: HeadlineLook = HeadlineLook {}) -> bf.Svg {
+    let (k, all, wide) = (size / anton.CAP_HEIGHT, letters_of(words), letters_width(words, size))
+    let at = match look.anchor { .Start => 0.0, .Middle => -wide / 2.0, .End => -wide }
+    let out = "<g fill='${look.fill}'>"
+    for n in 0..all.len() {
+        let (step, shape) = anton.plain(all[n])
+        out.push("<path d='$shape' transform='translate(")
+        put_point(mut out, x + at, y)
+        out.push(") scale($k ${-k})'/>")
+        at += (step + anton.kern(all[n], if n + 1 < all.len() { all[n + 1] } else { 0u32 })) * k
+    }
+    out.push("</g>")
+    bf.Svg { text: move out }
+}
+
+pub struct MonoLook { pub size: f64 = 24.0, pub fill: str = TEXT, pub anchor: Anchor = .Start }
+
+/// OpenMono: every character is 0.6 of the size wide.
+pub fn mono(words: str, x: f64, y: f64, look: MonoLook = MonoLook {}) -> bf.Svg {
+    let side = match look.anchor { .Start => "start", .Middle => "middle", .End => "end" }
+    let (left, line) = (whole(x * 10.0) / 10.0, whole(y * 10.0) / 10.0)
+    bf.svg"<text x='$left' y='$line' font-family='OpenMono' font-weight='600' font-size='${look.size}' fill='${look.fill}' text-anchor='$side' xml:space='preserve'>$words</text>"
+}
+
+/// Numbers from `chance`, one after the other.
+struct Chances { n: f64 }
+fn Chances.next(mut c: Chances) -> f64 { c.n += 1.0; chance(c.n - 1.0) }
+
+/// A block with torn, brushed ends, as the `d` of a path.
+pub fn torn(x: f64, y: f64, width: f64, height: f64, seed: f64 = 1.0, rough: f64 = 3.0) -> str {
+    let c = Chances { n: seed * 100.0 }
+    let points: Vec<(f64, f64)> = []
+    let u: f64 = 0.0
+    while u < width { points.push((x + u, y + rough * (if c.next() < 0.3 { c.next() - 0.5 } else { 0.1 * c.next() }))); u += 7.0 + 16.0 * c.next() }
+    // The far side is walked before the lower edge, but its numbers are drawn after those of the edge.
+    let bottom: Vec<(f64, f64)> = []
+    u = width
+    while u > 0.0 { bottom.push((x + u, y + height + rough * (if c.next() < 0.3 { c.next() - 0.5 } else { -0.1 * c.next() }))); u -= 7.0 + 16.0 * c.next() }
+    bristles(mut points, mut c, x + width, y, height, rough, true)
+    for b in bottom { points.push(b) }
+    bristles(mut points, mut c, x, y, height, rough, false)
+    let out = "M"
+    for n in 0..points.len() {
+        if n > 0 { out.push("L") }
+        put_point(mut out, points[n].0, points[n].1)
+    }
+    out.push("Z")
+    out
+}
+/// Short uneven steps, now and then a long one.
+fn bristles(mut points: Vec<(f64, f64)>, mut c: Chances, at: f64, y: f64, height: f64, rough: f64, down: bool) {
+    let v: f64 = 0.0
+    while v < height {
+        let out = (c.next() - 0.6) * (if c.next() < 0.25 { 3.2 } else { 1.2 }) * rough
+        points.push((at + out, y + (if down { v } else { height - v })))
+        points.push((at + out, y + (if down { v + height * 0.05 } else { height - v - height * 0.05 })))
+        v += height * (0.06 + 0.13 * c.next())
+    }
+}
+
+pub fn label_width(words: str, size: f64 = 24.0) -> f64 { (letters_of(words).len().to_f64() + 0.7) * size * 0.6 }
+
+/// `fill` is the block and `color` the text. `show` from 0 to 1 brushes it in.
+pub struct LabelLook { pub size: f64 = 24.0, pub seed: f64 = 1.0, pub fill: str = BLOOD, pub color: str = GROUND, pub show: f64 = 1.0 }
+
+/// A key word in capitals on a torn red block. `x` and `y` place the text.
+pub fn label(words: str, x: f64, y: f64, look: LabelLook = LabelLook {}) -> bf.Svg {
+    let (size, show) = (look.size, look.show)
+    if show <= 0.0 { return bf.empty() }
+    let block = torn(x - size * 0.21, y - size * 0.96, label_width(words, size) * show, size * 1.27, look.seed, size / 9.0)
+    let text = if show > 0.6 { mono(words, x, y, size: size, fill: look.color.clone()) } else { bf.empty() }
+    bf.svg"<g><path d='$block' fill='${look.fill}'/>$text</g>"
+}
+
+/// `gap` is the way between the lines and `shift` moves them. Without a `border` there is no line around the box.
+pub struct HatchLook { pub gap: f64 = 8.0, pub line: str = "#3a3937", pub border: str = LINE, pub fill: str = GROUND, pub shift: f64 = 0.0 }
+
+/// A box full of slanted lines: something from before, or not there yet.
+pub fn hatched(x: f64, y: f64, width: f64, height: f64, look: HatchLook = HatchLook {}) -> bf.Svg {
+    let (d, c): (str, f64) = ("", look.gap / 2.0 + look.shift % look.gap)
+    while c < width + height {
+        let (x0, x1) = (std.f64.max(0.0, c - height), std.f64.min(width, c))
+        d.push("M")
+        put_point(mut d, x + x0, y + c - x0)
+        d.push("L")
+        put_point(mut d, x + x1, y + c - x1)
+        c += look.gap
+    }
+    let around = if look.border == "" { bf.empty() } else { bf.svg"<rect x='$x' y='$y' width='$width' height='$height' fill='none' stroke='${look.border}' stroke-width='1.5'/>" }
+    bf.svg"<g><rect x='$x' y='$y' width='$width' height='$height' fill='${look.fill}'/><path d='$d' fill='none' stroke='${look.line}' stroke-width='1.5'/>$around</g>"
+}
+
+/// `show` from 0 to 1 draws the line.
+pub struct RoughLook { pub thick: f64 = 5.0, pub seed: f64 = 1.0, pub fill: str = BLOOD, pub show: f64 = 1.0 }
+
+/// A hand-made line.
+pub fn rough(x: f64, y: f64, width: f64, look: RoughLook = RoughLook {}) -> bf.Svg {
+    let (thick, seed, show) = (look.thick, look.seed, look.show)
+    if show <= 0.0 || width * show < 12.0 { return bf.empty() }
+    let (d, count) = ("M", (width * show / 12.0).floor().to_u64() + 1)
+    for n in 0..count {
+        let k = n.to_f64()
+        put_point(mut d, x + 12.0 * k, y + whole(chance(seed * 50.0 + 2.0 * k) * 2.0) * thick * 0.18)
+        d.push("L")
+    }
+    for n in 0..count {
+        let k = (count - 1 - n).to_f64()
+        put_point(mut d, x + 12.0 * k, y + thick - whole(chance(seed * 50.0 + 2.0 * k + 1.0) * 2.0) * thick * 0.22)
+        d.push(if n + 1 < count { "L" } else { "Z" })
+    }
+    bf.svg"<path d='$d' fill='${look.fill}'/>"
+}

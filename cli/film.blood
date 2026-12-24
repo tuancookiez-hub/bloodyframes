@@ -1,7 +1,7 @@
 /// What every command shares: opening a scene file and drawing one of its frames at any size.
 namespace bloodyframes
 
-/// An open scene. Give `id` back to `script_close`.
+/// An open scene. Give `id` back to `scene_close`.
 priv struct Reel {
     id: u64,
     /// What another worker loads to get the same scene, even when its files change meanwhile.
@@ -22,7 +22,7 @@ priv fn folder_of(scene: str) -> str {
 /// A scene's fonts, pictures and sounds live in `media` beside the scene file.
 priv fn media_of(scene: str) -> str { "${folder_of(scene)}media" }
 
-/// A name for files made from a scene: `intro.jsx` gives `intro`, `hello/scene.jsx` gives `hello`.
+/// A name for files made from a scene: `intro.blood` gives `intro`, `hello/scene.blood` gives `hello`.
 priv fn name_of(scene: str) -> str {
     let path = scene.replace("\\", "/")
     let parts = path.split("/")
@@ -36,37 +36,49 @@ priv fn name_of(scene: str) -> str {
     name
 }
 
-/// A folder's name works in place of the `scene.jsx` or `scene.blood` inside it.
 priv fn scene_path(a: Args, how: str) -> str needs { std.sys.Fs } fails { SceneError } {
     if a.words.len() == 0 { fail SceneError { message: "Which scene? $how" } }
-    let given = a.words[0].replace("\\", "/")
-    for name in ["scene.jsx", "scene.blood"] {
-        let inside = if given.ends_with("/") { "$given$name" } else { "$given/$name" }
-        if std.sys.Fs.exists(inside) ?? false { return inside }
-    }
-    if !(std.sys.Fs.exists(given) ?? false) { fail SceneError { message: "There is no file $given" } }
-    given
+    scene_at(a.words[0])?
 }
 
-/// Loads the scene into engine `id`. On failure `script_files` still tells what was read.
-priv fn load_reel(id: u64, path: str, mut fonts: Fonts, m: Media) -> Reel needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+/// The scene file that `given` means: itself, or the `scene.blood` in the folder of that name.
+priv fn scene_at(given: str) -> str needs { std.sys.Fs } fails { SceneError } {
+    let path = given.replace("\\", "/")
+    let folder = if path.ends_with("/") { path.clone() } else { "$path/" }
+    if std.sys.Fs.exists("${folder}scene.blood") ?? false { return "${folder}scene.blood" }
+    // Films made before scenes were Blood.
+    let old = if std.sys.Fs.exists("${folder}scene.jsx") ?? false { "${folder}scene.jsx" } else { path.clone() }
+    for ending in [".jsx", ".js"] {
+        if old.ends_with(ending) { fail SceneError { message: "$old is written in JavaScript, and scenes are written in Blood now. `new NAME` makes a small one to start from" } }
+    }
+    let there: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    match there {
+        .None => { fail SceneError { message: "There is no file $path" } }
+        .Some(s) => if s.kind is .Dir { fail SceneError { message: "There is no scene.blood in $path" } }
+    }
+    if !path.ends_with(".blood") { fail SceneError { message: "$path is not a scene. A scene is a .blood file, or a folder with a scene.blood in it" } }
+    path
+}
+
+/// Loads the scene into engine `id`. On failure `scene_files` still tells what was read.
+priv fn load_reel(id: u64, path: str, mut fonts: Fonts, m: Media) -> Reel needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let run = loadable(path, m) catch { SceneError { message } => {
         // The files are watched all the same: one of them has the mistake.
-        script_watch(id, scene_sources(folder_of(path)))
+        scene_watch(id, scene_sources(folder_of(path)))
         fail SceneError { message }
     } }
     let info = scene_load(id, run, mut fonts, m)?
-    let times = script_timeline_with(id, { kind, args => scene_answer(mut fonts, m, kind, args) })?
-    Reel { id, run, info, times, files: script_files(id) }
+    let times = scene_timeline_with(id, { kind, args => scene_answer(mut fonts, m, kind, args) })?
+    Reel { id, run, info, times, files: scene_files(id) }
 }
 
 /// Opens a scene for a command: a mistake comes back as readable text.
-priv fn open_reel(path: str, mut fonts: Fonts, m: Media) -> Reel needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
-    let id = script_open()?
+priv fn open_reel(path: str, mut fonts: Fonts, m: Media) -> Reel needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let id = scene_open()?
     load_reel(id, path, mut fonts, m) catch {
         SceneError { message } => {
-            let why = explain(message, script_files(id), path)
-            script_close(id)
+            let why = explain(message, scene_files(id), path)
+            scene_close(id)
             fail SceneError { message: told(why) }
         }
     }
@@ -86,7 +98,7 @@ priv fn sized(doc: str, info: SceneInfo, w: u64, h: u64) -> str {
 }
 
 /// Draws frame `index` onto all of `p`, whatever its size.
-priv fn paint_frame(r: Reel, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter, index: u64) needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn paint_frame(r: Reel, mut fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter, index: u64) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     record_frame(r.id, r.info, index, mut fonts, mut clips, m, mut p)?
     p.flush()
 }

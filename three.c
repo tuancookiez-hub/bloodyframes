@@ -597,7 +597,7 @@ static int draw_mesh(const Mesh *o, const Moment *m, const Lists *l, int mirrore
     return 0;
 }
 
-static _Thread_local const float *sort_way, *sort_from;
+static _Thread_local const float *sort_way;
 static int nearer(const void *a, const void *b) {
     const float *p = a, *q = b;
     float x = 0, y = 0;

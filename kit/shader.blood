@@ -1,5 +1,5 @@
 /// Shaders: small programs that give every pixel its colour, run by the graphics card. The address of the picture holds the
-/// whole program and its values, the same as runtime/shaders.js writes for JSX. shade.c draws it.
+/// whole program and its values. shade.c draws it.
 namespace bf
 
 /// A shader, where it goes, and the values it gets:
@@ -9,6 +9,7 @@ namespace bf
 ///         .input("iChannel0", "photo.jpg")
 ///     bf.svg"${waves.image(f)}"
 ///
+/// Each of these gives a new shader and leaves the one before as it was, so one can be drawn with several values.
 /// iTime, iResolution and the other names of Shadertoy are set already. Giving one here replaces it.
 pub struct Shader {
     /// A file in `media`: GLSL with Shadertoy's `void mainImage(out vec4 color, in vec2 coord)`, or Skia's `half4 main(float2 coord)`.
@@ -44,20 +45,21 @@ pub enum Wrap { Auto, Clamp, Repeat }
 pub struct Reading { pub filter: Filter = .Auto, pub wrap: Wrap = .Auto }
 
 /// Gives a `uniform` its value. One that is left out has the value the shader gives it, or 0.
-pub fn Shader.number(move s: Shader, name: str, value: f64) -> Shader { with_uniform(move s, Uniform { name: name.clone(), values: [value] }) }
+pub fn Shader.number(s: Shader, name: str, value: f64) -> Shader { with_uniform(s.clone(), Uniform { name: name.clone(), values: [value] }) }
 
 /// The numbers of a vector, of a list, or of a matrix column by column.
-pub fn Shader.numbers(move s: Shader, name: str, values: Vec<f64>) -> Shader { with_uniform(move s, Uniform { name: name.clone(), values: values.clone() }) }
+pub fn Shader.numbers(s: Shader, name: str, values: Vec<f64>) -> Shader { with_uniform(s.clone(), Uniform { name: name.clone(), values: values.clone() }) }
 
 /// A colour for a `vec4`, or without its alpha for a `vec3`. Its parts arrive as 0 to 1.
-pub fn Shader.color(move s: Shader, name: str, value: Color) -> Shader { with_uniform(move s, Uniform { name: name.clone(), values: parts_of([value]), colors: true }) }
+pub fn Shader.color(s: Shader, name: str, value: Color) -> Shader { with_uniform(s.clone(), Uniform { name: name.clone(), values: parts_of([value]), colors: true }) }
 
 /// The colours of a list.
-pub fn Shader.colors(move s: Shader, name: str, values: Vec<Color>) -> Shader { with_uniform(move s, Uniform { name: name.clone(), values: parts_of(values), colors: true }) }
+pub fn Shader.colors(s: Shader, name: str, values: Vec<Color>) -> Shader { with_uniform(s.clone(), Uniform { name: name.clone(), values: parts_of(values), colors: true }) }
 
 /// A picture for a `sampler2D` such as iChannel0: a file in `media`, or the `href` of a clip or of another shader. How it is read
 /// can follow: `.input("iChannel0", "photo.jpg", filter: .Nearest)`.
-pub fn Shader.input(move s: Shader, name: str, picture: str, how: Reading = Reading {}) -> Shader {
+pub fn Shader.input(s: Shader, name: str, picture: str, how: Reading = Reading {}) -> Shader {
+    let s = s.clone()
     s.inputs.retain { i => i.name != name }
     s.inputs.push(Input { name: name.clone(), picture: picture.clone(), how: how.clone() })
     s

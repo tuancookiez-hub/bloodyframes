@@ -39,5 +39,5 @@ test "sound becomes 16-bit samples, clipped, silence exactly zero" {
 test "progress is found in what render says" {
     assert last_percent("") == 0
     assert last_percent("10% done, about 9 s left\n40% done, about 5 s left\n") == 40
-    assert unprogressed("40% done, about 5 s left\nscene.jsx, line 3: oops\n") == "scene.jsx, line 3: oops"
+    assert unprogressed("40% done, about 5 s left\nscene.blood, line 3: oops\n") == "scene.blood, line 3: oops"
 }

@@ -1,0 +1,42 @@
+/// Two scenes: words on a spring with a line as long as they are, and dots that open from the middle outwards.
+namespace scene
+
+pub fn film() -> bf.Film {
+    bf.Film {
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        background: "#0a0a0a",
+        scenes: [bf.Scene { name: "Hello", seconds: 3.0 }, bf.Scene { name: "Dots", seconds: 2.5 }],
+    }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    if f.scene == "Hello" { hello(f) } else { dots(f) }
+}
+
+/// Measuring text is a question for the renderer, so this needs it, and so does `draw`, which calls this.
+fn hello(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let title = bf.Font { size: 160.0, weight: 700 }
+    let y = f.animate([bf.Step { at: 0.2, from: 1300.0, to: 580.0, ease: .Spring { mass: 1.0, stiffness: 120.0, damping: 14.0 } }])
+    // The line under the words is as long as they are.
+    let line = f.move_to(1.0, 1.8, 0.0, title.width("Hello from Blood"))
+    bf.svg"""
+    <text x="160" y="$y" $title fill="#e3e1dd">Hello from Blood</text>
+    <rect x="160" y="${y + 44.0}" width="$line" height="14" fill="#dc1f3a"/>
+    """
+}
+
+fn dots(f: bf.Frame) -> bf.Svg {
+    let all: Vec<bf.Svg> = [dot(f, n) for n in 0..144]
+    bf.svg"$all"
+}
+
+/// One of 16 by 9 dots. They open from the middle outwards.
+fn dot(f: bf.Frame, n: u64) -> bf.Svg {
+    let (x, y) = ((n % 16 * 120 + 60).to_f64(), (n / 16 * 120 + 60).to_f64())
+    let away = (x - 960.0).hypot(y - 540.0) / 1100.0
+    let r = f.move_to(away, away + 0.6, 0.0, 44.0)
+    let fill = bf.hex("#dc1f3a").mix(bf.hex("#e3e1dd"), away)
+    bf.svg"<circle cx='$x' cy='$y' r='$r' fill='$fill'/>"
+}

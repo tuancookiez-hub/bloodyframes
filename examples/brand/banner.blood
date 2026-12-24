@@ -1,0 +1,161 @@
+/// The README banner. Eight seconds that end where they begin: letters bleed into empty frames, and each frame becomes one picture
+/// of a run.
+namespace banner
+
+pub fn film() -> bf.Film { wide().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg { wide().draw(f) }
+
+fn wide() -> Layout {
+    Layout {
+        width: 1280, height: 532, lines: ["BLOODYFRAMES"], size: 172.0, top: 34.0, leading: 0.0, text: 29.0,
+        strip: Strip { count: 6, x: 40.0, y: 300.0, wide: 188.0, high: 112.0, gap: 14.4 },
+        tagline: [Tagline { y: 502.0, parts: [.Plain("videos from "), .Key("CODE"), .Plain(". save the file, "), .Key("SEE IT"), .Plain(". checked before it is drawn.")] }],
+    }
+}
+
+/// Where everything stands, so that the wide and the narrow banner share the rest.
+pub struct Layout {
+    pub width: u64,
+    pub height: u64,
+    pub lines: Vec<str>,
+    pub size: f64,
+    pub top: f64,
+    /// From one line of letters to the next.
+    pub leading: f64,
+    /// The size of the small text.
+    pub text: f64,
+    pub strip: Strip,
+    pub tagline: Vec<Tagline>,
+}
+/// The frames that the letters bleed into.
+@derive(Copy)
+pub struct Strip { pub count: u64, pub x: f64, pub y: f64, pub wide: f64, pub high: f64, pub gap: f64 }
+pub struct Tagline { pub y: f64, pub parts: Vec<Words> }
+/// Words, or a key word on a red label.
+pub enum Words { Plain(str), Key(str) }
+
+const LOOP: f64 = 8.0
+/// How long a picture stays before its frame runs empty.
+const HOLD: f64 = 5.4
+
+struct Drop { x: f64, long: f64, lands: f64, r: f64 }
+
+fn wrap(t: f64) -> f64 { (t % LOOP + LOOP) % LOOP }
+fn Strip.left(s: Strip, n: u64) -> f64 { s.x + n.to_f64() * (s.wide + s.gap) }
+
+pub fn Layout.film(l: Layout) -> bf.Film { bf.Film { width: l.width, height: l.height, fps: 20, seconds: LOOP, background: brand.GROUND } }
+
+pub fn Layout.draw(l: Layout, f: bf.Frame) -> bf.Svg {
+    let (s, size, t) = (l.strip, l.size, f.seconds)
+    let turn = t / LOOP * std.f64.TAU
+    let bottom = l.top + (l.lines.len() - 1).to_f64() * l.leading + size
+    let floor = s.y + s.high - 8.0
+    let p = brand.pool(0.0, 0.0, l.width.to_f64(), s.y + s.high, 3.0)
+    for n in 0..l.lines.len() { p.letters(l.lines[n], s.x - 6.0, l.top + n.to_f64() * l.leading + size, size, size * 0.022) }
+
+    // Everything hangs from the letters alone, so the places are looked up before anything wet joins them.
+    let drops: Vec<Drop> = []
+    for n in 0..s.count {
+        let k = n.to_f64()
+        let x = hang(p, s.left(n) + s.wide / 2.0, s.wide, bottom, size)
+        drops.push(Drop { x, long: size * (0.24 + 0.14 * brand.chance(k + 3.0)), lands: (k + 0.5) * LOOP / s.count.to_f64(), r: size * (0.05 + 0.014 * brand.chance(k + 40.0)) })
+    }
+    let beads: Vec<(f64, f64)> = []
+    for n in 0..s.count * 2 {
+        let x = hang(p, s.x + (n.to_f64() + 0.12) * (s.wide + s.gap) / 2.0, s.wide, bottom, size)
+        let free = true
+        for d in drops { if (d.x - x).abs() <= 24.0 { free = false } }
+        if free { beads.push((x, n.to_f64())) }
+    }
+    for b in beads {
+        let (x, k) = b
+        let long = brand.chance(k + 9.0)
+        let reach = 5.0 + 30.0 * long * long + 5.0 * (turn + k * 1.7).sin()
+        p.ball(x, bottom + reach - 4.0, 4.0 + 2.0 * brand.chance(k + 2.0), 2.0 + reach / 8.0, 9.0)
+    }
+    let lets_go: f64 = 2.6
+    let newest: u64 = 0
+    for n in 0..s.count {
+        let (x, long, lands, r) = (drops[n].x, drops[n].long, drops[n].lands, drops[n].r)
+        let fall = brand.fall_time(floor - bottom - long)
+        p.drip(x, bottom - 5.0, wrap(t - lands + fall + lets_go), r: r, long: long + 5.0, lets_go: lets_go, floor: floor)
+        if wrap(t - lands) < wrap(t - drops[newest].lands) { newest = n }
+    }
+
+    let (empty, pictures, names): (Vec<bf.Svg>, Vec<bf.Svg>, Vec<bf.Svg>) = ([], [], [])
+    for n in 0..s.count {
+        empty.push(brand.hatched(s.left(n), s.y, s.wide, s.high))
+        pictures.push(picture(s, n, wrap(t - drops[n].lands), drops[n].x))
+        names.push(brand.mono("frame $n", s.left(n) + 1.0, s.y + s.high + l.text * 0.98, size: l.text * 0.68, fill: if n == newest { brand.LIGHT } else { brand.QUIET }))
+    }
+    let letters = p.wet_rippled(size * 0.1, 5.0) { x, y =>
+        2.4 * (x * 0.045 + y * 0.012 + turn.sin()).sin() * (y * 0.03 + x * 0.01 - turn).sin() + 1.5 * (x * 0.09 - y * 0.02 + turn).sin()
+    }
+    let mark = brand.rough(s.left(newest), s.y + s.high + l.text * 1.2, l.text * 0.68 * 4.2, thick: 4.0, seed: newest.to_f64() + 1.0)
+    bf.svg"$empty$pictures$letters$names$mark${l.words()}"
+}
+
+fn Layout.words(l: Layout) -> Vec<bf.Svg> {
+    let out: Vec<bf.Svg> = []
+    for line in l.tagline {
+        let x = l.strip.x
+        for n in 0..line.parts.len() {
+            match line.parts[n] {
+                .Plain(words) => {
+                    out.push(brand.mono(words, x, line.y, size: l.text))
+                    x += words.len().to_f64() * l.text * 0.6
+                }
+                .Key(words) => {
+                    out.push(brand.label(words, x + l.text * 0.2, line.y, size: l.text, seed: n.to_f64() + line.y))
+                    x += brand.label_width(words, l.text) - l.text * 0.14
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The nearest foot of a letter to `x`, no further away than `most`.
+fn hang(p: brand.Pool, x: f64, most: f64, bottom: f64, size: f64) -> f64 {
+    let away: f64 = 0.0
+    while away < most {
+        for at in [x - away, x + away] {
+            let solid = true
+            for side in [0.0f64, -7.0, 7.0] { if p.edge(at + side, bottom - size * 0.08, bottom + 4.0) is .None { solid = false; break } }
+            if solid { return at }
+        }
+        away += 3.0
+    }
+    x
+}
+
+/// Frame `n` of the strip, `age` seconds after its drop has landed at `drop`: it fills, shows a runner and runs empty again.
+fn picture(s: Strip, n: u64, age: f64, drop: f64) -> bf.Svg {
+    let (x, y, k) = (s.left(n), s.y, n.to_f64())
+    let full = if age < HOLD { brand.ramp(age, 0.0, 0.75) } else { 1.0 - brand.ramp(age, HOLD, HOLD + 1.1) }
+    let p = brand.pool(x - 8.0, y - 24.0, s.wide + 16.0, s.high + 36.0, 3.0)
+    let ground = bf.empty()
+    if full > 0.0 {
+        p.box(x, y, s.wide, s.high, 5.0)
+        let swing = (std.f64.PI * full).sin() * 7.0 + 0.8
+        p.level(x - 8.0, y - 24.0, x + s.wide + 8.0, y + s.high + 12.0) { at => y + s.high * (1.0 - full) - 9.0 * full + swing * (at * 0.07 + age * 9.0).sin() }
+        // The film inside the frames: half a stride, which is enough to run for ever. It is pressed in once the frame is full.
+        let open = brand.ramp(age, 0.6, 1.05) * (if age < HOLD { 1.0 } else { 1.0 - brand.ramp(age, HOLD, HOLD + 0.25) })
+        if open > 0.0 {
+            let shape = brand.pool(x - 8.0, y - 24.0, s.wide + 16.0, s.high + 36.0, 3.0)
+            let count = s.count.to_f64()
+            shape.runner(x + s.wide * (0.36 + 0.28 * k / (count - 1.0)), y + s.high * 0.9, s.high * 0.8, k / count / 2.0)
+            for i in 0..shape.depth.len() { shape.depth[i] = (shape.depth[i].to_f64() - 9.0 * (1.0 - open)).to_f32() }
+            p.carve(shape)
+        }
+        ground = bf.svg"<rect x='${x + 1.0}' y='${y + s.high * (1.0 - full) + 12.0}' width='${s.wide - 2.0}' height='${std.f64.max(0.0, s.high * full - 13.0)}' fill='${brand.GROUND}'/>"
+    }
+    if age < 0.5 {
+        for i in 0u64..6 {
+            let (side, up) = ((brand.chance(k * 9.0 + i.to_f64()) - 0.5) * 190.0, 150.0 + 130.0 * brand.chance(k * 7.0 + i.to_f64() + 5.0))
+            p.ball(brand.clamp(drop + side * age, x + 8.0, x + s.wide - 8.0), y + s.high - 6.0 - up * age + 700.0 * age * age, 4.5 * (1.0 - age * 1.6), 0.0, 4.0)
+        }
+    }
+    let wet = p.wet_rippled(11.0, 5.0) { px, py => 0.9 * (px * 0.06 + py * 0.03 + age * std.f64.PI).sin() * brand.ramp(age, 0.0, 1.0) }
+    bf.svg"$ground$wet"
+}

@@ -1,0 +1,242 @@
+/// The kinds of mistakes in a scene that need more than one sentence, for `told_plainly` in scene_told.blood. Each gives the
+/// compiler's own words, or an empty text, when it does not know better.
+namespace bloodyframes
+
+priv fn told_between(text: str, from: str, to: str) -> str {
+    let at = text.find(from) ?? { return "" }
+    let start = at + from.len()
+    text[start..text.find_from(to, start) ?? text.len()].clone()
+}
+
+/// The number of a line in a text that ends there.
+priv fn told_line(before: str) -> u64 { before.count("\n") + 1 }
+
+/// A mistake outside of the scene's files, which is about its `film` or `draw`.
+priv fn told_outside(first: str, folder: str, parts: Vec<(str, str)>) -> str {
+    if first.contains("service_wiring") { return "The only thing `film` and `draw` can need is `bf.Renderer`. Files in media are read with `bf.read`" }
+    let space = ""
+    for p in parts { if p.0 == "bf_out.blood" { space = told_between(p.1, "bf.ready(", ".film()") } }
+    let line = told_between(first, "bf_out.blood:", ":")
+    for (name, wanted, does) in [("film", "pub fn film() -> bf.Film", "It says how large and how long the film is"), ("draw", "pub fn draw(f: bf.Frame) -> bf.Svg", "It gives the picture of each frame")] {
+        let called = first.contains("$space.$name is not bound")
+        let there: Vec<(str, str, u64)> = []
+        for p in parts {
+            if p.0.starts_with("bf_") { continue }
+            for at in [p.1.find("\nfn $name(") ?? p.1.len(), p.1.find("\npub fn $name(") ?? p.1.len()] { if at < p.1.len() { there.push((namespace_in(p.1), p.0.clone(), told_line(p.1[0..at + 1]))) } }
+        }
+        if called {
+            for t in there { if t.0 != space { return "This `$name` is in the namespace `${t.0}`, and the scene file is in `$space`. Write the same namespace in both files\nat $folder${t.1}:${t.2}" } }
+            return "The scene has no `$name`. $does: `$wanted { ... }`"
+        }
+        // The line of bf_out.blood that calls it.
+        let calls = false
+        for p in parts { if p.0 == "bf_out.blood" { let lines = p.1.lines(); let n = std.text.parse_u64(line) ?? 0; calls = n > 0 && n <= lines.len() && lines[n - 1].contains("$space.$name(") } }
+        if calls { for t in there { if t.0 == space { return "`$name` has to begin with `$wanted`\nat $folder${t.1}:${t.2}" } } }
+    }
+    "The scene file needs `pub fn film() -> bf.Film` and `pub fn draw(f: bf.Frame) -> bf.Svg`"
+}
+
+/// `let` before the value, with nothing in between: the name that is given to it.
+priv fn told_let(before: str) -> str {
+    let line = before[before.rfind("\n") ?? 0..before.len()].trim().clone()
+    if !line.starts_with("let ") || !line.ends_with("=") { return "" }
+    let name = line[4..line.len() - 1].trim().clone()
+    for i in 0..name.len() { if !told_letter(name.byte(i)) { return "" } }
+    name
+}
+
+/// The enum of the kit that has a choice `name`, such as `bf.Easing` for `EaseOut`.
+priv fn told_choice(name: str, parts: Vec<(str, str)>) -> str {
+    for p in parts {
+        if !p.0.starts_with("bf_kit") { continue }
+        for piece in p.1.split("\npub enum ")[1..].to_vec() {
+            let kind = piece[0..piece.find(" ") ?? 0].clone()
+            if kind != "" && told_fields(kind, [p.clone()]).contains(name) { return "${namespace_in(p.1)}.$kind" }
+        }
+    }
+    ""
+}
+
+/// What the kit's or the scene's type `kind` can do: `Frame` has `move_to`, `animate` and so on.
+priv fn told_methods(kind: str, parts: Vec<(str, str)>) -> Vec<str> {
+    let dot = kind.find(".") ?? { return [] }
+    let (space, name) = (kind[0..dot].clone(), kind[dot + 1..kind.len()].clone())
+    let out: Vec<str> = []
+    for p in parts {
+        if namespace_in(p.1) != space { continue }
+        for line in p.1.lines() {
+            if !line.starts_with("pub fn $name.") { continue }
+            let word = line[8 + name.len()..line.len()]
+            let end: u64 = 0
+            while end < word.len() && told_letter(word.byte(end)) { end += 1 }
+            if !out.contains(word[0..end]) { out.push(word[0..end].clone()) }
+        }
+    }
+    out
+}
+
+/// The one of `names` that looks like `name`.
+priv fn told_near(name: str, names: Vec<str>) -> str {
+    let (best, least): (str, u64) = ("", 1000)
+    for n in names {
+        // The first letter is seldom the wrong one: a cube is no tube.
+        if n == "" || name == "" || n.lower().byte(0) != name.lower().byte(0) { continue }
+        let away = place_changes(name.lower(), n.lower())
+        if away < least { least = away; best = n.clone() } else if away == least && n != best { best = "" }
+    }
+    if least <= 1 + name.len() / 5 && least * 2 < name.len() { best } else { "" }
+}
+
+/// Every name that `let`, `fn`, `const` and `for` give in a scene file.
+priv fn told_given(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let before = ""
+    for w in text.replace("\n", " ").replace("(", " ").replace(":", " ").replace("{", " ").replace("[", " ").split(" ") {
+        if " let fn const for ".contains(" $before ") && w != "" { out.push(w.clone()) }
+        if w != "" { before = w.clone() }
+    }
+    out
+}
+
+/// `sin` of `std.f64.sin`.
+priv fn told_last(name: str) -> str { let parts = name.split("."); parts[parts.len() - 1].clone() }
+
+/// `NAME is not bound; did you mean A or B?`, or only the name.
+priv fn told_unbound(what: str, before: str, after: str, parts: Vec<(str, str)>) -> str {
+    let text = what[(what.find(": ") ?? 0) + 2..what.len()].clone()
+    let name = text[0..text.find(" is not bound") ?? text.len()].clone()
+    let last = told_last(name)
+    if name == "bf.svg" && after.starts_with("bf.svg(") { return "A picture is written without brackets: bf.svg\"<g/>\". A string that holds SVG already goes in with bf.raw(text)" }
+    if " print println printf echo console console.log ".contains(" $name ") { return "There is no `$name`. bf.say(\"words\") prints a line, in a function with `needs { bf.Renderer }`" }
+    if name == "Math" { return "There is no `Math`. A number does it itself, as in x.sin() or x.sqrt(), the rest is in std.f64: std.f64.PI, std.f64.max(a, b)" }
+    let meant: Vec<str> = []
+    for w in told_between(text, "did you mean ", "?").replace(", ", " or ").split(" or ") { if w != "" && !w.starts_with("std.f32.") && told_last(w).lower() == last.lower() { meant.push(w.clone()) } }
+    let near = told_near(name, told_given("$before$after"))
+    if meant.len() > 0 {
+        for p in parts {
+            let space = namespace_in(p.1)
+            if !p.0.starts_with("bf_") && meant[0] == "$space.$last" { return "`$name` is in the namespace `$space`. Write ${meant[0]}, or give both files the same namespace" }
+        }
+        return "There is no `$name` here. Did you mean ${std.text.join(meant, " or ")}?"
+    }
+    let kind = if name.contains(".") { "" } else { told_choice(name, parts) }
+    if kind != "" { return "`$name` is one of the choices of $kind. Write it with a point in front: .$name" }
+    if near != "" { return "There is no `$name` here. Did you mean `$near`?" }
+    let more = if text.contains("for a literal `$$`") { ". For the sign itself, write $$$$ in the text" } else { "" }
+    "There is no `$name` here$more"
+}
+
+/// `use of moved value `x` ... — `.clone()` `x` before moving it`, with the place where it went on a later line.
+priv fn told_moved(what: str, said: str, parts: Vec<(str, str)>) -> str {
+    let name = told_between(what, "moved value `", "`")
+    let mark = said.find(": `$name` moved here") ?? { return what.clone() }
+    let place = said[(said[0..mark].rfind(" at ") ?? 0) + 4..mark].clone().split(":")
+    if name == "" || place.len() < 3 { return what.clone() }
+    let around: (str, str) = ("", "")
+    for p in parts { if p.0 == place[0] { around = told_place(p.1, place[1], place[2].split(" ")[0]) } }
+    let line = "line ${place[1]}"
+    if around.0.ends_with(".add(") { return "`$name` belongs to the 3D scene since $line. `let n = scene.add($name)` gives its number, and scene.nodes[n] is the way to it. To add the same thing twice, write .add($name.clone()) the first time" }
+    if !what.contains(".clone()") { return "`$name` was handed over in $line, and is gone after that: $what" }
+    "`$name` was handed over in $line, and is gone after that. Write $name.clone() there, which hands over a copy"
+}
+
+/// Something that a type does not have, or that a picture cannot show.
+priv fn told_missing(code: str, what: str, before: str, after: str, parts: Vec<(str, str)>) -> str {
+    let kind = what[(what[0..what.rfind("`") ?? 0].rfind("`") ?? 0) + 1..what.rfind("`") ?? 0].clone()
+    if what.contains("of the required trait for `") && after.starts_with("bf.svg\"") {
+        let how = if kind == "bool" { "true and false cannot stand in a picture. Choose what to write: $${if on { \"red\" } else { \"none\" }}" }
+            else if kind.contains("str") && (kind.starts_with("std.Vec<") || kind.starts_with("[")) { "A list of texts cannot stand in a picture. Join them with $${std.text.join(names, \", \")}, or make a picture of each: $${[bf.svg\"<text>$$n</text>\" for n in names]}" }
+            else if kind.starts_with("[bf.Svg;") { "This list has a fixed length. Say that it is a list of pictures: `let all: Vec<bf.Svg> = [...]`" }
+            else if kind == "bf.Clip" { "A clip has an address for each frame: <image href='$${clip.href(f)}' .../>" }
+            else if kind == "bf.Shader" { "A shader has a picture for each frame: $${shader.image(f)}" }
+            else if kind == "bf3.Scene" { "A 3D scene is seen through a camera: $${scene.image(f, camera)}" }
+            else { "A `$kind` cannot stand in a picture. Text, numbers, colours and pictures can, and lists of pictures" }
+        return how
+    }
+    if what.contains("no impl of `std.Json` for `") && !kind.starts_with("std.") { return "`$kind` cannot be read from JSON yet. Write @derive(std.Json) in the line above its `struct`" }
+    if what.contains("no method `.enumerate`") { return "There is no .enumerate(). Count instead: `for i in 0..names.len()`, and take names[i]" }
+    if what.contains("no `length` field") || what.contains("no method `.length`") || what.contains("no method `.size`") { return "How many there are is told by .len()" }
+    let name = told_between(what, if code == "dot call" { "no method `." } else { "no trait impl providing `" }, "`")
+    if name == "" { return "" }
+    let all = told_methods(kind, parts)
+    if all.len() == 0 { return "" }
+    let near = told_near(name, all)
+    "$kind has no `$name`. ${if near == "" { "" } else { "Did you mean `$near`? " }}It has ${std.text.join(all, ", ")}"
+}
+
+/// What to write when the text cannot be read as Blood at all.
+priv fn told_syntax(code: str, what: str, before: str, after: str) -> str {
+    let words = what[(what.find(": ") ?? 0) + 2..what.len()].clone()
+    if code == "unterminated string" {
+        if after.starts_with("\"\"\"") { return "This text is not closed. It ends with \"\"\" on a line of its own" }
+        return "This text is not closed: a \" is missing at its end. A text of several lines begins and ends with \"\"\""
+    }
+    if code == "unclosed delimiter" { return "A closing bracket is missing somewhere after this one: $words" }
+    if words == "expected line break after block string opener" { return "After \"\"\" a new line has to begin. For a picture in one line write bf.svg\"...\"" }
+    let line = before[before.rfind("\n") ?? 0..before.len()].clone()
+    if line.contains("svg\"") && line.ends_with("\"") && !line.contains("\"\"\"") && after.len() > 0 && told_letter(after.byte(0)) {
+        return "The text ends at the \" before this. Inside of bf.svg\"...\" write ' in place of \", or begin and end with \"\"\""
+    }
+    if words.starts_with("duplicate field `") { return "The field `${told_between(words, "`", "`")}` is written twice" }
+    if words == "unsupported item" && after.starts_with("}") { return "This } closes nothing: there is one too many" }
+    if words.starts_with("expected comma") && after.trim().starts_with("=") { return "The value of a field comes after a colon, not after =" }
+    if words.starts_with("expected comma") { return "Something is missing or too much before this, perhaps a comma: $words" }
+    words
+}
+
+/// Values of the wrong kind.
+priv fn told_mismatch(what: str, before: str, after: str, parts: Vec<(str, str)>) -> str {
+    let (wanted, found) = (told_between(what, "expected `", "`"), told_between(what, "found `", "`"))
+    if found.starts_with("?") {
+        let points = if (after.starts_with("[") || before.ends_with("[")) && before.contains("bf3.") { ". A point or a direction in 3D is written bf3.vec3(0.0, 1.0, 0.0)" } else { "" }
+        return "It is open of what kind this is. Say it where it is made, as in `let all: Vec<bf.Svg> = []`$points"
+    }
+    if wanted == "" && found == "" {
+        if !after.starts_with("\"") { return "This value is not of the kind that is needed here" }
+        let word = told_between(after, "\"", "\"")
+        let kind = told_choice(word, parts)
+        return if kind == "" { "A text does not fit here" } else { "A text does not fit here. If `$word` of $kind is meant, write .$word without quotes" }
+    }
+    if wanted == "" || found == "" { return "" }
+    if found == "()" { return "A `$wanted` is needed here, and this gives nothing. What a function gives is its last line, without `let` in front, and an `if` there needs an `else`" }
+    if wanted == "std.Vec<$found>" { return "A list is needed here. Put [ ] around it" }
+    if wanted == "bf.Track" && found == "str" { return "A sound is written bf.Track { file: \"music.mp3\" }" }
+    if wanted == "bf.Scene" && found == "str" { return "A scene is written bf.Scene { name: \"Intro\", seconds: 2.0 }" }
+    if wanted == "str" && found == "bf.Color" { return "This colour is written as text, \"#ffd166\", without bf.hex" }
+    if wanted == "bf.Color" && found == "str" { return "This colour is written bf.hex(\"#ffd166\")" }
+    if wanted == "str" && !found.contains(".") { return "A text is needed here, and this is a `$found`. A number becomes one in quotes: \"$$x\"" }
+    if what.contains("bf.Svg`, found `str`") || (told_number_kind(wanted) && told_number_kind(found)) { return "" }
+    "A `$wanted` is needed here, and this is a `$found`"
+}
+
+priv fn told_number_kind(name: str) -> bool { " f64 f32 u64 u32 u8 i64 i32 ".contains(" $name ") }
+
+/// How the function is written that is called where `after` begins, when that is plain to see.
+priv fn told_signature(after: str, parts: Vec<(str, str)>) -> str {
+    let open: u64 = 0
+    while open < after.len() && (told_letter(after.byte(open)) || after.byte(open) == '.') { open += 1 }
+    if open == after.len() || after.byte(open) != '(' { return "" }
+    let (end, depth): (u64, u64) = (open, 0)
+    while end < after.len() {
+        if after.byte(end) == '(' { depth += 1 }
+        if after.byte(end) == ')' { depth -= 1; if depth == 0 { break } }
+        end += 1
+    }
+    // With another call behind it, that one can be meant.
+    if end + 1 >= after.len() || after.byte(end + 1) == '.' { return "" }
+    let (name, method) = (told_last(after[0..open].clone()), after[0..open].contains("."))
+    let (found, out): (u64, str) = (0, "")
+    for p in parts {
+        for line in p.1.lines() {
+            let at = line.find("fn ") ?? line.len()
+            if line.starts_with("///") || at > 9 || at == line.len() { continue }
+            let head = line[at + 3..line.find("(") ?? line.len()]
+            if head != name && !(method && head.ends_with(".$name")) { continue }
+            let to = line.find(") ->") ?? { return "" }
+            found += 1
+            let self_too = if head == name { "" } else { ", where the first is what stands before the point" }
+            out = "$name${line[line.find("(") ?? to..to]})$self_too"
+        }
+    }
+    if found == 1 { out } else { "" }
+}

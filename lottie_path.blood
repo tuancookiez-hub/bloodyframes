@@ -1,0 +1,325 @@
+/// Outlines of a Lottie file: the ready-made shapes, how they are written, and what trims and other modifiers do to them.
+namespace bloodyframes
+
+/// The length of a handle that makes a quarter of a circle.
+priv const LOTTIE_ROUND: f64 = 0.5519
+
+/// The steps a curve is measured in.
+priv const LOTTIE_TABLE: u64 = 32
+
+/// From one corner to the next: the corner, its handle, the handle of the next, the next.
+@derive(Copy)
+priv struct LottiePiece { x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64, x4: f64, y4: f64, length: f64, straight: bool }
+
+/// Six numbers for every corner: the corner, the handle that leaves it, the handle that arrives. The rest is empty until the path
+/// is measured.
+priv struct LottiePath {
+    closed: bool,
+    p: Vec<f64>,
+    measured: bool = false,
+    length: f64 = 0.0,
+    pieces: Vec<LottiePiece> = [],
+    /// How far along its curve each piece is after every step, 33 numbers for each piece.
+    table: Vec<f64> = [],
+}
+
+/// Appends corners given as pairs of numbers, moved by `at`.
+priv fn lottie_corners(at: LottieSpot, pairs: Vec<f64>) -> LottiePath {
+    let p = Vec.with_capacity<f64>(pairs.len())
+    for i in 0..pairs.len() { p.push(pairs[i] + (if i % 2 == 0 { at.x } else { at.y })) }
+    LottiePath { closed: true, p }
+}
+
+priv fn lottie_rectangle(at: LottieSpot, size: LottieSpot, r: f64) -> LottiePath {
+    let (a, b) = (size.x / 2.0, size.y / 2.0)
+    let round = std.f64.max(0.0, std.f64.min(a, std.f64.min(b, r)))
+    let k = round * (1.0 - LOTTIE_ROUND)
+    if round == 0.0 { return lottie_corners(at, [a, -b, a, -b, a, -b, a, b, a, b, a, b, -a, b, -a, b, -a, b, -a, -b, -a, -b, -a, -b]) }
+    lottie_corners(at, [
+        a, round - b, a, round - b, a, k - b,
+        a, b - round, a, b - k, a, b - round,
+        a - round, b, a - round, b, a - k, b,
+        round - a, b, k - a, b, round - a, b,
+        -a, b - round, -a, b - round, -a, b - k,
+        -a, round - b, -a, k - b, -a, round - b,
+        round - a, -b, round - a, -b, k - a, -b,
+        a - round, -b, a - k, -b, a - round, -b,
+    ])
+}
+
+priv fn lottie_ellipse(at: LottieSpot, size: LottieSpot) -> LottiePath {
+    let (x, y, a, b) = (at.x, at.y, size.x / 2.0, size.y / 2.0)
+    let (k, l) = (a * LOTTIE_ROUND, b * LOTTIE_ROUND)
+    LottiePath { closed: true, p: [
+        x, y - b, x + k, y - b, x - k, y - b,
+        x + a, y, x + a, y + l, x + a, y - l,
+        x, y + b, x - k, y + b, x + k, y + b,
+        x - a, y, x - a, y - l, x - a, y + l,
+    ] }
+}
+
+/// A star, or with `pointed` false a polygon, which has only the outer corners. Roundness is in percent.
+priv fn lottie_star(pointed: bool, at: LottieSpot, points: f64, turn: f64, outer: f64, outer_round: f64, inner: f64, inner_round: f64) -> LottiePath {
+    let count = points.floor() * (if pointed { 2.0 } else { 1.0 })
+    let p: Vec<f64> = []
+    // Nobody counts so many corners, and a broken file must not fill the memory.
+    let total = if count > 0.0 && count < 100000.0 { count.to_u64() } else { 0 }
+    for n in 0..total {
+        let within = pointed && n % 2 == 1
+        let (r, round) = (if within { inner } else { outer }, (if within { inner_round } else { outer_round }) / 100.0)
+        let reach = 2.0 * LOTTIE_PI * r / (count * (if pointed { 2.0 } else { 4.0 })) * round
+        let angle = turn * LOTTIE_RAD - LOTTIE_PI / 2.0 + n.to_f64() * (2.0 * LOTTIE_PI / count)
+        let (cos, sin) = (angle.cos(), angle.sin())
+        let (x, y) = (at.x + r * cos, at.y + r * sin)
+        for v in [x, y, x - sin * reach, y + cos * reach, x + sin * reach, y - cos * reach] { p.push(v) }
+    }
+    LottiePath { closed: true, p }
+}
+
+/// The same outline walked the other way.
+priv fn lottie_backwards(path: LottiePath) -> LottiePath {
+    let p = path.p
+    let size = p.len()
+    let out = Vec.with_capacity<f64>(size)
+    let n: u64 = 0
+    while n < size {
+        let at = if n == 0 { 0 } else { size - n }
+        for v in [p[at], p[at + 1], p[at + 4], p[at + 5], p[at + 2], p[at + 3]] { out.push(v) }
+        n += 6
+    }
+    LottiePath { closed: path.closed, p: out }
+}
+
+/// A corner as it is written, in thousandths.
+@derive(Copy)
+priv struct LottieCorner { x: i64, y: i64, ox: i64, oy: i64, ix: i64, iy: i64 }
+
+priv fn lottie_corner(p: Vec<f64>, n: u64, moved: bool, m: LottieMatrix) -> LottieCorner {
+    let (x, y, ox, oy, ix, iy) = (p[n], p[n + 1], p[n + 2], p[n + 3], p[n + 4], p[n + 5])
+    if moved {
+        return LottieCorner {
+            x: lottie_thousandths(m.a * x + m.c * y + m.e), y: lottie_thousandths(m.b * x + m.d * y + m.f),
+            ox: lottie_thousandths(m.a * ox + m.c * oy + m.e), oy: lottie_thousandths(m.b * ox + m.d * oy + m.f),
+            ix: lottie_thousandths(m.a * ix + m.c * iy + m.e), iy: lottie_thousandths(m.b * ix + m.d * iy + m.f),
+        }
+    }
+    LottieCorner { x: lottie_thousandths(x), y: lottie_thousandths(y), ox: lottie_thousandths(ox), oy: lottie_thousandths(oy), ix: lottie_thousandths(ix), iy: lottie_thousandths(iy) }
+}
+
+priv fn lottie_push_pair(mut out: str, x: i64, y: i64) {
+    lottie_push_parts(mut out, x, 1000)
+    out.push(" ")
+    lottie_push_parts(mut out, y, 1000)
+}
+
+priv fn lottie_push_side(mut out: str, a: LottieCorner, b: LottieCorner) {
+    out.push("C")
+    lottie_push_pair(mut out, a.ox, a.oy)
+    out.push(" ")
+    lottie_push_pair(mut out, b.ix, b.iy)
+    out.push(" ")
+    lottie_push_pair(mut out, b.x, b.y)
+}
+
+/// Whether the side between two corners has no handles.
+priv fn lottie_bare(a: LottieCorner, b: LottieCorner) -> bool { a.x == a.ox && a.y == a.oy && b.x == b.ix && b.y == b.iy }
+
+/// Appends `path`, seen through `m`, as SVG path data.
+priv fn lottie_trace(mut out: str, path: LottiePath, m: Option<LottieMatrix>) {
+    let size = path.p.len()
+    if size < 6 { return }
+    let (moved, by) = match m { .Some(by) => (true, by), .None => (false, lottie_same()) }
+    let first = lottie_corner(path.p, 0, moved, by)
+    let last = first
+    out.push("M")
+    lottie_push_pair(mut out, first.x, first.y)
+    let n: u64 = 6
+    while n < size {
+        let next = lottie_corner(path.p, n, moved, by)
+        if lottie_bare(last, next) { out.push("L"); lottie_push_pair(mut out, next.x, next.y) } else { lottie_push_side(mut out, last, next) }
+        last = next
+        n += 6
+    }
+    if path.closed {
+        if !lottie_bare(last, first) { lottie_push_side(mut out, last, first) }
+        out.push("Z")
+    }
+}
+
+/// `path` with the length of each side, and for curves a table to find a place by its distance.
+priv fn lottie_measure(mut path: LottiePath) {
+    if path.measured { return }
+    path.measured = true
+    let size = path.p.len()
+    if size < 6 { return }
+    let count = size / 6 - (if path.closed { 0 } else { 1 })
+    for n in 0..count {
+        let (a, b) = (n * 6, (n * 6 + 6) % size)
+        let c = LottiePiece {
+            x1: path.p[a], y1: path.p[a + 1], x2: path.p[a + 2], y2: path.p[a + 3], x3: path.p[b + 4], y3: path.p[b + 5], x4: path.p[b], y4: path.p[b + 1],
+            length: 0.0, straight: false,
+        }
+        c.straight = c.x1 == c.x2 && c.y1 == c.y2 && c.x3 == c.x4 && c.y3 == c.y4
+        path.table.push(0.0)
+        let (x, y) = (c.x1, c.y1)
+        if c.straight { c.length = (c.x4 - c.x1).hypot(c.y4 - c.y1) }
+        for k in 1..=LOTTIE_TABLE {
+            if !c.straight {
+                let t = k.to_f64() / LOTTIE_TABLE.to_f64()
+                let u = 1.0 - t
+                let (q1, q2, q3, q4) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+                let (nx, ny) = (q1 * c.x1 + q2 * c.x2 + q3 * c.x3 + q4 * c.x4, q1 * c.y1 + q2 * c.y2 + q3 * c.y3 + q4 * c.y4)
+                c.length += (nx - x).hypot(ny - y)
+                x = nx
+                y = ny
+            }
+            path.table.push(c.length)
+        }
+        path.length += c.length
+        path.pieces.push(c)
+    }
+}
+
+/// The part of piece `n` between two distances along it: its corner, handles and other corner.
+priv fn lottie_cut_piece(path: LottiePath, n: u64, from: f64, to: f64) -> LottiePiece {
+    let c = path.pieces[n]
+    if from <= 0.0 && to >= c.length { return c }
+    if c.straight {
+        let (a, b) = (from / c.length, to / c.length)
+        let (ax, ay, bx, by) = (lottie_mix(c.x1, c.x4, a), lottie_mix(c.y1, c.y4, a), lottie_mix(c.x1, c.x4, b), lottie_mix(c.y1, c.y4, b))
+        return LottiePiece { x1: ax, y1: ay, x2: ax, y2: ay, x3: bx, y3: by, x4: bx, y4: by, length: 0.0, straight: true }
+    }
+    let (s, e) = (lottie_part_at(path, n, from), lottie_part_at(path, n, to))
+    LottiePiece {
+        x1: lottie_blossom(c.x1, c.x2, c.x3, c.x4, s, s, s), y1: lottie_blossom(c.y1, c.y2, c.y3, c.y4, s, s, s),
+        x2: lottie_blossom(c.x1, c.x2, c.x3, c.x4, s, s, e), y2: lottie_blossom(c.y1, c.y2, c.y3, c.y4, s, s, e),
+        x3: lottie_blossom(c.x1, c.x2, c.x3, c.x4, s, e, e), y3: lottie_blossom(c.y1, c.y2, c.y3, c.y4, s, e, e),
+        x4: lottie_blossom(c.x1, c.x2, c.x3, c.x4, e, e, e), y4: lottie_blossom(c.y1, c.y2, c.y3, c.y4, e, e, e),
+        length: 0.0, straight: false,
+    }
+}
+
+/// How much of the time of curve `n` is over at a distance along it.
+priv fn lottie_part_at(path: LottiePath, n: u64, distance: f64) -> f64 {
+    let first = n * (LOTTIE_TABLE + 1)
+    let k: u64 = 1
+    while k < LOTTIE_TABLE && path.table[first + k] < distance { k += 1 }
+    let (before, after) = (path.table[first + k - 1], path.table[first + k])
+    let step = if after - before == 0.0 { 1.0 } else { after - before }
+    lottie_clamp((k.to_f64() - 1.0 + (distance - before) / step) / LOTTIE_TABLE.to_f64(), 0.0, 1.0)
+}
+
+/// The corners and handles of a part of a curve, by de Casteljau with a different time in each round.
+priv fn lottie_blossom(a: f64, b: f64, c: f64, d: f64, t: f64, u: f64, v: f64) -> f64 {
+    let middle = lottie_mix(b, c, t)
+    lottie_mix(lottie_mix(lottie_mix(a, b, t), middle, u), lottie_mix(middle, lottie_mix(c, d, t), u), v)
+}
+
+/// Appends the part of a measured path between two distances to the corners in `p`.
+priv fn lottie_slice(path: LottiePath, from: f64, to: f64, mut p: Vec<f64>) {
+    let start: f64 = 0.0
+    for n in 0..path.pieces.len() {
+        let length = path.pieces[n].length
+        let (a, b) = (std.f64.max(from - start, 0.0), std.f64.min(to - start, length))
+        start += length
+        if b - a <= 0.000001 { continue }
+        let c = lottie_cut_piece(path, n, a, b)
+        let end = p.len()
+        if end == 0 { for v in [c.x1, c.y1, c.x2, c.y2, c.x1, c.y1] { p.push(v) } } else { p[end - 4] = c.x2; p[end - 3] = c.y2 }
+        for v in [c.x4, c.y4, c.x4, c.y4, c.x3, c.y3] { p.push(v) }
+    }
+}
+
+priv fn lottie_round_corners(path: LottiePath, r: f64) -> LottiePath {
+    let p = path.p
+    let size = p.len()
+    if !(r > 0.0) { return LottiePath { closed: path.closed, p: p.clone() } }
+    let out = Vec.with_capacity<f64>(size * 2)
+    let n: u64 = 0
+    while n < size {
+        let (x, y) = (p[n], p[n + 1])
+        let sharp = x == p[n + 2] && y == p[n + 3] && x == p[n + 4] && y == p[n + 5]
+        if !sharp || (!path.closed && (n == 0 || n == size - 6)) {
+            for i in n..n + 6 { out.push(p[i]) }
+        } else {
+            let (ax, ay, ahx, ahy) = lottie_beside(p, n, (n + size - 6) % size, r)
+            let (bx, by, bhx, bhy) = lottie_beside(p, n, (n + 6) % size, r)
+            for v in [ax, ay, ahx, ahy, ax, ay, bx, by, bx, by, bhx, bhy] { out.push(v) }
+        }
+        n += 6
+    }
+    LottiePath { closed: path.closed, p: out }
+}
+
+/// Where the rounding of corner `n` begins on its way to corner `to`, and the handle there.
+priv fn lottie_beside(p: Vec<f64>, n: u64, to: u64, r: f64) -> (f64, f64, f64, f64) {
+    let (x, y) = (p[n], p[n + 1])
+    let (dx, dy) = (p[to] - x, p[to + 1] - y)
+    let far = dx.hypot(dy)
+    let part = if far > 0.0 { std.f64.min(far / 2.0, r) / far } else { 0.0 }
+    (x + dx * part, y + dy * part, x + dx * part * (1.0 - LOTTIE_ROUND), y + dy * part * (1.0 - LOTTIE_ROUND))
+}
+
+/// Pulls the corners to the middle and pushes the handles away from it, by `amount` percent.
+priv fn lottie_pucker(path: LottiePath, amount: f64) -> LottiePath {
+    let p = path.p
+    let (part, count) = (amount / 100.0, (p.len() / 6).to_f64())
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    let n: u64 = 0
+    while n < p.len() { x += p[n]; y += p[n + 1]; n += 6 }
+    let out = Vec.with_capacity<f64>(p.len())
+    for i in 0..p.len() {
+        let middle = (if i % 2 == 0 { x } else { y }) / count
+        out.push(p[i] + (middle - p[i]) * (if i % 6 < 2 { part } else { -part }))
+    }
+    LottiePath { closed: path.closed, p: out }
+}
+
+/// Appends a corner of a zigzag beside x, y. `side` says to which side, and changes.
+priv fn lottie_zig(mut out: Vec<f64>, mut side: f64, size: f64, x0: f64, y0: f64, angle: f64, leave: f64, arrive: f64) {
+    let (cos, sin) = (angle.cos(), angle.sin())
+    let (x, y) = (x0 + cos * side * size, y0 - sin * side * size)
+    for v in [x, y, x + sin * leave, y + cos * leave, x - sin * arrive, y - cos * arrive] { out.push(v) }
+    side = -side
+}
+
+/// `smooth` gives the ridges round tops.
+priv fn lottie_zigzag(path: LottiePath, size: f64, ridge_count: f64, smooth: bool) -> LottiePath {
+    let p = path.p
+    if !(size < 0.0 || size > 0.0) || p.len() < 6 { return LottiePath { closed: path.closed, p: p.clone() } }
+    let count = p.len() / 6
+    let sides = if path.closed { count } else { count - 1 }
+    let ridges = if ridge_count > 0.0 && ridge_count < 100000.0 { lottie_round(ridge_count).to_u64() } else { 0 }
+    let gap_of = (ridges + 1).to_f64() * 2.0
+    let out: Vec<f64> = []
+    let side = -1.0
+    for n in 0..=sides {
+        if n > 0 {
+            let (a, b) = ((n - 1) % count * 6, n % count * 6)
+            let reach = lottie_gap(p, a, b, smooth, gap_of)
+            // A side without handles is walked at an even speed.
+            let bare_a = p[a] == p[a + 2] && p[a + 1] == p[a + 3]
+            let bare_b = p[b] == p[b + 4] && p[b + 1] == p[b + 5]
+            let x2 = if bare_a { lottie_mix(p[a], p[b], 1.0 / 3.0) } else { p[a + 2] }
+            let y2 = if bare_a { lottie_mix(p[a + 1], p[b + 1], 1.0 / 3.0) } else { p[a + 3] }
+            let x3 = if bare_b { lottie_mix(p[a], p[b], 2.0 / 3.0) } else { p[b + 4] }
+            let y3 = if bare_b { lottie_mix(p[a + 1], p[b + 1], 2.0 / 3.0) } else { p[b + 5] }
+            for k in 1..=ridges {
+                let t = k.to_f64() / (ridges + 1).to_f64()
+                let u = 1.0 - t
+                let x = u * u * u * p[a] + 3.0 * u * u * t * x2 + 3.0 * u * t * t * x3 + t * t * t * p[b]
+                let y = u * u * u * p[a + 1] + 3.0 * u * u * t * y2 + 3.0 * u * t * t * y3 + t * t * t * p[b + 1]
+                let dx = u * u * (x2 - p[a]) + 2.0 * u * t * (x3 - x2) + t * t * (p[b] - x3)
+                let dy = u * u * (y2 - p[a + 1]) + 2.0 * u * t * (y3 - y2) + t * t * (p[b + 1] - y3)
+                lottie_zig(mut out, mut side, size, x, y, dx.atan2(dy), reach, reach)
+            }
+            if path.closed && n == sides { break }
+        }
+        let (a, b, c) = ((n + count - 1) % count * 6, n % count * 6, (n + 1) % count * 6)
+        lottie_zig(mut out, mut side, size, p[b], p[b + 1], (p[c] - p[a]).atan2(p[c + 1] - p[a + 1]), lottie_gap(p, b, c, smooth, gap_of), lottie_gap(p, b, a, smooth, gap_of))
+    }
+    LottiePath { closed: path.closed, p: out }
+}
+
+/// How long the handles between two corners of a zigzag are.
+priv fn lottie_gap(p: Vec<f64>, a: u64, b: u64, smooth: bool, parts: f64) -> f64 { if smooth { (p[a] - p[b]).hypot(p[a + 1] - p[b + 1]) / parts } else { 0.0 } }

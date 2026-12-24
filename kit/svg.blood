@@ -18,10 +18,20 @@ impl ToSvg for Vec<Svg> { fn write_svg(v: Vec<Svg>, mut b: bf.svg.Builder) { for
 impl ToSvg for Option<Svg> { fn write_svg(v: Option<Svg>, mut b: bf.svg.Builder) { if v is .Some(x) { b.lit(x.text) } } }
 impl ToSvg for Color {
     fn write_svg(v: Color, mut b: bf.svg.Builder) {
+        if !(v.r + v.g + v.b + v.a).is_finite() { b.lit(note(color_trouble(v))); return }
         let rgb = "${v.r.round().to_u64()},${v.g.round().to_u64()},${v.b.round().to_u64()}"
         b.lit(if v.a == 1.0 { "rgb($rgb)" } else { "rgba($rgb,${(v.a * 10000.0).round() / 10000.0})" })
     }
 }
+
+/// SVG that is text already, such as a drawing read from a file. It goes in as it is.
+pub fn raw(text: str) -> Svg { Svg { text: text.clone() } }
+
+/// An `id` that nothing else in this frame has: `let id = bf.unique_id("clip")`. For parts that are drawn more than once.
+pub fn unique_id(prefix: str = "id") -> str needs { Renderer } { "$prefix-${Renderer.answer("id")}" }
+
+/// A number with so many digits after the point: `bf.fixed(f.seconds, 2)` is 1.50.
+pub fn fixed(number: f64, digits: u64) -> str { std.text.fmt_f64_fixed(number, digits) }
 
 /// Nothing at all, for a branch that draws nothing.
 pub fn empty() -> Svg { Svg {} }

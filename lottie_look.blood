@@ -1,0 +1,119 @@
+/// Fills, strokes and gradients of a Lottie file, as attributes.
+namespace bloodyframes
+
+priv const LOTTIE_BLENDS: [str; 17] = ["", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light",
+    "difference", "exclusion", "hue", "saturation", "color", "luminosity", "plus-lighter"]
+
+/// The attribute that blends with what is below. It says nothing in a matte of one flat colour.
+priv fn lottie_blend(kind: u64, mode: u64) -> str {
+    if kind == 0 || kind >= LOTTIE_BLENDS.len() || mode == LOTTIE_WHITE || mode == LOTTIE_BLACK { "" } else { " style=\"mix-blend-mode:${LOTTIE_BLENDS[kind]}\"" }
+}
+
+priv fn lottie_tint(colour: str, mode: u64) -> str { if mode == LOTTIE_WHITE { "#fff" } else if mode == LOTTIE_BLACK { "#000" } else { colour.clone() } }
+
+priv fn lottie_hex(r: f64, g: f64, b: f64) -> str {
+    let out = "#"
+    for v in [r, g, b] { out.push_hex_u64(if v > 0.0 { lottie_round(lottie_clamp(v, 0.0, 1.0) * 255.0).to_u64() } else { 0 }, 2) }
+    out
+}
+
+/// Where a gradient's colour or alpha changes: the place and up to three values.
+@derive(Copy)
+priv struct LottieTone { at: f64, r: f64, g: f64, b: f64 }
+
+/// The value just before or just after `x`: two stops at the same place make a hard edge.
+priv fn lottie_tone(tones: Vec<LottieTone>, x: f64, after: bool) -> LottieTone {
+    let below: Option<LottieTone> = .None
+    let above: Option<LottieTone> = .None
+    for s in tones {
+        let passed = if after { s.at <= x } else { s.at < x }
+        if passed { below = .Some(s) } else { above = .Some(s); break }
+    }
+    if below is .Some(a) {
+        let .Some(b) = above else { return a }
+        let part = (x - a.at) / (if b.at - a.at == 0.0 { 1.0 } else { b.at - a.at })
+        return LottieTone { at: x, r: lottie_mix(a.r, b.r, part), g: lottie_mix(a.g, b.g, part), b: lottie_mix(a.b, b.b, part) }
+    }
+    above ?? LottieTone { at: x, r: 1.0, g: 1.0, b: 1.0 }
+}
+
+/// The stops of a gradient of `count` colours, whose alphas stand behind them in `v` with places of their own.
+priv fn lottie_stops(v: Vec<f64>, count: u64, scale: f64, mode: u64) -> str {
+    let colours: Vec<LottieTone> = []
+    let alphas: Vec<LottieTone> = []
+    let places: Vec<f64> = []
+    let n: u64 = 0
+    while n + 3 < v.len() && n < count * 4 { colours.push(LottieTone { at: v[n], r: v[n + 1] * scale, g: v[n + 2] * scale, b: v[n + 3] * scale }); n += 4 }
+    n = count * 4
+    while n + 1 < v.len() { alphas.push(LottieTone { at: v[n], r: v[n + 1], g: 0.0, b: 0.0 }); n += 2 }
+    for s in colours { if !places.contains(s.at) { places.push(s.at) } }
+    for s in alphas { if !places.contains(s.at) { places.push(s.at) } }
+    places.sort_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } }
+    let out = ""
+    for x in places {
+        let last = ""
+        for after in [false, true] {
+            let colour = lottie_tone(colours, x, after)
+            let alpha = lottie_tone(alphas, x, after).r
+            let look = " stop-color=\"${lottie_tint(lottie_hex(colour.r, colour.g, colour.b), mode)}\""
+            if alpha < 1.0 { look.push(" stop-opacity=\"${lottie_short(std.f64.max(0.0, alpha))}\"") }
+            if after && look == last { continue }
+            out.push("<stop offset=\"${lottie_short(x)}\"$look/>")
+            last = look
+        }
+    }
+    out
+}
+
+/// The attributes of a style at frame `now`, and the gradient they point to.
+priv fn lottie_look(s: LottieStyle, now: f64, mode: u64) -> LottieLook {
+    let alpha = lottie_number(s.opacity, now)
+    let thick = if s.stroke { lottie_number(s.width, now) } else { 1.0 }
+    if !(alpha > 0.0) || !(thick > 0.0) { return LottieLook { shown: false, defs: "", look: "" } }
+    let url = ""
+    let defs = ""
+    if s.gradient {
+        let a = lottie_spot(s.from, now)
+        let b = lottie_spot(s.to, now)
+        let stops = lottie_stops(lottie_all(s.paint, now), s.count, s.colour_scale, mode)
+        let name = "$LOTTIE_MARK${s.id}${LOTTIE_MODES[mode]}"
+        url = "url(#$name)"
+        if s.radial {
+            let size = (b.x - a.x).hypot(b.y - a.y)
+            let angle = (b.y - a.y).atan2(b.x - a.x) + lottie_number(s.angle, now) * LOTTIE_RAD
+            let off = lottie_clamp(lottie_number(s.far, now), -0.99, 0.99) * size
+            let focus = if off < 0.0 || off > 0.0 { " fx=\"${lottie_short(a.x + angle.cos() * off)}\" fy=\"${lottie_short(a.y + angle.sin() * off)}\"" } else { "" }
+            defs = "<defs><radialGradient id=\"$name\" gradientUnits=\"userSpaceOnUse\" cx=\"${lottie_short(a.x)}\" cy=\"${lottie_short(a.y)}\" r=\"${lottie_short(size)}\"$focus>$stops</radialGradient></defs>"
+        } else {
+            defs = "<defs><linearGradient id=\"$name\" gradientUnits=\"userSpaceOnUse\" x1=\"${lottie_short(a.x)}\" y1=\"${lottie_short(a.y)}\" x2=\"${lottie_short(b.x)}\" y2=\"${lottie_short(b.y)}\">$stops</linearGradient></defs>"
+        }
+    } else {
+        let c = lottie_spot(s.paint, now)
+        url = lottie_tint(lottie_hex(c.x, c.y, c.z), mode)
+    }
+    let look = if s.stroke { " fill=\"none\" stroke=\"$url\" stroke-width=\"${lottie_short(thick)}\"" } else { " fill=\"$url\"" }
+    if alpha < 1.0 { look.push(if s.stroke { " stroke-opacity=\"" } else { " fill-opacity=\"" }); lottie_push(mut look, alpha); look.push("\"") }
+    if !s.stroke {
+        if s.even_odd { look.push(" fill-rule=\"evenodd\"") }
+        look.push(lottie_blend(s.blend, mode))
+        return LottieLook { shown: true, defs, look }
+    }
+    if s.cap != "butt" { look.push(" stroke-linecap=\"${s.cap}\"") }
+    if s.join == "miter" { look.push(" stroke-miterlimit=\"${lottie_short(lottie_number(s.limit, now))}\"") } else { look.push(" stroke-linejoin=\"${s.join}\"") }
+    let lengths: Vec<str> = []
+    let any = false
+    for d in s.dashes {
+        let length = std.f64.max(0.0, lottie_number(d, now))
+        if lottie_thousandths(length) > 0i64 { any = true }
+        lengths.push(lottie_short(length))
+    }
+    if any {
+        look.push(" stroke-dasharray=\"${std.text.join(lengths, " ")}\"")
+        if s.dash_shift is .Some(d) {
+            let shift = lottie_number(d, now)
+            if shift < 0.0 || shift > 0.0 { look.push(" stroke-dashoffset=\"${lottie_short(shift)}\"") }
+        }
+    }
+    look.push(lottie_blend(s.blend, mode))
+    LottieLook { shown: true, defs, look }
+}

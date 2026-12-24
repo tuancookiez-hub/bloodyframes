@@ -1,0 +1,62 @@
+/// Three scenes one after another, with a transition between each two. Try `bf still examples/scenes Intro@1s`.
+namespace scene
+
+pub fn film() -> bf.Film {
+    bf.Film {
+        width: 1920,
+        height: 1080,
+        scenes: [
+            bf.Scene { name: "Intro", seconds: 2.5 },
+            bf.Scene { name: "Team", seconds: 2.5, enter: .Slide(0.5, .Left) },
+            bf.Scene { name: "Outro", seconds: 1.5, enter: .Fade(0.5) },
+        ],
+    }
+}
+
+/// While one scene comes in over another, this runs once for each of them.
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    match f.scene {
+        "Intro" => intro(f),
+        "Team" => team(f),
+        _ => outro(f),
+    }
+}
+
+fn page(fill: str, content: bf.Svg) -> bf.Svg { bf.svg"<rect width='1920' height='1080' fill='$fill'/>$content" }
+
+fn intro(f: bf.Frame) -> bf.Svg {
+    let y = f.animate([bf.Step { at: 0.2, from: 1300.0, to: 480.0, ease: .Spring { mass: 1.0, stiffness: 180.0, damping: 12.0 } }])
+    // Breathes in and out for as long as the scene lasts.
+    let breath = f.animate_loop([bf.Step { at: 0.0, from: 1.0, to: 1.08 }, bf.Step { at: 0.8, until: 1.6, from: 1.08, to: 1.0 }])
+    let fill = f.mix(0.5, 2.0, bf.hex("#e11d48"), bf.hex("#f59e0b"))
+    page("#0f172a", bf.svg"""
+    <g transform="translate(960 $y) scale($breath)">
+        <rect x="-150" y="-150" width="300" height="300" rx="48" fill="$fill"/>
+    </g>
+    <text x="960" y="880" text-anchor="middle" font-size="110" fill="#fff" opacity="${f.move_to(0.8, 1.3, 0.0, 1.0)}">Springs and loops</text>
+    """)
+}
+
+/// One entry of media/team.json.
+@derive(std.Json)
+struct Member { name: str, score: f64 }
+
+fn team(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let members = bf.read_json<Vec<Member>>("team.json")
+    page("#ecfdf5", bf.svg"${[row(f, n, members[n]) for n in 0..members.len()]}")
+}
+
+/// A name with a bar as long as its score. Each row starts a little after the one above it.
+fn row(f: bf.Frame, n: u64, m: Member) -> bf.Svg {
+    let at = 0.6 + n.to_f64() * 0.15
+    bf.svg"""
+    <g transform="translate(240 ${240 + n * 200})">
+        <text y="-20" font-size="56" fill="#064e3b">${m.name}</text>
+        <rect width="${f.move_to(at, at + 0.7, 1.0, m.score * 12.0, .EaseOut)}" height="80" rx="16" fill="#10b981"/>
+    </g>
+    """
+}
+
+fn outro(f: bf.Frame) -> bf.Svg {
+    page("#7c3aed", bf.svg"<text x='960' y='580' text-anchor='middle' font-size='130' fill='#fff'>Scene ends in ${bf.fixed(2.0 - f.seconds, 1)} s</text>")
+}

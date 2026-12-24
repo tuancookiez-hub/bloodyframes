@@ -15,6 +15,8 @@ pub struct Tree {
     pub nodes: Vec<Node>,
     /// Elements by `id`.
     pub ids: Map<str, u64>,
+    /// The first tag that is not closed, or closes nothing, in words. Files from elsewhere are drawn all the same.
+    pub wrong: str = "",
 }
 
 /// The value that counts: style rules are appended after the attribute they override.
@@ -44,13 +46,20 @@ pub fn Tree.parse(source: str) -> Tree fails { xml.Error } {
     scan.finish()
     let nodes: Vec<Node> = []
     let open: Vec<u64> = []
+    // Where the open tags are written.
+    let starts: Vec<u64> = []
+    let wrong = ""
     while true {
         let token = match scan.next()? {
             .Token { token } => token,
             .NeedMore | .Eof => break,
         }
         let buf = scan.buffer()
-        if token.kind is .EndTag { if open.len() > 0 { open.truncate(open.len() - 1) }; continue }
+        if token.kind is .EndTag {
+            if wrong == "" && (open.len() == 0 || !token.named(buf, nodes[open[open.len() - 1]].tag)) { wrong = wrong_end(source, token.start, nodes, open, starts) }
+            if open.len() > 0 { open.truncate(open.len() - 1); starts.truncate(open.len()) }
+            continue
+        }
         let at = nodes.len()
         if token.kind is .StartTag || token.kind is .EmptyTag {
             let attrs: Vec<Attr> = []
@@ -62,15 +71,45 @@ pub fn Tree.parse(source: str) -> Tree fails { xml.Error } {
             nodes.push(Node { tag: "", text: if token.kind is .Text { xml.decode(raw) } else { std.text.from_utf8_slice(raw) ?? "" }, attrs: [], children: [] })
         } else { continue }
         if open.len() > 0 { nodes[open[open.len() - 1]].children.push(at) }
-        if token.kind is .StartTag { open.push(at) }
+        if token.kind is .StartTag { open.push(at); starts.push(token.start) }
     }
+    if wrong == "" && open.len() > 0 { wrong = "`${tag_at(source, starts[open.len() - 1])}` is never closed" }
     apply_styles(mut nodes)
     let ids: Map<str, u64> = Map.new()
     for i in 0..nodes.len() {
         // The first element with an id wins, as in a browser.
         if nodes[i].attr("id") is .Some(id) { if !ids.contains(id) { ids.insert(id.clone(), i) } }
     }
-    Tree { nodes, ids }
+    Tree { nodes, ids, wrong }
+}
+
+/// The picture of a frame, whose mistakes are the scene's.
+pub fn Tree.of_frame(source: str) -> Tree fails { SceneError } {
+    let tree = Tree.parse(source) catch {
+        xml.Error.Malformed { at, .. } | xml.Error.Truncated { at } => { fail SceneError { message: "The picture cannot be read as SVG at `${tag_at(source, at)}`. Every value stands in quotes, every tag ends with > or />, and & in a text is written &amp;" } }
+        _ => { fail SceneError { message: "The picture has more in it than can be read" } }
+    }
+    if tree.wrong != "" { fail SceneError { message: tree.wrong.clone() } }
+    tree
+}
+
+/// The tag around the byte `at`, or its beginning when it is long.
+priv fn tag_at(source: str, at: u64) -> str {
+    let from = source[0..source.floor_char_boundary(std.num.min(at + 1, source.len()))].rfind("<") ?? 0
+    let next = source.find_from("<", from + 1) ?? source.len()
+    let end = std.num.min(next, (source.find_from(">", from) ?? source.len() - 1) + 1)
+    std.text.trim_end(source[from..source.floor_char_boundary(std.num.min(end, from + 200))]).clone()
+}
+
+/// What is wrong when `</tag>` at `at` does not close the tag that was opened last.
+priv fn wrong_end(source: str, at: u64, nodes: Vec<Node>, open: Vec<u64>, starts: Vec<u64>) -> str {
+    let end = tag_at(source, at)
+    let name = end[2..end.len() - 1].trim().clone()
+    let known = false
+    for i in open { if nodes[i].tag == name { known = true } }
+    if !known { return "`$end` closes nothing: no <$name> is open there" }
+    let tag = nodes[open[open.len() - 1]].tag.clone()
+    "`${tag_at(source, starts[open.len() - 1])}` is not closed before $end. Write </$tag> after what belongs in it, or end the tag with /> when nothing does"
 }
 
 test "elements, attributes, text and nesting survive" {

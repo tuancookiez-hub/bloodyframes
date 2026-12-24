@@ -13,3 +13,4 @@
 *.ttf
 !docs/assets/*.png
 !examples/brand/media/*.ttf
+examples/media/media/

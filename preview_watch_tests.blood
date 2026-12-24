@@ -1,16 +1,16 @@
 namespace bloodyframes
 
-test "a change to the scene, an import or anything in media is seen" {
+test "a change to the scene, a file beside it or anything in media is seen" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/p/media/deep")?
-        std.sys.write_text("/p/scene.jsx", "a")?
-        let files: Vec<str> = ["/p/scene.jsx".clone(), "/p/missing.jsx".clone()]
+        std.sys.write_text("/p/scene.blood", "a")?
+        let files: Vec<str> = ["/p/scene.blood".clone()]
         let before = look(files, "/p/media")
         assert look(files, "/p/media") == before
-        std.sys.write_text("/p/scene.jsx", "ab")?
+        std.sys.write_text("/p/scene.blood", "ab")?
         let edited = look(files, "/p/media")
         assert edited != before
-        std.sys.write_text("/p/missing.jsx", "now here")?
+        std.sys.write_text("/p/parts.blood", "new")?
         let found = look(files, "/p/media")
         assert found != edited
         std.sys.write_text("/p/media/deep/logo.png", "x")?

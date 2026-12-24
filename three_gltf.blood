@@ -178,7 +178,7 @@ priv fn use_texture(g: Gltf, v: std.json.Value, key: str, slot: u64, mut look: V
     }
 }
 
-/// A material as numbers, in the order runtime/three.js writes them. `bare` is for shapes without normals, which are drawn flat.
+/// A material as numbers, in the order kit/three_view.blood writes them. `bare` is for shapes without normals, which are drawn flat.
 priv fn gltf_look(g: Gltf, i: Option<u64>, bare: bool, mut list: Vec<(u64, bool)>) -> Vec<f64> {
     let look: Vec<f64> = [0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0, 1.0, if bare { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
     for _k in 0u64..5 { for v in [-1.0f64, 1.0, 1.0, 0.0, 0.0] { look.push(v) } }
@@ -267,7 +267,7 @@ priv fn gltf_light(g: Gltf, n: std.json.Value, part: u64) -> Option<PartLight> {
 }
 
 /// Reads a model, gives three.c its shapes and textures, and keeps the rest as words under the key of `stamp`.
-priv fn load_model(dir: str, file: str, stamp: str) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn load_model(dir: str, file: str, stamp: str) needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let g = open_gltf(three_read(dir, file)?, dir, file)?
     let (parts, nodes, place) = gltf_parts(g)
     let rest = part_poses(parts)
@@ -325,7 +325,7 @@ priv fn load_model(dir: str, file: str, stamp: str) needs { ScriptSys, std.sys.F
     keep_words(key_of(stamp), words.b.view_of())?
 }
 
-priv fn keep_model_picture(g: Gltf, picture: u64, color: bool, key: u64, dir: str) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn keep_model_picture(g: Gltf, picture: u64, color: bool, key: u64, dir: str) needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let im = js_item(g.root, "images", picture) ?? { fail damaged(g.file, "a picture is missing") }
     let data: Vec<u8> = []
     if js_index(im, "bufferView") is .Some(v) {

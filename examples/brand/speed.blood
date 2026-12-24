@@ -1,0 +1,54 @@
+/// The speed chart in the README, from the numbers in numbers.blood.
+namespace speed
+
+/// Two films in one group, and where its first bar begins. `more` is a second line of words.
+pub struct Group { pub words: str, pub more: str = "", pub y: f64, pub times: numbers.Race }
+
+/// The same chart on a wide or a tall picture. `scale` is how long a second is, `big` the size of the numbers.
+pub struct Chart {
+    pub width: u64, pub height: u64, pub left: f64, pub x: f64, pub scale: f64, pub bar: f64, pub gap: f64, pub text: f64, pub big: f64,
+    pub title: str, pub groups: Vec<Group>, pub notes: Vec<(str, f64)>,
+}
+
+pub fn film() -> bf.Film { wide().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg { wide().draw() }
+
+fn wide() -> Chart {
+    Chart {
+        width: 1280, height: 542, left: 48.0, x: 260.0, scale: 46.0, bar: 46.0, gap: 10.0, text: 25.0, big: 38.0,
+        title: "SECONDS TO EXPORT, SHORTER IS BETTER",
+        groups: [
+            Group { words: "a real film, encoded on the graphics card", y: 132.0, times: numbers.GPU },
+            Group { words: "the same film, encoded with x264", y: 306.0, times: numbers.PROCESSOR },
+        ],
+        notes: [("the film: 28 s, 1080x1920, 836 frames, with captions, footage and sound.", 462.0), ("middle of seven runs on a busy PC with an RTX 3070.", 496.0)],
+    }
+}
+
+pub fn Chart.film(c: Chart) -> bf.Film { bf.Film { width: c.width, height: c.height, fps: 20, seconds: 1.0, background: brand.GROUND } }
+
+pub fn Chart.draw(c: Chart) -> bf.Svg {
+    let p = brand.pool(0.0, 0.0, c.width.to_f64(), c.height.to_f64(), 3.0)
+    for g in c.groups { p.box(c.x, g.y, g.times.ours * c.scale, c.bar, 6.0) }
+    let blood = p.wet_rippled(13.0, 5.0) { x, y => 1.8 * (x * 0.045 + y * 0.05).sin() * (x * 0.013 + 1.0).sin() }
+    let theirs: Vec<bf.Svg> = [c.group(g) for g in c.groups]
+    let ours: Vec<bf.Svg> = [c.bar(g.y, g.times.ours, g.times.theirs, true) for g in c.groups]
+    let notes: Vec<bf.Svg> = [brand.mono(n.0, c.left, n.1, size: c.text * 0.86, fill: brand.QUIET) for n in c.notes]
+    bf.svg"${brand.label(c.title, c.left + 6.0, c.text * 2.0, size: c.text * 1.15, seed: 3.0)}$theirs$blood$ours$notes"
+}
+
+/// The words of a group and the bar of the other program.
+fn Chart.group(c: Chart, g: Group) -> bf.Svg {
+    let more = if g.more == "" { bf.empty() } else { brand.mono(g.more, c.left, g.y - c.text * 0.6, size: c.text * 0.86, fill: brand.QUIET) }
+    let words = brand.mono(g.words, c.left, g.y - (if g.more == "" { c.text * 0.7 } else { c.text * 1.8 }), size: c.text)
+    bf.svg"$words$more${c.bar(g.y + c.bar + c.gap, g.times.theirs, g.times.ours, false)}"
+}
+
+fn Chart.bar(c: Chart, y: f64, time: f64, other: f64, mine: bool) -> bf.Svg {
+    let (first, end, words, line) = (numbers.clearly(time, other), c.x + time * c.scale, numbers.seconds(time), y + c.bar / 2.0 + c.text * 0.34)
+    let name = brand.mono(if mine { "bloodyframes" } else { "fframes" }, c.left, line, size: c.text, fill: if mine { brand.LIGHT } else { brand.QUIET })
+    let block = if mine { bf.empty() } else { brand.hatched(c.x, y, time * c.scale, c.bar, line: brand.LINE) }
+    let number = brand.headline(words, end + 16.0, y + (c.bar + c.big) / 2.0, c.big, fill: if first { brand.TEXT } else { brand.QUIET })
+    let faster = if first { brand.label("FASTER", end + 40.0 + brand.letters_width(words, c.big), line, size: c.text * 0.92, seed: y, fill: if mine { brand.BLOOD } else { brand.TEXT }) } else { bf.empty() }
+    bf.svg"$name$block$number$faster"
+}

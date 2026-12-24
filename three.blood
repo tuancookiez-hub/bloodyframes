@@ -1,13 +1,13 @@
-/// A 3D scene, from its address in the picture. runtime/three.js writes the address; three.c draws. In between, this file finds
+/// A 3D scene, from its address in the picture. kit/three_view.blood writes the address; three.c draws. In between, this file finds
 /// shapes, textures and models by name, makes those nobody made yet, and works out where the parts of models are.
 namespace bloodyframes
 
-priv fn three_picture(spec: str, m: Media) -> Picture needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn three_picture(spec: str, m: Media) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
     three_drawn(spec, m.dir, { name => .Err("A film cannot be on a 3D surface here: $name") })?
 }
 
 /// The same for scenes whose surfaces show films too.
-priv fn three_film(spec: str, m: Media, mut clips: Clips) -> Picture needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn three_film(spec: str, m: Media, mut clips: Clips) -> Picture needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     three_drawn(spec, m.dir, { name => try { .Ok(clips.picture(m, name)?) } catch { SceneError { message } => .Err(message) } })?
 }
 
@@ -22,7 +22,7 @@ priv struct ThreeLists {
 }
 
 /// `lend` gives the frame of a film that a texture names.
-priv fn three_drawn(spec: str, dir: str, lend: str -> Result<Option<Footage>, str>) -> Picture needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn three_drawn(spec: str, dir: str, lend: str -> Result<Option<Footage>, str>) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let w = spelled(spec, " ")
     let (width, height) = (next_count(mut w)?, next_count(mut w)?)
     if width == 0 || height == 0 || width > 8192 || height > 8192 { fail SceneError { message: "A 3D picture cannot be $width x $height pixels" } }
@@ -78,7 +78,7 @@ priv fn three_drawn(spec: str, dir: str, lend: str -> Result<Option<Footage>, st
     let pixels = Vec.filled<u8>(width * height * 4, 0u8)
     // What is missing is made and kept, and then it is tried again. More than once only when others filled the memory meanwhile.
     for _i in 0..8 {
-        let state = ScriptSys.made(1i32, out.b.view_of(), mut pixels.slice_mut(0, pixels.len()), width.to_u32(), height.to_u32())
+        let state = SceneSys.made(1i32, out.b.view_of(), mut pixels.slice_mut(0, pixels.len()), width.to_u32(), height.to_u32())
         if state == 0i32 { return Picture { width, height, pixels: move pixels } }
         let words = three_words()
         if state != 2i32 { fail SceneError { message: words } }
@@ -91,7 +91,7 @@ priv fn three_drawn(spec: str, dir: str, lend: str -> Result<Option<Footage>, st
 }
 
 /// Makes thing `n` of the list that three.c got: first the shapes, then the textures.
-priv fn make_missing(l: ThreeLists, n: u64, lend: str -> Result<Option<Footage>, str>) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn make_missing(l: ThreeLists, n: u64, lend: str -> Result<Option<Footage>, str>) needs { SceneSys, std.sys.Fs } fails { SceneError } {
     if n < l.shape_texts.len() { let text = kept_text(l.shape_texts[n])?; return keep_solid(l.shapes[n], solid_of(mut spelled(text, ","), l.dir)?)? }
     let t = n - std.num.min<u64>(n, l.shapes.len())
     if n >= l.shapes.len() && t < l.texture_texts.len() { return load_texture(l.textures[t], l.texture_texts[t], l.dir, lend)? }
@@ -104,14 +104,14 @@ priv fn make_missing(l: ThreeLists, n: u64, lend: str -> Result<Option<Footage>,
 
 /// `@` and a key stand for words that were kept before.
 priv fn kept_key(text: str) -> u64 { std.num.parse_u64(text[1..text.len()]) ?? 0 }
-priv fn kept_text(text: str) -> str needs { ScriptSys } fails { SceneError } {
+priv fn kept_text(text: str) -> str needs { SceneSys } fails { SceneError } {
     if !text.starts_with("@") { return text.clone() }
     let b = kept_words(kept_key(text)) ?? { fail SceneError { message: "A part of the 3D scene that was kept earlier is gone. Load the scene again" } }
     std.text.from_utf8_slice(b.view_of()) ?? ""
 }
 
 /// The model in `file`, read when this is the first time.
-priv fn three_model(dir: str, file: str) -> Model needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn three_model(dir: str, file: str) -> Model needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let stamp = stamp_of(dir, file)
     if kept_words(key_of(stamp)) is .Some(b) { return open_model(b) }
     load_model(dir, file, stamp)?
@@ -122,7 +122,7 @@ priv fn three_model(dir: str, file: str) -> Model needs { ScriptSys, std.sys.Fs 
 priv struct Change { at: u64, look: i64, hidden: bool }
 
 /// Reads which model a node shows and how it is posed, and poses it.
-priv fn next_model(mut w: Words, dir: str) -> (Model, str, i64, Vec<Change>) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn next_model(mut w: Words, dir: str) -> (Model, str, i64, Vec<Change>) needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let file = next_text(mut w)?
     let m = three_model(dir, file)?
     let look = next_index(mut w)?
@@ -168,7 +168,7 @@ priv fn put_mesh(mut out: Packet, shape: u64, look: i64, at: Pose, cast: bool, r
 }
 
 /// Reads one moment of the scene and writes it for three.c: camera, surroundings, lamps, bones, weights, meshes and dots.
-priv fn put_moment(mut out: Packet, mut w: Words, mut lists: ThreeLists) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn put_moment(mut out: Packet, mut w: Words, mut lists: ThreeLists) needs { SceneSys, std.sys.Fs } fails { SceneError } {
     // The camera: 16 numbers of the projection, position, direction, whether it is flat, the scale, and the focus.
     for _i in 0..26 { put_f(mut out, next_num(mut w)?) }
     let kind = next_count(mut w)?
@@ -306,8 +306,8 @@ priv fn model_place(mut l: ThreeLists, m: Model, file: str) -> (u64, u64) needs 
 }
 
 /// Answers what a scene asks about its 3D parts, JSON in and out: `{"bounds":SHAPE}`, `{"info":FILE}`, `{"part":NAME,"model":WORDS}` or
-/// `{"keep":WORDS}`, which gives a name to use instead of the words.
-pub fn three_answer(question: str, dir: str) -> str needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+/// `{"keep":WORDS}`, which gives a name to use instead of long words, so that they are read only once.
+pub fn three_answer(question: str, dir: str) -> str needs { SceneSys, std.sys.Fs } fails { SceneError } {
     try { three_told(question, dir)? } catch {
         SceneError { message } => { fail SceneError { message } }
         _ => { fail SceneError { message: "This question about a 3D scene cannot be read" } }
@@ -316,7 +316,7 @@ pub fn three_answer(question: str, dir: str) -> str needs { ScriptSys, std.sys.F
 
 priv fn json_point(p: V3) -> str { "[${p.x.to_f32()},${p.y.to_f32()},${p.z.to_f32()}]" }
 
-priv fn three_told(question: str, dir: str) -> str needs { ScriptSys, std.sys.Fs } fails { SceneError, std.json.Bad } {
+priv fn three_told(question: str, dir: str) -> str needs { SceneSys, std.sys.Fs } fails { SceneError, std.json.Bad } {
     let bytes = std.bytes.of_str(question)
     let c = std.json.Cursor.new(bytes.view_of())
     if c.opt_str("keep")? is .Some(words) {

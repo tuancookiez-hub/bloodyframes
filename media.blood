@@ -4,13 +4,18 @@ namespace bloodyframes
 /// What has been read so far, by file name.
 priv struct Shelf { sounds: Vec<(str, Sound)>, facts: Vec<(str, str)> }
 
-pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips>, priv building: std.sync.Mutex<u64> }
+pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips>, priv building: std.sync.Mutex<u64>, priv compiling: Compiling, priv captions: std.sync.Mutex<CaptionShelf>, priv lotties: std.sync.Mutex<Vec<LottieKept>> }
 
 /// `dir` is the folder the scene's files are in, `ffmpeg` the program to read them with.
-pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media { dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), building: std.sync.Mutex.new(0u64) } }
+pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media.for_scene(dir, ffmpeg, Compiling {}) }
+
+/// For a command that opens a scene, which is compiled as `compiling` says.
+pub fn Media.for_scene(dir: str, ffmpeg: str, compiling: Compiling) -> Media { Media { compiling: compiling.clone(), dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), building: std.sync.Mutex.new(0u64), captions: std.sync.Mutex.new(CaptionShelf { tracks: [], places: [] }), lotties: lottie_shelf() } }
 
 pub fn Media.close(move m: Media) needs { MediaSys, std.sys.Process } {
-    let Media { dir: _, ffmpeg: _, shelf, films, pool, building } = move m
+    let Media { dir: _, ffmpeg: _, shelf, films, pool, building, compiling: _, captions, lotties } = move m
+    let _ = std.sync.Mutex.into_inner(move captions)
+    std.sync.Mutex.into_inner<Vec<LottieKept>>(move lotties).drain_with { move k => lottie_let_go(move k) }
     let _ = std.sync.Mutex.into_inner(move building)
     let _ = std.sync.Mutex.into_inner(move films)
     let _ = std.sync.Mutex.into_inner(move shelf)
@@ -21,6 +26,8 @@ pub fn Media.close(move m: Media) needs { MediaSys, std.sys.Process } {
 pub fn Media.forget(m: Media) needs { MediaSys, std.sys.Process } {
     m.shelf.with { mut s => s.sounds.clear(); s.facts.clear() }
     m.films.with { mut f => f.clear() }
+    m.captions.with { mut c => c.tracks.clear(); c.places.clear() }
+    lottie_forget(m)
     m.pool.with { mut all => std.mem.replace(mut all, clip_pool()).close() }
 }
 
@@ -112,7 +119,7 @@ priv fn answered(m: Media, question: str) -> str needs { std.sys.Process } fails
     let (frame, fps, size, smooth) = (c.u64_or("frame", 0)?, c.u64_or("fps", 30)?, c.u64_or("size", 256)?, c.u64_or("smooth", 0)?)
     let name = std.text.ascii_lower_str(c.str_or("window", "none")?)
     let window: Window = match name { "hann" => .Hann, "hamming" => .Hamming, "none" | "" => .None, _ => { fail SceneError { message: "Unknown window function: $name" } } }
-    if size < 2 || size > 16384 || (size & (size - 1)) != 0 || fps == 0 { fail SceneError { message: "The size of a spectrum must be a power of two from 2 to 16384, and fps above 0" } }
+    if size < 2 || size > 16384 || (size & (size - 1)) != 0 || fps == 0 { fail SceneError { message: "The size of a spectrum must be a power of two from 2 to 16384, not $size, and fps above 0" } }
     m.shelf.with_try { mut s =>
         let at = shelve(mut s, m, file)?
         number_list(spectrum(s.sounds[at].1, frame, fps, size, smooth, window))

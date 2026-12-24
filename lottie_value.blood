@@ -1,0 +1,306 @@
+/// Numbers of a Lottie file that may move over time, and the transforms made of them. Times are frames of the composition the
+/// value belongs to. Angles and easings follow lottie-web, the player these files are made for.
+namespace bloodyframes
+
+priv const LOTTIE_NAN: f64 = 0.0 / 0.0
+priv const LOTTIE_RAD: f64 = 0.017453292519943295
+priv const LOTTIE_PI: f64 = 3.141592653589793
+
+priv fn lottie_mix(a: f64, b: f64, x: f64) -> f64 { a + (b - a) * x }
+priv fn lottie_clamp(v: f64, lo: f64, hi: f64) -> f64 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+/// The nearest whole number, halves going up.
+priv fn lottie_round(v: f64) -> f64 { let low = v.floor(); if v - low >= 0.5 { low + 1.0 } else { low } }
+
+/// `v` in thousandths. What is no number, or too large for a picture, is 0.
+priv fn lottie_thousandths(v: f64) -> i64 { if v > -1000000000.0 && v < 1000000000.0 { lottie_round(v * 1000.0).to_i64() } else { 0i64 } }
+
+/// Appends a whole number of parts, of which `whole` (1000 or 1000000) make one, without zeros at the end.
+priv fn lottie_push_parts(mut out: str, n: i64, whole: u64) {
+    if n < 0i64 { out.push("-") }
+    let size = if n < 0i64 { (0i64 - n).to_u64() } else { n.to_u64() }
+    out.push_u64(size / whole)
+    let (rest, unit) = (size % whole, whole / 10)
+    if rest == 0 { return }
+    out.push(".")
+    while rest > 0 {
+        out.push_byte((rest / unit).to_u8() + 48u8)
+        rest = rest % unit
+        unit = unit / 10
+    }
+}
+
+/// Appends `v` with three digits after the point at most.
+priv fn lottie_push(mut out: str, v: f64) { lottie_push_parts(mut out, lottie_thousandths(v), 1000) }
+
+/// `v` with three digits after the point at most.
+priv fn lottie_short(v: f64) -> str { let out = ""; lottie_push(mut out, v); out }
+
+/// `v` with six digits after the point at most.
+priv fn lottie_fine(v: f64) -> str {
+    let out = ""
+    lottie_push_parts(mut out, if v > -1000000000.0 && v < 1000000000.0 { lottie_round(v * 1000000.0).to_i64() } else { 0i64 }, 1000000)
+    out
+}
+
+/// `v` as it is.
+priv fn lottie_exact(v: f64) -> str { let out = ""; if v.is_finite() { out.push_f64_shortest_compact(v) } else { out.push("0") }; out }
+
+/// 2.9999999 is frame 3.
+priv fn lottie_snap(v: f64) -> f64 { lottie_round(v * 10000.0) / 10000.0 }
+
+/// An easing curve from 0, 0 to 1, 1, as two polynomials.
+@derive(Copy)
+priv struct LottieCurve { straight: bool, ax: f64, bx: f64, cx: f64, ay: f64, by: f64, cy: f64 }
+
+priv fn lottie_straight() -> LottieCurve { LottieCurve { straight: true, ax: 0.0, bx: 0.0, cx: 0.0, ay: 0.0, by: 0.0, cy: 0.0 } }
+
+priv fn lottie_curve(x1: f64, y1: f64, x2: f64, y2: f64) -> LottieCurve {
+    if x1 == y1 && x2 == y2 { return lottie_straight() }
+    let cx = 3.0 * x1
+    let bx = 3.0 * (x2 - x1) - cx
+    let cy = 3.0 * y1
+    let by = 3.0 * (y2 - y1) - cy
+    LottieCurve { straight: false, cx, bx, ax: 1.0 - cx - bx, cy, by, ay: 1.0 - cy - by }
+}
+
+priv fn lottie_eased(c: LottieCurve, x: f64) -> f64 {
+    if c.straight { return x }
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let (lo, hi, t): (f64, f64, f64) = (0.0, 1.0, x)
+    for _ in 0u64..40 {
+        let off = ((c.ax * t + c.bx) * t + c.cx) * t - x
+        if off.abs() < 0.0000001 { break }
+        if off > 0.0 { hi = t } else { lo = t }
+        let next = t - off / ((3.0 * c.ax * t + 2.0 * c.bx) * t + c.cx)
+        t = if next > lo && next < hi { next } else { (lo + hi) / 2.0 }
+    }
+    ((c.ay * t + c.by) * t + c.cy) * t
+}
+
+/// A place on a motion path, and how far along it is.
+@derive(Copy)
+priv struct LottieStop { x: f64, y: f64, far: f64 }
+
+/// A step of a moving value: from `from` at frame `t` to `to` at the frame of the next key.
+priv struct LottieKey {
+    t: f64,
+    hold: bool,
+    /// One curve for all numbers, or one for each.
+    ease: Vec<LottieCurve>,
+    from: Vec<f64>,
+    to: Vec<f64>,
+    /// The motion path in small steps, if it is bent.
+    route: Vec<LottieStop>,
+}
+
+/// A number, a few of them, or the points of a path. With one key it stands still.
+priv struct LottieTrack { keys: Vec<LottieKey> }
+
+priv fn lottie_still(v: Vec<f64>) -> LottieTrack { LottieTrack { keys: [LottieKey { t: 0.0, hold: true, ease: [], from: v.clone(), to: [], route: [] }] } }
+priv fn lottie_moves(k: LottieTrack) -> bool { k.keys.len() > 1 }
+
+/// The step `k` is in at frame `now`, and how much of its time is over. Less than nothing means it stands at the step's first value.
+priv fn lottie_step(k: LottieTrack, now: f64) -> (u64, f64) {
+    let last = k.keys.len() - 1
+    if now <= k.keys[0].t { return (0, -1.0) }
+    if now >= k.keys[last].t { return (last, -1.0) }
+    let (lo, hi): (u64, u64) = (0, last)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if k.keys[mid].t <= now { lo = mid } else { hi = mid }
+    }
+    if hi == lo || k.keys[lo].hold { return (lo, -1.0) }
+    (lo, (now - k.keys[lo].t) / (k.keys[lo + 1].t - k.keys[lo].t))
+}
+
+/// Number `i` of a key when the part `x` of its time is over. A number the file leaves out is no number.
+priv fn lottie_part(key: LottieKey, i: u64, x: f64) -> f64 {
+    if i >= key.from.len() { return LOTTIE_NAN }
+    let from = key.from[i]
+    if x < 0.0 { return from }
+    lottie_mix(from, if i < key.to.len() { key.to[i] } else { from }, lottie_eased(key.ease[if i < key.ease.len() { i } else { 0 }], x))
+}
+
+priv fn lottie_number(k: LottieTrack, now: f64) -> f64 {
+    let (n, x) = lottie_step(k, now)
+    lottie_part(k.keys[n], 0, x)
+}
+
+@derive(Copy)
+priv struct LottieSpot { x: f64, y: f64, z: f64 }
+
+priv fn lottie_spot(k: LottieTrack, now: f64) -> LottieSpot {
+    let (n, x) = lottie_step(k, now)
+    let key = k.keys[n]
+    if x >= 0.0 && key.route.len() > 0 { return lottie_along(key.route, lottie_eased(key.ease[0], x)) }
+    LottieSpot { x: lottie_part(key, 0, x), y: lottie_part(key, 1, x), z: lottie_part(key, 2, x) }
+}
+
+/// All numbers of a value, such as the stops of a gradient.
+priv fn lottie_all(k: LottieTrack, now: f64) -> Vec<f64> {
+    let (n, x) = lottie_step(k, now)
+    let key = k.keys[n]
+    [lottie_part(key, i, x) for i in 0..key.from.len()]
+}
+
+/// A motion path, measured so that the speed along it follows the easing. Nothing when it is straight: the handles only bend it
+/// when they leave the line between the two places.
+priv fn lottie_route(from: Vec<f64>, to: Vec<f64>, leave: Vec<f64>, arrive: Vec<f64>) -> Vec<LottieStop> {
+    if from.len() < 2 || to.len() < 2 || leave.len() < 2 || arrive.len() < 2 { return [] }
+    let (x1, y1, x2, y2) = (from[0], from[1], to[0], to[1])
+    let (ax, ay, bx, by) = (x1 + leave[0], y1 + leave[1], x2 + arrive[0], y2 + arrive[1])
+    let bent = if x1 == x2 && y1 == y2 {
+        let any = false
+        for v in leave { if v != 0.0 { any = true } }
+        for v in arrive { if v != 0.0 { any = true } }
+        any
+    } else {
+        (x1 * y2 + y1 * ax + x2 * ay - ax * y2 - ay * x1 - x2 * y1).abs() > 0.001 || (x1 * y2 + y1 * bx + x2 * by - bx * y2 - by * x1 - x2 * y1).abs() > 0.001
+    }
+    if !bent { return [] }
+    let out: Vec<LottieStop> = [LottieStop { x: x1, y: y1, far: 0.0 }]
+    for k in 1u64..=120 {
+        let t = k.to_f64() / 120.0
+        let u = 1.0 - t
+        let x = u * u * u * x1 + 3.0 * u * u * t * ax + 3.0 * u * t * t * bx + t * t * t * x2
+        let y = u * u * u * y1 + 3.0 * u * u * t * ay + 3.0 * u * t * t * by + t * t * t * y2
+        let before = out[k - 1]
+        out.push(LottieStop { x, y, far: before.far + (x - before.x).hypot(y - before.y) })
+    }
+    out
+}
+
+priv fn lottie_along(route: Vec<LottieStop>, x: f64) -> LottieSpot {
+    let (lo, hi): (u64, u64) = (0, route.len() - 1)
+    let want = lottie_clamp(x, 0.0, 1.0) * route[hi].far
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if route[mid].far <= want { lo = mid } else { hi = mid }
+    }
+    let (a, b) = (route[lo], route[hi])
+    let part = if b.far > a.far { (want - a.far) / (b.far - a.far) } else { 0.0 }
+    LottieSpot { x: lottie_mix(a.x, b.x, part), y: lottie_mix(a.y, b.y, part), z: LOTTIE_NAN }
+}
+
+/// A transform as SVG writes it: x' = a x + c y + e, y' = b x + d y + f.
+@derive(Copy)
+priv struct LottieMatrix { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 }
+
+priv fn lottie_same() -> LottieMatrix { LottieMatrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 } }
+
+/// Whether `m` changes nothing.
+priv fn lottie_plain(m: LottieMatrix) -> bool { m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == 0.0 && m.f == 0.0 }
+
+/// `n`, and then `m`.
+priv fn lottie_times(m: LottieMatrix, n: LottieMatrix) -> LottieMatrix {
+    LottieMatrix {
+        a: m.a * n.a + m.c * n.b, b: m.b * n.a + m.d * n.b,
+        c: m.a * n.c + m.c * n.d, d: m.b * n.c + m.d * n.d,
+        e: m.a * n.e + m.c * n.f + m.e, f: m.b * n.e + m.d * n.f + m.f,
+    }
+}
+
+priv fn lottie_turned(degrees: f64) -> LottieMatrix {
+    let (sin, cos) = ((degrees * LOTTIE_RAD).sin(), (degrees * LOTTIE_RAD).cos())
+    LottieMatrix { a: cos, b: sin, c: -sin, d: cos, e: 0.0, f: 0.0 }
+}
+
+/// `m` without its move, done around the point `at`.
+priv fn lottie_around(m: LottieMatrix, at: LottieSpot) -> LottieMatrix {
+    LottieMatrix { e: at.x - m.a * at.x - m.c * at.y, f: at.y - m.b * at.x - m.d * at.y, ..m }
+}
+
+priv fn lottie_push_matrix(mut out: str, m: LottieMatrix) {
+    if m.b == 0.0 && m.c == 0.0 && m.a == 1.0 && m.d == 1.0 { out.push("translate(") }
+    else { out.push("matrix(${lottie_fine(m.a)} ${lottie_fine(m.b)} ${lottie_fine(m.c)} ${lottie_fine(m.d)} ") }
+    lottie_push(mut out, m.e)
+    out.push(" ")
+    lottie_push(mut out, m.f)
+    out.push(")")
+}
+
+/// The attribute for `m`, with a space before it, or nothing.
+priv fn lottie_place_text(m: LottieMatrix) -> str {
+    if lottie_plain(m) { return "" }
+    let out = " transform=\""
+    lottie_push_matrix(mut out, m)
+    out.push("\"")
+    out
+}
+
+/// The transform of a layer, a group or a copy.
+priv struct LottieTransform {
+    moves: bool,
+    /// What it always is, when it does not move.
+    kept: LottieMatrix,
+    place: LottieTrack,
+    /// The y of a place that has x and y apart.
+    place_y: Option<LottieTrack>,
+    anchor: LottieTrack,
+    scale: LottieTrack,
+    turn: LottieTrack,
+    skew: LottieTrack,
+    axis: LottieTrack,
+    /// Rotation around x, y and z and the orientation, of a layer in space.
+    space: Vec<LottieTrack>,
+    /// Turned to where it is going, from the frame of its first key to that of its last.
+    follows: Option<(f64, f64)>,
+}
+
+priv fn lottie_where(t: LottieTransform, now: f64) -> LottieSpot {
+    match t.place_y {
+        .Some(y) => LottieSpot { x: lottie_number(t.place, now), y: lottie_number(y, now), z: 0.0 },
+        .None => lottie_spot(t.place, now),
+    }
+}
+
+priv fn lottie_matrix(t: LottieTransform, now: f64) -> LottieMatrix { if t.moves { lottie_matrix_at(t, now) } else { t.kept } }
+
+priv fn lottie_matrix_at(t: LottieTransform, now: f64) -> LottieMatrix {
+    let place = lottie_where(t, now)
+    let (anchor, scale, skew, axis) = (lottie_spot(t.anchor, now), lottie_spot(t.scale, now), lottie_number(t.skew, now), lottie_number(t.axis, now))
+    let turn = lottie_number(t.turn, now)
+    if t.space.len() == 4 {
+        let flat = lottie_compose(LottieSpot { x: 0.0, y: 0.0, z: 0.0 }, anchor, scale, turn, skew, axis)
+        let tilted = lottie_times(lottie_tilt(lottie_number(t.space[0], now), lottie_number(t.space[1], now), lottie_number(t.space[2], now), lottie_spot(t.space[3], now)), flat)
+        return lottie_times(LottieMatrix { e: place.x, f: place.y, ..lottie_same() }, tilted)
+    }
+    if t.follows is .Some(range) {
+        let at = lottie_clamp(now, range.0 + 0.01, range.1)
+        let (here, before) = (lottie_where(t, at), lottie_where(t, at - 0.01))
+        turn += (here.y - before.y).atan2(here.x - before.x) / LOTTIE_RAD
+    }
+    lottie_compose(place, anchor, scale, turn, skew, axis)
+}
+
+priv fn lottie_compose(place: LottieSpot, anchor: LottieSpot, scale: LottieSpot, turn: f64, skew: f64, axis: f64) -> LottieMatrix {
+    let m = if turn < 0.0 || turn > 0.0 { lottie_turned(turn) } else { lottie_same() }
+    if skew < 0.0 || skew > 0.0 {
+        let slant = LottieMatrix { c: (-skew * LOTTIE_RAD).tan(), ..lottie_same() }
+        m = lottie_times(lottie_times(lottie_times(m, lottie_turned(-axis)), slant), lottie_turned(axis))
+    }
+    let (sx, sy) = (scale.x / 100.0, (if scale.y.is_nan() { scale.x } else { scale.y }) / 100.0)
+    let (a, b, c, d) = (m.a * sx, m.b * sx, m.c * sy, m.d * sy)
+    LottieMatrix { a, b, c, d, e: place.x - a * anchor.x - c * anchor.y, f: place.y - b * anchor.x - d * anchor.y }
+}
+
+/// `v` turned around the axes z, y and x.
+priv fn lottie_spin(v: LottieSpot, rx: f64, ry: f64, rz: f64) -> LottieSpot {
+    let turn = lottie_turned(rz)
+    let (x, y) = (v.x * turn.a - v.y * turn.b, v.x * turn.b + v.y * turn.a)
+    turn = lottie_turned(ry)
+    let z = v.z * turn.a - x * turn.b
+    x = v.z * turn.b + x * turn.a
+    turn = lottie_turned(rx)
+    LottieSpot { x, y: y * turn.a - z * turn.b, z: y * turn.b + z * turn.a }
+}
+
+/// A layer in space seen straight on: its two flat axes are turned, and the depth is dropped.
+priv fn lottie_tilt(rx: f64, ry: f64, rz: f64, orientation: LottieSpot) -> LottieMatrix {
+    let or_zero: Vec<f64> = [if v.is_nan() { 0.0 } else { v } for v in [orientation.x, orientation.y, orientation.z]]
+    let across = lottie_spin(lottie_spin(LottieSpot { x: 1.0, y: 0.0, z: 0.0 }, rx, ry, rz), or_zero[0], or_zero[1], or_zero[2])
+    let down = lottie_spin(lottie_spin(LottieSpot { x: 0.0, y: 1.0, z: 0.0 }, rx, ry, rz), or_zero[0], or_zero[1], or_zero[2])
+    LottieMatrix { a: across.x, b: across.y, c: down.x, d: down.y, e: 0.0, f: 0.0 }
+}

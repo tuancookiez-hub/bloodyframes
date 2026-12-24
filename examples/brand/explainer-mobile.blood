@@ -1,0 +1,30 @@
+/// The explainer for narrow screens: the same film on a tall picture.
+namespace explainer_mobile
+
+pub fn film() -> bf.Film { tall().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg { tall().draw(f) }
+
+fn tall() -> explainer.Layout {
+    explainer.Layout {
+        width: 720, height: 960, size: 68.0, text: 33.0, breaks: true, caption: 792.0,
+        titles: [["A VIDEO IS A ROW", "OF PICTURES"], ["YOU WRITE", "ONE FUNCTION"], ["SAVE IT.", "SEE IT."], ["MANY FRAMES", "AT ONCE"], ["FASTER THAN", "FFRAMES"]],
+        row: explainer.Row { screen: explainer.Place { x: 160.0, y: 230.0, width: 400.0 }, y: 484.0, across: 4, wide: 156.0, gap: 9.0 },
+        code: explainer.Code {
+            editor: explainer.Place { x: 36.0, y: 222.0, width: 648.0 }, size: 23.0, screen: explainer.Place { x: 200.0, y: 454.0, width: 320.0 },
+            from: 44.0, to: 420.0, y: 700.0, big: 34.0, run: explainer.Place { x: 36.0, y: 664.0, width: 648.0 }, run_size: 29.0, saved: (566.0, 560.0),
+        },
+        pieces: explainer.Pieces { text: 24.0, x: 28.0, left: 148.0, wide: 540.0, top: 236.0, down: 88.0, high: 68.0 },
+        race: explainer.Race {
+            small: 26.0, names: 28.0, x: 226.0, second: 19.0, high: 52.0, gap: 10.0,
+            notes: [("middle of seven runs, busy PC, RTX 3070", 232.0)],
+            heats: [
+                explainer.Heat { words: "encoded on the graphics card", y: 318.0, times: numbers.GPU, from: 0.7, long: 1.2 },
+                explainer.Heat { words: "encoded with x264", y: 530.0, times: numbers.PROCESSOR, from: 2.3, long: 1.6 },
+            ],
+        },
+        end: explainer.Ending {
+            lines: ["BLOODY", "FRAMES"], high: 172.0, top: 300.0, leading: 196.0,
+            notes: [("videos from code.", 700.0, brand.TEXT), ("a rewrite of fframes, in Blood.", 748.0, brand.TEXT), ("early work. Windows first.", 814.0, brand.QUIET)],
+        },
+    }
+}

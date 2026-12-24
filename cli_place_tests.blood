@@ -1,0 +1,43 @@
+namespace bloodyframes
+
+/// The line of the scene that is told for a message without a place.
+priv fn told_at(what: str, scene: str) -> u64 needs { std.sys.Fs } {
+    std.sys.write_text("/f/scene.blood", "namespace scene\n$scene") ?? ()
+    explain(what, ["/f/scene.blood"], "/f/scene.blood").line
+}
+
+test "a mistake in a picture is found where its tag was written, but only when one place fits" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/f/media")?
+        let two = "bf.svg\"<rect x='$$x' width='4'>\"\nbf.svg\"<rect x='$${if a { 1 } else { 2 }}' height='4'>\"\n"
+        assert told_at("`<rect x='7.5' width='4'>` is never closed", two) == 2
+        assert told_at("`<rect x='1' height='4'>` is never closed", two) == 3
+        assert told_at("`<rect x='1' y='4'>` is never closed", two) == 0
+        assert told_at("A number in the picture is not a number: <rect x='NaN'", two) == 0
+        assert told_at("A number in the picture is not a number: <rect x='NaN'", "\nbf.svg\"<rect x='$$x' width='4'/>\"") == 3
+        assert told_at("\"#12\" is not a colour. Write one like #0ea5e9", "let a = bf.hex(\"#0ea5e9\")\n// bf.hex(\"#12\")\nlet b = bf.hex(\"#12\")") == 4
+        assert told_at("\"#12\" is not a colour. Write one like #0ea5e9", "let a = bf.hex(\"#0ea5e9\")") == 0
+        // Another film in the same folder has nothing to do with it.
+        std.sys.write_text("/f/other.blood", "namespace other\npub fn film() -> bf.Film {}\nlet a = \"logo.png\"")?
+        assert explain("There is no logo.png in /f/media", ["/f/other.blood", "/f/scene.blood"], "/f/scene.blood").line == 0
+    }
+}
+
+test "a missing file is told with the one that is meant" {
+    provide { std.sys.MemFs } {
+        assert place_hint("There is no logo.png in /g/media", "/g/scene.blood").contains("there is no folder /g/media")
+        std.sys.Fs.make_dir_all("/f/media")?
+        std.sys.write_text("/f/media/Logo.png", "x")?
+        std.sys.write_text("/f/media/voice.wav", "x")?
+        for (said, told) in [("There is no logo.jpg in /f/media", "Did you mean Logo.png?"), ("There is no media/voice.wav in /f/media", "without the folder: voice.wav"), ("Cannot read sound from /f/media/vioce.wav", "There is no vioce.wav in /f/media. Did you mean voice.wav?"), ("Cannot read video from /f/media/voice.wav", "Is it a film"), ("There is no music.mp3 in /f/media", "music.mp3 in /f/media")] {
+            assert place_hint(said, "/f/scene.blood").ends_with(told) || (told == "Is it a film" && place_hint(said, "/f/scene.blood").contains(told))
+        }
+    }
+}
+
+test "a tag that is open, wrong or too much is told" {
+    for (picture, told) in [("<svg><g><rect x='1'></g></svg>", "`<rect x='1'>` is not closed before </g>"), ("<svg><g/></g></svg>", "`</g>` closes nothing"), ("<svg><g>", "`<g>` is never closed"), ("<svg><rect x=1 y='2'/></svg>", "The picture cannot be read as SVG at `<rect x=1 y='2'/>`")] {
+        assert (try { Tree.of_frame(picture)?.wrong.clone() } catch { SceneError { message } => message.clone() }).starts_with(told)
+    }
+    assert Tree.of_frame("<svg><g><rect x='1'></rect><text>a &lt; b</text></g></svg>")?.wrong == ""
+}

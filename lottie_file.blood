@@ -1,0 +1,190 @@
+/// A Lottie file in the form it is drawn from. It is read once, and every worker can draw any frame from it. Whatever does not
+/// move is worked out then and kept as text.
+namespace bloodyframes
+
+/// What a layer is drawn in. A matte that goes by alpha is drawn in one flat colour, so that a plain mask can read it.
+priv const LOTTIE_PLAIN: u64 = 0
+priv const LOTTIE_WHITE: u64 = 1
+priv const LOTTIE_BLACK: u64 = 2
+/// In its own colours, for a matte that goes by brightness.
+priv const LOTTIE_LUMA: u64 = 3
+priv const LOTTIE_MODES: [str; 4] = ["", "w", "k", "l"]
+
+/// Stands for the beginning of every id until the markup leaves the player.
+priv const LOTTIE_MARK: str = "\u{1}"
+/// The same, for compositions that several layers point to.
+priv const LOTTIE_SHARED: str = "\u{2}"
+
+/// A fill or a stroke. What goes before the path and the attributes on it are kept for each mode when nothing moves.
+priv struct LottieStyle {
+    id: str,
+    stroke: bool,
+    /// A colour in red, green and blue from 0 to 1, or the stops of a gradient.
+    paint: LottieTrack,
+    gradient: bool,
+    radial: bool,
+    /// How many colours the stops begin with. Alphas come after them.
+    count: u64,
+    /// What the colours of a gradient are multiplied with: old files count to 255.
+    colour_scale: f64,
+    from: LottieTrack,
+    to: LottieTrack,
+    far: LottieTrack,
+    angle: LottieTrack,
+    opacity: LottieTrack,
+    width: LottieTrack,
+    limit: LottieTrack,
+    dashes: Vec<LottieTrack>,
+    dash_shift: Option<LottieTrack>,
+    cap: str,
+    join: str,
+    even_odd: bool,
+    blend: u64,
+    moves: bool,
+    kept: Vec<LottieLook>,
+}
+
+/// `shown` is false for a style that cannot be seen.
+priv struct LottieLook { shown: bool, defs: str, look: str }
+
+@derive(Copy)
+priv enum LottieForm { Rectangle, Ellipse, Star, Polygon }
+
+/// Something that gives an outline. One that does not move is in `LottieFile.paths`.
+priv struct LottieShape {
+    /// The outline that stays, or `LOTTIE_NONE`.
+    still: u64,
+    /// A free path has its keys here, and whether each is closed.
+    free: bool,
+    points: LottieTrack,
+    closed: Vec<bool>,
+    form: LottieForm,
+    flipped: bool,
+    at: LottieTrack,
+    size: LottieTrack,
+    numbers: Vec<LottieTrack>,
+}
+
+priv const LOTTIE_NONE: u64 = 0xffffffffffffffff
+
+@derive(Copy)
+priv enum LottieEffect { Trim, TrimInTurn, Round, Pucker, ZigZag }
+
+/// A modifier, which changes all outlines listed before it.
+priv struct LottieChange { effect: LottieEffect, numbers: Vec<LottieTrack> }
+
+/// A repeater. The copies are laid out from the numbers count, offset, turn, first and last opacity.
+priv struct LottieCopies { inner: u64, numbers: Vec<LottieTrack>, place: LottieTrack, anchor: LottieTrack, scale: LottieTrack, below: bool }
+
+@derive(Copy)
+priv enum LottieKind { Style, Shape, Change, Group, Copies }
+
+/// One entry of a list: what it is, and where in the file's list of these.
+@derive(Copy)
+priv struct LottieNode { kind: LottieKind, at: u64, moves: bool }
+
+/// Shapes, styles, modifiers and groups. They are read from the end: a style or modifier acts on every shape listed before it.
+priv struct LottieList {
+    nodes: Vec<LottieNode>,
+    place: LottieTransform,
+    opacity: LottieTrack,
+    blend: u64,
+    /// Whether nothing in it moves, though the list itself may.
+    still: bool,
+    moves: bool,
+    /// For each mode, once `still` lists are worked out.
+    kept: Vec<str>,
+}
+
+/// What a mask does to those before it. `Other` is one that the file does not name.
+@derive(Copy)
+priv enum LottieMasking { Add, Subtract, Intersect, Lighten, Difference, Other }
+
+priv struct LottieMask { how: LottieMasking, inverted: bool, points: LottieTrack, closed: Vec<bool>, opacity: LottieTrack, grow: LottieTrack }
+
+@derive(Copy)
+priv enum LottieContent { Nothing, Composition, Solid, Image, Shapes, Text }
+
+/// A text that is shown from frame `t` on, for each mode.
+priv struct LottieWords { t: f64, drawn: Vec<str> }
+
+priv struct LottieLayer {
+    id: str,
+    /// The composition it is in, and its place among all layers of the file.
+    comp: u64,
+    hidden: bool,
+    /// Only there as the matte of another layer.
+    matte_only: bool,
+    first: f64,
+    last: f64,
+    place: LottieTransform,
+    opacity: LottieTrack,
+    blend: u64,
+    parent: u64,
+    matte: u64,
+    matte_kind: u64,
+    masks: Vec<LottieMask>,
+    /// The masks only cut, so that a clip path can do it.
+    clip_only: bool,
+    content: LottieContent,
+    /// The list of shapes, or the composition.
+    inside: u64,
+    /// A composition's own time: from the layer's, or from a remapping in frames.
+    start: f64,
+    stretch: f64,
+    remap: Option<LottieTrack>,
+    /// Several layers show the same composition, so that it is written once.
+    shared: bool,
+    width: f64,
+    height: f64,
+    /// A solid's colour, or the address of a picture.
+    source: str,
+    words: Vec<LottieWords>,
+}
+
+/// A composition and its layers, `from` up to `to` in the list of the file.
+@derive(Copy)
+priv struct LottieComp { width: f64, height: f64, from: u64, to: u64 }
+
+/// A prepared file.
+priv struct LottieFile {
+    width: f64,
+    height: f64,
+    /// Its first frame, how many it has, and how many of them pass in a second.
+    first: f64,
+    length: f64,
+    rate: f64,
+    comps: Vec<LottieComp>,
+    layers: Vec<LottieLayer>,
+    lists: Vec<LottieList>,
+    styles: Vec<LottieStyle>,
+    shapes: Vec<LottieShape>,
+    changes: Vec<LottieChange>,
+    copies: Vec<LottieCopies>,
+    paths: Vec<LottiePath>,
+    /// The modes that a matte somewhere in the file asks for.
+    modes: [bool; 4],
+}
+
+/// A free path at frame `now`. `closed` has an entry for each key.
+priv fn lottie_outline_at(points: LottieTrack, closed: Vec<bool>, now: f64) -> LottiePath {
+    let (n, x) = lottie_step(points, now)
+    let key = points.keys[n]
+    let shut = if n < closed.len() { closed[n] } else { false }
+    if x < 0.0 { return LottiePath { closed: shut, p: key.from.clone() } }
+    let part = lottie_eased(key.ease[0], x)
+    LottiePath { closed: shut, p: [lottie_mix(key.from[i], key.to[i], part) for i in 0..std.num.min(key.from.len(), key.to.len())] }
+}
+
+/// The outline of a shape at frame `now`.
+priv fn lottie_shape_at(s: LottieShape, now: f64) -> LottiePath {
+    if s.free { return lottie_outline_at(s.points, s.closed, now) }
+    let at = lottie_spot(s.at, now)
+    let n: Vec<f64> = [lottie_number(v, now) for v in s.numbers]
+    let path = match s.form {
+        .Rectangle => lottie_rectangle(at, lottie_spot(s.size, now), n[0]),
+        .Ellipse => lottie_ellipse(at, lottie_spot(s.size, now)),
+        .Star | .Polygon => lottie_star(s.form is .Star, at, n[0], n[1], n[2], n[3], n[4], n[5]),
+    }
+    if s.flipped { lottie_backwards(path) } else { path }
+}

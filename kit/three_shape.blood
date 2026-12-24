@@ -1,0 +1,315 @@
+/// 3D: places, colours and shapes. Y is up, a unit is a metre, and angles are radians unless a name says degrees. The names follow
+/// fframes' three_d and three.js.
+namespace bf3
+
+/// Degrees to radians.
+pub fn deg(degrees: f64) -> f64 { degrees * std.f64.PI / 180.0 }
+
+/// A point or a direction.
+@derive(Copy, Eq, Show)
+pub struct Vec3 { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+
+pub fn vec3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+
+/// Two numbers, across and down.
+@derive(Copy, Eq, Show)
+pub struct Vec2 { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+pub const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+pub const UP: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn Vec3.times(a: Vec3, k: f64) -> Vec3 { vec3(a.x * k, a.y * k, a.z * k) }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 { vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn Vec3.length(a: Vec3) -> f64 { a.dot(a).sqrt() }
+/// The same direction with a length of 1, or `instead` when there is no direction.
+pub fn Vec3.unit(a: Vec3, instead: Vec3 = UP) -> Vec3 { let l = a.length(); if l > 0.000000001 { vec3(a.x / l, a.y / l, a.z / l) } else { instead } }
+/// From this point to `to` at `t`, 0 to 1.
+pub fn Vec3.mix(a: Vec3, to: Vec3, t: f64) -> Vec3 { a.add(to.sub(a).times(t)) }
+
+/// How something is turned: where its x, y and z axes go.
+@derive(Copy, Eq, Show)
+pub struct Rotation { pub x: Vec3 = Vec3 { x: 1.0 }, pub y: Vec3 = Vec3 { y: 1.0 }, pub z: Vec3 = Vec3 { z: 1.0 } }
+
+/// Turns around the x, y and z axis, in the order of three.js.
+pub fn euler(x: f64, y: f64, z: f64) -> Rotation {
+    let (a, b, c, d, e, f) = (x.cos(), x.sin(), y.cos(), y.sin(), z.cos(), z.sin())
+    Rotation { x: vec3(c * e, a * f + b * e * d, b * f - a * e * d), y: vec3(-c * f, a * e - b * f * d, b * e + a * f * d), z: vec3(d, -b * c, a * c) }
+}
+
+/// The rotation of a quaternion.
+pub fn quat(x: f64, y: f64, z: f64, w: f64) -> Rotation {
+    let l = (x * x + y * y + z * z + w * w).sqrt()
+    if l == 0.0 { l = 1.0 }
+    let (x, y, z, w) = (x / l, y / l, z / l, w / l)
+    Rotation {
+        x: vec3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)),
+        y: vec3(2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)),
+        z: vec3(2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)),
+    }
+}
+
+/// A turn by `angle` around any axis.
+pub fn around(axis: Vec3, angle: f64) -> Rotation { let a = axis.unit().times((angle / 2.0).sin()); quat(a.x, a.y, a.z, (angle / 2.0).cos()) }
+
+/// The shortest turn that brings direction `from` to direction `to`, such as `bf3.from_to(bf3.UP, axis)` for a cylinder.
+pub fn from_to(from: Vec3, to: Vec3) -> Rotation {
+    let (a, b) = (from.unit(), to.unit())
+    if a.dot(b) < -0.999999 { return around((if a.x.abs() < 0.9 { vec3(1.0, 0.0, 0.0) } else { UP }).cross(a), std.f64.PI) }
+    let c = a.cross(b)
+    quat(c.x, c.y, c.z, 1.0 + a.dot(b))
+}
+
+/// Where a point goes.
+pub fn Rotation.apply(r: Rotation, v: Vec3) -> Vec3 { vec3(r.x.x * v.x + r.y.x * v.y + r.z.x * v.z, r.x.y * v.x + r.y.y * v.y + r.z.y * v.z, r.x.z * v.x + r.y.z * v.y + r.z.z * v.z) }
+/// This turn first, and `next` after it.
+pub fn Rotation.then(r: Rotation, next: Rotation) -> Rotation { Rotation { x: next.apply(r.x), y: next.apply(r.y), z: next.apply(r.z) } }
+
+/// Light: red, green and blue as linear numbers, which can be above 1.
+@derive(Copy, Eq, Show)
+pub struct Rgb { pub r: f64, pub g: f64, pub b: f64 }
+
+pub const WHITE: Rgb = Rgb { r: 1.0, g: 1.0, b: 1.0 }
+pub const BLACK: Rgb = Rgb { r: 0.0, g: 0.0, b: 0.0 }
+
+/// What can be given as a colour: text as in SVG (a number sign and three or six letters), a `bf.Color`, or a `bf3.Rgb`.
+pub trait ToRgb { fn to_rgb(v: Self) -> Rgb }
+impl ToRgb for Rgb { fn to_rgb(v: Rgb) -> Rgb { v } }
+impl ToRgb for bf.Color { fn to_rgb(v: bf.Color) -> Rgb { if v.r.is_nan() { return Rgb { r: v.r, g: v.g, b: v.b } }; Rgb { r: to_linear(v.r / 255.0), g: to_linear(v.g / 255.0), b: to_linear(v.b / 255.0) } } }
+impl ToRgb for str {
+    fn to_rgb(v: str) -> Rgb {
+        // One that is no colour is told when the picture is made.
+        ToRgb.to_rgb(bf.hex(v))
+    }
+}
+
+priv fn to_linear(c: f64) -> f64 { if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) } }
+
+/// A colour as light. Above an `intensity` of 1 it can be bright enough to bloom.
+pub fn rgb<C: ToRgb>(color: C, intensity: f64 = 1.0) -> Rgb { let c = ToRgb.to_rgb(color); if c.r.is_nan() { return c }; Rgb { r: c.r * intensity, g: c.g * intensity, b: c.b * intensity } }
+
+/// Where a copy of something is, how it is turned and how large it is. `color` is multiplied with that of its material.
+@derive(Copy)
+pub struct Place { pub position: Vec3 = Vec3 {}, pub rotation: Rotation = Rotation {}, pub scale: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub color: Rgb = WHITE }
+
+/// The axes with their lengths, and the position.
+@derive(Copy)
+priv struct Placement { turn: Rotation, at: Vec3 }
+
+priv fn placed(position: Vec3, r: Rotation, scale: Vec3) -> Placement { Placement { turn: Rotation { x: r.x.times(scale.x), y: r.y.times(scale.y), z: r.z.times(scale.z) }, at: position } }
+priv fn point_of(m: Placement, v: Vec3) -> Vec3 { m.turn.apply(v).add(m.at) }
+/// `m`, when it is inside of `outer`.
+priv fn nested(m: Placement, outer: Placement) -> Placement { Placement { turn: m.turn.then(outer.turn), at: point_of(outer, m.at) } }
+priv fn numbers_of(m: Placement) -> Vec<f64> { let t = m.turn; [t.x.x, t.x.y, t.x.z, t.y.x, t.y.y, t.y.z, t.z.x, t.z.y, t.z.z, m.at.x, m.at.y, m.at.z] }
+
+/// A box around something.
+@derive(Copy, Eq, Show)
+pub struct Bounds { pub min: Vec3, pub max: Vec3 }
+pub fn Bounds.center(b: Bounds) -> Vec3 { b.min.mix(b.max, 0.5) }
+pub fn Bounds.size(b: Bounds) -> Vec3 { b.max.sub(b.min) }
+
+/// Eight digits are more than the 32-bit numbers of a graphics card can hold.
+priv fn push_number(mut s: str, v: f64, digits: u64 = 8) {
+    if v == v.trunc() && v.abs() < 1000000000.0 { std.text.push_i64(mut s, v.to_i64()) } else { s.push(std.text.fmt_f64_sci(v, digits - 1)) }
+}
+
+/// The finished picture is searched for numbers that went wrong, and a name with NaN in it is not one.
+priv fn push_word(mut s: str, text: str) {
+    s.push("=")
+    if !text.contains("NaN") { std.enc.push_percent(mut s, text, .Component); return }
+    let word = ""
+    std.enc.push_percent(mut word, text, .Component)
+    s.push(word.replace("NaN", "%4EaN"))
+}
+
+/// A smooth curve through `points`, as a list of points for `Geometry.tube`. `steps` are the points for each part of it.
+pub fn curve(points: Vec<Vec3>, closed: bool = false, steps: u64 = 12) -> Vec<Vec3> {
+    let n = points.len()
+    let out: Vec<Vec3> = []
+    if n < 2 { return out }
+    for i in 0..if closed { n } else { n - 1 } {
+        let a = points[if i > 0 { i - 1 } else if closed { n - 1 } else { 0 }]
+        let (b, c) = (points[i], points[(i + 1) % n])
+        let d = points[if closed { (i + 2) % n } else { std.num.min<u64>(i + 2, n - 1) }]
+        for s in 0..steps {
+            let t = s.to_f64() / steps.to_f64()
+            out.push(vec3(on_curve(a.x, b.x, c.x, d.x, t), on_curve(a.y, b.y, c.y, d.y, t), on_curve(a.z, b.z, c.z, d.z, t)))
+        }
+    }
+    out.push(points[if closed { 0 } else { n - 1 }])
+    out
+}
+priv fn on_curve(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 { 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t) }
+
+/// The shape of a mesh, around 0, 0, 0. It is only a description: the renderer builds it once and remembers it, so making the
+/// same one again in every frame costs little.
+pub struct Geometry {
+    /// The words that three_file.blood reads.
+    priv text: str = "",
+    /// What is wrong with it, told when the picture is made.
+    priv wrong: str = "",
+}
+
+priv fn shape(kind: str, numbers: Vec<f64>) -> Geometry {
+    let g = Geometry { text: kind.clone() }
+    let round = kind == "sphere" || kind == "capsule" || kind == "torus"
+    if round && !(numbers[0] > 0.0) && numbers[0].is_finite() { g.wrong = "The radius of a $kind is ${numbers[0]}, it must be above 0" }
+    for i in 0..numbers.len() {
+        if !numbers[i].is_finite() && g.wrong == "" { g.wrong = "Number ${i + 1} of a geometry ($kind) is ${numbers[i]}, it must be a number" }
+        g.text.push(",")
+        push_number(mut g.text, numbers[i])
+    }
+    g
+}
+/// How finely a shape is divided.
+priv fn Geometry.counted(move g: Geometry, name: str, n: u64, least: u64, most: u64 = 4096) -> Geometry {
+    if (n < least || n > most) && g.wrong == "" { g.wrong = "$name of a geometry is $n, it must be from $least to $most" }
+    g
+}
+priv fn Geometry.word(move g: Geometry, text: str) -> Geometry { g.text.push(","); push_word(mut g.text, text); g }
+/// `g`, with something done to it.
+priv fn Geometry.within(move g: Geometry, move outer: Geometry) -> Geometry {
+    outer.text.push(",")
+    outer.text.push(g.text)
+    if g.wrong != "" { outer.wrong = g.wrong.clone() }
+    outer
+}
+
+pub fn Geometry.cuboid(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0) -> Geometry { shape("box", [width, height, depth, 0.0, 1.0]) }
+pub fn Geometry.rounded_box(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0, radius: f64 = 0.1, segments: u64 = 4) -> Geometry { shape("box", [width, height, depth, radius, segments.to_f64()]).counted("segments", segments, 1) }
+pub fn Geometry.sphere(radius: f64 = 1.0, around: u64 = 48, down: u64 = 24) -> Geometry { Geometry.dome(radius, 0.0, std.f64.PI, around, down) }
+/// The part of a sphere from the angle `start`, counted from the top. `Geometry.dome(1.0)` is the upper half.
+pub fn Geometry.dome(radius: f64 = 1.0, start: f64 = 0.0, length: f64 = std.f64.HALF_PI, around: u64 = 48, down: u64 = 16) -> Geometry { shape("sphere", [radius, around.to_f64(), down.to_f64(), start, length]).counted("around", around, 3).counted("down", down, 2) }
+pub fn Geometry.cylinder(top: f64 = 1.0, bottom: f64 = 1.0, height: f64 = 1.0, around: u64 = 48, open: bool = false) -> Geometry { shape("cylinder", [top, bottom, height, around.to_f64(), if open { 1.0 } else { 0.0 }]).counted("around", around, 3) }
+pub fn Geometry.cone(radius: f64 = 1.0, height: f64 = 1.0, around: u64 = 48) -> Geometry { Geometry.cylinder(0.0, radius, height, around) }
+/// `length` is the straight part between the two round ends.
+pub fn Geometry.capsule(radius: f64 = 0.5, length: f64 = 1.0, ends: u64 = 12, around: u64 = 32) -> Geometry { shape("capsule", [radius, length, ends.to_f64(), around.to_f64()]).counted("ends", ends, 2).counted("around", around, 3) }
+pub fn Geometry.torus(radius: f64 = 1.0, tube: f64 = 0.4, around: u64 = 24, along: u64 = 96, arc: f64 = std.f64.TAU) -> Geometry { shape("torus", [radius, tube, around.to_f64(), along.to_f64(), arc]).counted("around", around, 3).counted("along", along, 3) }
+/// Stands upright and faces +Z.
+pub fn Geometry.plane(width: f64 = 1.0, height: f64 = 1.0) -> Geometry { shape("plane", [width, height]) }
+/// Lies flat and faces up. Textures repeat once per metre.
+pub fn Geometry.floor(width: f64 = 10.0, depth: f64 = 10.0) -> Geometry { shape("floor", [width, depth]) }
+pub fn Geometry.circle(radius: f64 = 1.0, around: u64 = 64) -> Geometry { Geometry.ring(0.0, radius, around) }
+pub fn Geometry.ring(inner: f64 = 0.5, outer: f64 = 1.0, around: u64 = 64) -> Geometry { shape("ring", [inner, outer, around.to_f64()]).counted("around", around, 3) }
+/// `detail` 0 has 20 flat faces, higher ones are round.
+pub fn Geometry.icosahedron(radius: f64 = 1.0, detail: u64 = 0) -> Geometry { shape("icosahedron", [radius, detail.to_f64()]).counted("detail", detail, 0, 64) }
+
+/// Turns a profile of (radius, y) points, from bottom to top, around the Y axis.
+pub fn Geometry.lathe(profile: Vec<(f64, f64)>, around: u64 = 64) -> Geometry { shape("lathe", with_pairs([around.to_f64()], profile)).counted("around", around, 3) }
+
+priv fn with_pairs(move numbers: Vec<f64>, points: Vec<(f64, f64)>) -> Vec<f64> { for p in points { numbers.push(p.0); numbers.push(p.1) }; numbers }
+priv fn push_point(mut numbers: Vec<f64>, v: Vec3) { numbers.push(v.x); numbers.push(v.y); numbers.push(v.z) }
+
+/// A round tube through a list of points. See `curve` for a smooth path.
+pub fn Geometry.tube(path: Vec<Vec3>, radius: f64 = 0.1, around: u64 = 16) -> Geometry {
+    if path.len() < 2 { return Geometry { text: "tube", wrong: "Geometry.tube needs a list of at least two points" } }
+    let numbers: Vec<f64> = [radius, around.to_f64()]
+    for p in path { push_point(mut numbers, p) }
+    shape("tube", numbers).counted("around", around, 3)
+}
+
+pub struct Extrusion {
+    /// How many steps round the bevel has.
+    pub bevel_segments: u64 = 3,
+    /// Metres for one unit of the shape.
+    pub scale: f64 = 1.0,
+}
+
+/// Makes a flat shape `depth` thick. The points stay where they are. `bevel` rounds the edges.
+pub fn Geometry.extrude(points: Vec<(f64, f64)>, depth: f64 = 0.2, bevel: f64 = 0.0, how: Extrusion = Extrusion {}) -> Geometry {
+    shape("polygon", with_pairs([depth, bevel, how.bevel_segments.to_f64(), how.scale], points)).counted("bevel_segments", how.bevel_segments, 1, 64)
+}
+
+/// The same for the `d` of an SVG path, which is centred and set upright.
+pub fn Geometry.extrude_path(d: str, depth: f64 = 0.2, bevel: f64 = 0.0, how: Extrusion = Extrusion {}) -> Geometry {
+    shape("extrude", [depth, bevel, how.bevel_segments.to_f64(), how.scale]).word(d).counted("bevel_segments", how.bevel_segments, 1, 64)
+}
+
+/// The corners of a regular polygon for `extrude`.
+pub fn polygon(radius: f64 = 1.0, sides: u64 = 6) -> Vec<(f64, f64)> { [corner_at(std.f64.PI * (0.5 + 2.0 * n.to_f64() / sides.to_f64()), radius) for n in 0..sides] }
+priv fn corner_at(angle: f64, radius: f64) -> (f64, f64) { (angle.cos() * radius, angle.sin() * radius) }
+
+pub enum Align { Left, Center, Right }
+pub struct Lettering {
+    /// Which part of the words is at x = 0.
+    pub align: Align = .Left,
+    pub spacing: f64 = 0.0,
+}
+
+/// Letters `size` high from a font file in `media`. They stand on y = 0.
+pub fn Geometry.text(font: str, words: str, size: f64 = 1.0, depth: f64 = 0.2, bevel: f64 = 0.0, how: Lettering = Lettering {}) -> Geometry {
+    shape("text", [size, depth, bevel, how.spacing, match how.align { .Left => 0.0, .Center => 0.5, .Right => 1.0 }]).word(font).word(words)
+}
+
+/// The shape in an STL file in `media`. `smooth` often makes it look better.
+pub fn Geometry.stl(file: str) -> Geometry { shape("stl", []).word(file) }
+/// The shape in a Wavefront OBJ file in `media`, without its materials.
+pub fn Geometry.obj(file: str) -> Geometry { shape("obj", []).word(file) }
+
+/// Triangles of your own. Only `positions` is needed; the other lists are empty or have one entry for each of them.
+pub struct Triangles {
+    pub positions: Vec<Vec3>,
+    pub normals: Vec<Vec3> = [],
+    /// Places in a texture, 0 to 1.
+    pub uvs: Vec<(f64, f64)> = [],
+    pub colors: Vec<Rgb> = [],
+    /// Three positions for each triangle, counted from 0. Left out, every three positions are one.
+    pub indices: Vec<u64> = [],
+}
+
+pub fn Geometry.custom(t: Triangles) -> Geometry {
+    let n = t.positions.len()
+    let numbers: Vec<f64> = [(n * 3).to_f64()]
+    for v in t.positions { push_point(mut numbers, v) }
+    numbers.push((t.normals.len() * 3).to_f64())
+    for v in t.normals { push_point(mut numbers, v) }
+    numbers.push((t.uvs.len() * 2).to_f64())
+    numbers = with_pairs(move numbers, t.uvs)
+    numbers.push((t.colors.len() * 3).to_f64())
+    for c in t.colors { push_point(mut numbers, vec3(c.r, c.g, c.b)) }
+    numbers.push(t.indices.len().to_f64())
+    for i in t.indices { numbers.push(i.to_f64()) }
+    let g = shape("custom", numbers)
+    for (name, count) in [("normals", t.normals.len()), ("uvs", t.uvs.len()), ("colors", t.colors.len())] {
+        if count > 0 && count != n { g.wrong = "Geometry.custom: there are $n positions and $count $name. There must be one for each position, or none" }
+    }
+    g
+}
+
+/// Joins several into one, which draws faster than many meshes.
+pub fn Geometry.merge(list: Vec<Geometry>) -> Geometry {
+    let g = shape("merge", [list.len().to_f64()])
+    for part in list {
+        g.text.push(",")
+        push_word(mut g.text, part.text)
+        if part.wrong != "" { g.wrong = part.wrong.clone() }
+    }
+    g
+}
+
+/// Moves, turns and scales the points themselves.
+pub fn Geometry.transform(move g: Geometry, how: Place) -> Geometry { g.within(shape("move", numbers_of(placed(how.position, how.rotation, how.scale)))) }
+pub fn Geometry.translate(move g: Geometry, x: f64, y: f64, z: f64) -> Geometry { g.transform(Place { position: vec3(x, y, z) }) }
+pub fn Geometry.rotate(move g: Geometry, rotation: Rotation) -> Geometry { g.transform(Place { rotation }) }
+pub fn Geometry.rotate_x(move g: Geometry, angle: f64) -> Geometry { g.rotate(euler(angle, 0.0, 0.0)) }
+pub fn Geometry.rotate_y(move g: Geometry, angle: f64) -> Geometry { g.rotate(euler(0.0, angle, 0.0)) }
+pub fn Geometry.rotate_z(move g: Geometry, angle: f64) -> Geometry { g.rotate(euler(0.0, 0.0, angle)) }
+pub fn Geometry.scale(move g: Geometry, x: f64, y: f64, z: f64) -> Geometry { g.transform(Place { scale: vec3(x, y, z) }) }
+/// Rounds the look of edges that bend less than `degrees`. Good for STL files.
+pub fn Geometry.smooth(move g: Geometry, degrees: f64 = 35.0) -> Geometry { g.within(shape("smooth", [degrees])) }
+pub fn Geometry.flat(move g: Geometry) -> Geometry { g.within(shape("flat", [])) }
+/// Paints every corner, so that parts of different colours can be merged.
+pub fn Geometry.with_color<C: ToRgb>(move g: Geometry, color: C) -> Geometry { let c = ToRgb.to_rgb(color); g.within(shape("paint", [c.r, c.g, c.b])) }
+
+@derive(std.Json)
+priv struct Corners { min: Vec<f64>, max: Vec<f64> }
+priv fn point_in(v: Vec<f64>) -> Vec3 { if v.len() == 3 { vec3(v[0], v[1], v[2]) } else { ZERO } }
+
+/// The box around the points of a shape.
+pub fn Geometry.bounds(g: Geometry) -> Bounds needs { bf.Renderer } {
+    if g.wrong != "" { bf.stop(g.wrong) }
+    let c = std.json.decode<Corners>(bf.Renderer.answer("three {\"bounds\":${std.json.encode(g.text)}}")) catch { _ => bf.stopped<Corners>("The bounds of a geometry could not be worked out") }
+    Bounds { min: point_in(c.min), max: point_in(c.max) }
+}

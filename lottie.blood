@@ -1,0 +1,75 @@
+/// Lottie animations in scenes: what `bf.Lottie` in kit/lottie.blood asks. A file is prepared by the first worker that needs it,
+/// and all of them draw from that.
+namespace bloodyframes
+
+/// A prepared file: from the file `name` in `media`, or, without a name, from a text the scene made.
+priv linear struct LottieKept { name: str, text: str, file: Shared<LottieFile> }
+
+/// So many texts of scenes are kept. A scene that writes a new one for every frame must not fill the memory.
+priv const LOTTIE_TEXTS: u64 = 32
+
+priv fn lottie_shelf() -> std.sync.Mutex<Vec<LottieKept>> { std.sync.Mutex.new<Vec<LottieKept>>(Vec.new_linear<LottieKept>()) }
+
+priv fn lottie_let_go(move k: LottieKept) {
+    let LottieKept { name: _, text: _, file } = move k
+    Shared.release(move file)
+}
+
+/// Lets go of every prepared file. A worker that is drawing one keeps it until it is done.
+priv fn lottie_forget(m: Media) {
+    m.lotties.with { mut all => std.mem.replace(mut all, Vec.new_linear<LottieKept>()).drain_with { move k => lottie_let_go(move k) } }
+}
+
+/// Answers `{"at":SECONDS,"loops":..,"x":..,"y":..,"width":..,"height":..}` with markup and `{"about":true}` with facts. The
+/// line after it says which animation: `file NAME` or `json TEXT`.
+pub fn Media.lottie(m: Media, question: str) -> str needs { std.sys.Fs } fails { SceneError } {
+    let end = question.find("\n") ?? question.len()
+    let what = if end < question.len() { question[end + 1..question.len()].clone() } else { "" }
+    let made = what.starts_with("json ")
+    if !made && !what.starts_with("file ") { fail SceneError { message: "Not a question about a Lottie animation: $question" } }
+    let from = what[5..what.len()].clone()
+    let file = if made { lottie_ready(m, "", from)? } else { lottie_ready(m, from, "")? }
+    let head = question[0..end].clone()
+    let out: Option<str> = file.with { f => try { .Some(lottie_answered(f, head, question)?) } catch { _ => .None } }
+    Shared.release(move file)
+    let .Some(text) = out else { fail SceneError { message: "This question about a Lottie animation cannot be read: ${question[0..end]}" } }
+    text
+}
+
+/// The prepared file for a name or a text.
+priv fn lottie_ready(m: Media, name: str, text: str) -> Shared<LottieFile> needs { std.sys.Fs } fails { SceneError } {
+    m.lotties.with_try { mut all =>
+        for i in 0..all.len() { if all[i].name == name && all[i].text == text { return all[i].file.share() } }
+        let file = if name == "" { lottie_open("The JSON of a Lottie", text)? } else { lottie_open(name, media_text(m, name)?)? }
+        if name == "" && all.len() >= LOTTIE_TEXTS { std.mem.replace(mut all, Vec.new_linear<LottieKept>()).drain_with { move k => lottie_let_go(move k) } }
+        let kept = Shared.new<LottieFile>(move file)
+        let out = kept.share()
+        all.push_linear(move LottieKept { name: name.clone(), text: text.clone(), file: kept })
+        out
+    }
+}
+
+priv fn lottie_answered(f: LottieFile, head: str, question: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(head)
+    let c = std.json.Cursor.new(bytes.view_of())
+    if c.bool_or("about", false)? { return "{\"seconds\":${f.length / f.rate},\"width\":${f.width},\"height\":${f.height}}" }
+    let (x, y, width, height) = (c.f64_or("x", 0.0)?, c.f64_or("y", 0.0)?, c.f64_or("width", 0.0)?, c.f64_or("height", 0.0)?)
+    let at = lottie_snap(c.f64_or("at", 0.0)? * f.rate)
+    if !(at >= 0.0) { return "" }
+    if c.bool_or("loops", false)? { at = at % f.length }
+    // A layer ends just before its last frame.
+    let text = lottie_draw(f, std.f64.min(at, f.length - 0.001))
+    if text == "" { return "" }
+    let (across, down) = (width / f.width, height / f.height)
+    let scale = if width > 0.0 && height > 0.0 { std.f64.min(across, down) } else if width > 0.0 { across } else if height > 0.0 { down } else { 1.0 }
+    let left = x + (if width > 0.0 { (width - f.width * scale) / 2.0 } else { 0.0 })
+    let top = y + (if height > 0.0 { (height - f.height * scale) / 2.0 } else { 0.0 })
+    let out = "<g transform=\""
+    lottie_push_matrix(mut out, LottieMatrix { a: scale, b: 0.0, c: 0.0, d: scale, e: left, f: top })
+    // Two animations in one picture must not share ids. The same question twice gives the same picture, which may.
+    let whole = std.bytes.of_str(question)
+    let id = "lottie-"
+    id.push_hex_u64(std.hash.wyhash(whole.view_of(), 0), 16)
+    out.push("\">${text.replace(LOTTIE_MARK, "$id-").replace(LOTTIE_SHARED, "${id}s")}</g>")
+    out
+}

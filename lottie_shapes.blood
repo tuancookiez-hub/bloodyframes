@@ -1,0 +1,370 @@
+/// Draws the shape layers of a prepared Lottie file. The file is only read, so that many workers can draw from it at once.
+namespace bloodyframes
+
+/// Works out everything that does not move.
+priv fn lottie_settle(mut f: LottieFile) {
+    let trims = false
+    for c in f.changes { if c.effect is .Trim | .TrimInTurn { trims = true } }
+    if trims { for i in 0..f.paths.len() { lottie_measure(mut f.paths[i]) } }
+    for i in 0..f.styles.len() {
+        if f.styles[i].moves { continue }
+        for mode in 0..LOTTIE_MODES.len() {
+            let look = if f.modes[mode] { lottie_look(f.styles[i], 0.0, mode) } else { LottieLook { shown: false, defs: "", look: "" } }
+            f.styles[i].kept.push(look)
+        }
+    }
+    for i in 0..f.layers.len() { if f.layers[i].content is .Shapes { let list = f.layers[i].inside; lottie_settle_list(mut f, list) } }
+}
+
+/// Keeps the text of the lists that do not move and that no style or modifier from outside reaches into.
+priv fn lottie_settle_list(mut f: LottieFile, list: u64) {
+    if f.lists[list].still {
+        let kept: Vec<str> = []
+        for mode in 0..LOTTIE_MODES.len() { kept.push(if f.modes[mode] { lottie_list_text(f, list, 0.0, mode) } else { "" }) }
+        f.lists[list].kept = kept
+        return
+    }
+    let n = f.lists[list].nodes.len()
+    while n > 0 {
+        n -= 1
+        let node = f.lists[list].nodes[n]
+        match node.kind {
+            .Style | .Change => { return }
+            .Group => { lottie_settle_list(mut f, node.at) }
+            .Copies => { let inner = f.copies[node.at].inner; lottie_settle_list(mut f, inner) }
+            .Shape => {}
+        }
+    }
+}
+
+/// A group on the way from a shape to a style.
+@derive(Copy)
+priv struct LottieLevel { up: u64, m: LottieMatrix }
+
+/// The outlines of a shape. A number past the file's own paths is one in `LottieSheet.made`.
+priv struct LottieShown { paths: Vec<u64>, level: u64 }
+
+/// A style and the shapes it paints, or a modifier and those it changes.
+priv struct LottieReach { at: u64, level: u64, shapes: Vec<u64> }
+
+@derive(Copy)
+priv enum LottieMark {
+    /// Finished markup, from `LottieSheet.texts`.
+    Text,
+    /// A path for the style in `LottieSheet.styles`.
+    Style,
+    /// Up to its `Close` everything is in a group from `LottieSheet.groups`.
+    Open,
+    Close,
+}
+
+/// A group that styles from outside reach into. `copy` is its number, or `LOTTIE_NONE`.
+@derive(Copy)
+priv struct LottieFrame { m: LottieMatrix, alpha: f64, blend: u64, copy: u64 }
+
+/// What is needed to draw one list of shapes.
+priv struct LottieSheet {
+    made: Vec<LottiePath>,
+    levels: Vec<LottieLevel>,
+    shown: Vec<LottieShown>,
+    styles: Vec<LottieReach>,
+    changes: Vec<LottieReach>,
+    texts: Vec<str>,
+    groups: Vec<LottieFrame>,
+    /// What to write, in order.
+    out: Vec<(LottieMark, u64)>,
+}
+
+/// A list as markup.
+priv fn lottie_list_text(f: LottieFile, list: u64, now: f64, mode: u64) -> str {
+    if f.lists[list].kept.len() > 0 { return f.lists[list].kept[mode].clone() }
+    let s = LottieSheet { made: [], levels: [LottieLevel { up: LOTTIE_NONE, m: lottie_same() }], shown: [], styles: [], changes: [], texts: [], groups: [], out: [] }
+    let styles: Vec<u64> = []
+    let changes: Vec<u64> = []
+    lottie_walk(f, list, now, mode, 0, mut s, mut styles, mut changes)
+    let n = s.changes.len()
+    while n > 0 { n -= 1; lottie_apply(f, mut s, n, now) }
+    lottie_written(f, s, now, mode)
+}
+
+/// Collects what is in a list. `styles` and `changes` are those that reach the shapes met now.
+priv fn lottie_walk(f: LottieFile, list: u64, now: f64, mode: u64, level: u64, mut s: LottieSheet, mut styles: Vec<u64>, mut changes: Vec<u64>) {
+    let had_styles = styles.len()
+    let had_changes = changes.len()
+    let n = f.lists[list].nodes.len()
+    while n > 0 {
+        n -= 1
+        let node = f.lists[list].nodes[n]
+        let free = styles.len() == 0 && changes.len() == 0
+        match node.kind {
+            .Style => {
+                let at = s.styles.len()
+                styles.push(at)
+                s.out.push((.Style, at))
+                s.styles.push(LottieReach { at: node.at, level, shapes: [] })
+            }
+            .Change => {
+                changes.push(s.changes.len())
+                s.changes.push(LottieReach { at: node.at, level, shapes: [] })
+            }
+            .Shape => {
+                let path = f.shapes[node.at].still
+                if path == LOTTIE_NONE { path = lottie_made(f, mut s, lottie_shape_at(f.shapes[node.at], now)) }
+                let at = s.shown.len()
+                for c in changes { s.changes[c].shapes.push(at) }
+                for c in styles { s.styles[c].shapes.push(at) }
+                s.shown.push(LottieShown { paths: [path], level })
+            }
+            .Group => {
+                let g = f.lists[node.at]
+                let (m, alpha, blend) = (lottie_matrix(g.place, now), lottie_number(g.opacity, now), g.blend)
+                if free {
+                    if alpha > 0.0 { lottie_put(mut s, lottie_group(lottie_list_text(f, node.at, now, mode), m, alpha, blend, mode)) }
+                } else { lottie_enter(f, node.at, now, mode, level, LottieFrame { m, alpha, blend, copy: LOTTIE_NONE }, mut s, mut styles, mut changes) }
+            }
+            .Copies => {
+                let inside = f.copies[node.at].inner
+                let all = lottie_laid_out(f.copies[node.at], now)
+                let inner = if free && all.len() > 0 { lottie_list_text(f, inside, now, mode) } else { "" }
+                for k in 0..all.len() {
+                    let (m, alpha) = all[k]
+                    if free { lottie_put(mut s, lottie_numbered(lottie_group(inner, m, alpha, 0, mode), k)) }
+                    else { lottie_enter(f, inside, now, mode, level, LottieFrame { m, alpha, blend: 0, copy: k }, mut s, mut styles, mut changes) }
+                }
+            }
+        }
+    }
+    styles.truncate(had_styles)
+    changes.truncate(had_changes)
+}
+
+priv fn lottie_put(mut s: LottieSheet, move text: str) {
+    s.out.push((.Text, s.texts.len()))
+    s.texts.push(text)
+}
+
+/// Walks through a group that styles or modifiers from outside reach into.
+priv fn lottie_enter(f: LottieFile, list: u64, now: f64, mode: u64, up: u64, g: LottieFrame, mut s: LottieSheet, mut styles: Vec<u64>, mut changes: Vec<u64>) {
+    let at = s.groups.len()
+    s.groups.push(g)
+    s.out.push((.Open, at))
+    let level = s.levels.len()
+    s.levels.push(LottieLevel { up, m: g.m })
+    lottie_walk(f, list, now, mode, level, mut s, mut styles, mut changes)
+    s.out.push((.Close, at))
+}
+
+/// Keeps a path for this frame and gives its number.
+priv fn lottie_made(f: LottieFile, mut s: LottieSheet, move path: LottiePath) -> u64 {
+    s.made.push(path)
+    f.paths.len() + s.made.len() - 1
+}
+
+/// The transform and opacity of each copy, the lowest first.
+priv fn lottie_laid_out(c: LottieCopies, now: f64) -> Vec<(LottieMatrix, f64)> {
+    let count = lottie_clamp(lottie_number(c.numbers[0], now).ceil(), 0.0, 10000.0)
+    let total = if count > 0.0 { count.to_u64() } else { 0 }
+    let offset = lottie_number(c.numbers[1], now)
+    let turn = lottie_number(c.numbers[2], now)
+    let first = lottie_number(c.numbers[3], now)
+    let last = lottie_number(c.numbers[4], now)
+    let (p, a, s) = (lottie_spot(c.place, now), lottie_spot(c.anchor, now), lottie_spot(c.scale, now))
+    let out: Vec<(LottieMatrix, f64)> = []
+    for i in 0..total {
+        let n = if c.below { i } else { total - 1 - i }
+        let k = n.to_f64() + offset
+        let grown = LottieMatrix { a: lottie_grown(s.x, k), d: lottie_grown(if s.y.is_nan() { s.x } else { s.y }, k), ..lottie_same() }
+        let m = lottie_times(lottie_around(grown, a), lottie_around(lottie_turned(turn * k), a))
+        let alpha = if total == 1 { first } else { lottie_mix(first, last, n.to_f64() / (total - 1).to_f64()) }
+        out.push((LottieMatrix { e: m.e + p.x * k, f: m.f + p.y * k, ..m }, alpha))
+    }
+    out
+}
+
+/// The scale after `k` steps of `percent`. Whole steps multiply, a part of one grows evenly.
+priv fn lottie_grown(percent: f64, k: f64) -> f64 {
+    let g = percent / 100.0
+    let whole = k.trunc()
+    let x = g.pow(whole.abs()) * lottie_mix(1.0, g, (k - whole).abs())
+    if k < 0.0 { 1.0 / x } else { x }
+}
+
+/// Markup in a group, if it needs one.
+priv fn lottie_group(inner: str, m: LottieMatrix, alpha: f64, blend: u64, mode: u64) -> str {
+    if inner == "" || !(alpha > 0.0) { return "" }
+    let look = lottie_place_text(m)
+    if alpha < 1.0 { look.push(" opacity=\"${lottie_short(alpha)}\"") }
+    look.push(lottie_blend(blend, mode))
+    if look == "" { inner.clone() } else { "<g$look>$inner</g>" }
+}
+
+/// Markup of copy `n`, whose ids get its number.
+priv fn lottie_numbered(text: str, n: u64) -> str { if text.contains(LOTTIE_MARK) { text.replace(LOTTIE_MARK, "$LOTTIE_MARK${n}_") } else { text.clone() } }
+
+/// How many numbers the outline has.
+priv fn lottie_size_of(f: LottieFile, s: LottieSheet, path: u64) -> u64 { if path < f.paths.len() { f.paths[path].p.len() } else { s.made[path - f.paths.len()].p.len() } }
+
+/// Writes what was collected.
+priv fn lottie_written(f: LottieFile, s: LottieSheet, now: f64, mode: u64) -> str {
+    // The text of each group that is open, in the one before it.
+    let open: Vec<str> = [""]
+    for i in 0..s.out.len() {
+        let (mark, at) = s.out[i]
+        let top = open.len() - 1
+        match mark {
+            .Text => { open[top].push(s.texts[at]) }
+            .Style => { lottie_painted(f, s, s.styles[at], now, mode, mut open[top]) }
+            .Open => { open.push("") }
+            .Close => {
+                let inner = open.try_pop() ?? ""
+                let g = s.groups[at]
+                let text = lottie_group(inner, g.m, g.alpha, g.blend, mode)
+                open[top - 1].push(if g.copy == LOTTIE_NONE { text } else { lottie_numbered(text, g.copy) })
+            }
+        }
+    }
+    open.try_pop() ?? ""
+}
+
+/// Appends the path of one style, with all shapes it reaches in it.
+priv fn lottie_painted(f: LottieFile, s: LottieSheet, r: LottieReach, now: f64, mode: u64, mut out: str) {
+    let empty = true
+    for shape in r.shapes { for path in s.shown[shape].paths { if lottie_size_of(f, s, path) > 0 { empty = false } } }
+    if empty { return }
+    if f.styles[r.at].moves { lottie_painted_as(f, s, r, lottie_look(f.styles[r.at], now, mode), mut out) } else { lottie_painted_as(f, s, r, f.styles[r.at].kept[mode], mut out) }
+}
+
+priv fn lottie_painted_as(f: LottieFile, s: LottieSheet, r: LottieReach, look: LottieLook, mut out: str) {
+    if !look.shown { return }
+    out.push(look.defs)
+    out.push("<path d=\"")
+    for shape in r.shapes {
+        let m: Option<LottieMatrix> = .None
+        let level = s.shown[shape].level
+        while level != r.level && level != LOTTIE_NONE {
+            let l = s.levels[level]
+            if !lottie_plain(l.m) { m = .Some(if m is .Some(inner) { lottie_times(l.m, inner) } else { l.m }) }
+            level = l.up
+        }
+        for path in s.shown[shape].paths {
+            if path < f.paths.len() { lottie_trace(mut out, f.paths[path], m) } else { lottie_trace(mut out, s.made[path - f.paths.len()], m) }
+        }
+    }
+    out.push("\"")
+    out.push(look.look)
+    out.push("/>")
+}
+
+/// Runs modifier `n` over the shapes it reaches.
+priv fn lottie_apply(f: LottieFile, mut s: LottieSheet, n: u64, now: f64) {
+    let c = f.changes[s.changes[n].at]
+    let shapes = s.changes[n].shapes.clone()
+    let v: Vec<f64> = [lottie_number(k, now) for k in c.numbers]
+    if c.effect is .Trim | .TrimInTurn { lottie_trim(f, mut s, shapes, v[0], v[1], v[2], c.effect is .TrimInTurn); return }
+    let base = f.paths.len()
+    for shape in shapes {
+        for i in 0..s.shown[shape].paths.len() {
+            let at = s.shown[shape].paths[i]
+            if lottie_size_of(f, s, at) == 0 { continue }
+            let changed = if at < base { lottie_changed(f.paths[at], c.effect, v) } else { lottie_changed(s.made[at - base], c.effect, v) }
+            let fresh = lottie_made(f, mut s, changed)
+            s.shown[shape].paths[i] = fresh
+        }
+    }
+}
+
+priv fn lottie_changed(path: LottiePath, effect: LottieEffect, v: Vec<f64>) -> LottiePath {
+    match effect {
+        .Round => lottie_round_corners(path, v[0]),
+        .Pucker => lottie_pucker(path, v[0]),
+        .ZigZag => lottie_zigzag(path, v[0], v[1], v[2] == 2.0),
+        .Trim | .TrimInTurn => path.clone(),
+    }
+}
+
+/// How long all outlines of a shape are together. They are measured afterwards.
+priv fn lottie_length(f: LottieFile, mut s: LottieSheet, shape: u64) -> f64 {
+    let sum: f64 = 0.0
+    let base = f.paths.len()
+    for i in 0..s.shown[shape].paths.len() {
+        let at = s.shown[shape].paths[i]
+        if at < base { sum += f.paths[at].length; continue }
+        lottie_measure(mut s.made[at - base])
+        sum += s.made[at - base].length
+    }
+    sum
+}
+
+/// Leaves the part between `start` and `end` (0 to 1) of each shape, or of all of them one after another. `offset` is an angle.
+priv fn lottie_trim(f: LottieFile, mut s: LottieSheet, shapes: Vec<u64>, start: f64, end: f64, offset: f64, in_turn: bool) {
+    let turn = ((offset / 360.0) % 1.0 + 1.0) % 1.0
+    let a = lottie_clamp(start, 0.0, 1.0) + turn
+    let b = lottie_clamp(end, 0.0, 1.0) + turn
+    let (from, to) = if a > b { (b, a) } else { (a, b) }
+    if to - from < 0.000001 { for shape in shapes { s.shown[shape].paths.clear() }; return }
+    if to - from > 1.0 - 0.000001 && turn < 0.000001 { return }
+    let spans: Vec<(f64, f64)> = if to <= 1.0 { [(from, to)] } else if from >= 1.0 { [(from - 1.0, to - 1.0)] } else { [(from, 1.0), (0.0, to - 1.0)] }
+    if !in_turn || shapes.len() < 2 {
+        for shape in shapes {
+            let total = lottie_length(f, mut s, shape)
+            let own: Vec<(f64, f64)> = [(x.0 * total, x.1 * total) for x in spans]
+            lottie_cut(f, mut s, shape, own)
+        }
+        return
+    }
+    let lengths: Vec<f64> = []
+    for shape in shapes { lengths.push(lottie_length(f, mut s, shape)) }
+    // Shapes were met from the end of the list, and are trimmed from its beginning.
+    let total: f64 = 0.0
+    let n = shapes.len()
+    while n > 0 { n -= 1; total += lengths[n] }
+    let before: f64 = 0.0
+    n = shapes.len()
+    while n > 0 {
+        n -= 1
+        let own: Vec<(f64, f64)> = []
+        for x in spans {
+            let first = std.f64.max(x.0 * total - before, 0.0)
+            let last = std.f64.min(x.1 * total - before, lengths[n])
+            if last > first { own.push((first, last)) }
+        }
+        lottie_cut(f, mut s, shapes[n], own)
+        before += lengths[n]
+    }
+}
+
+/// Leaves of a measured shape what is in `spans`, given as distances along all its outlines.
+priv fn lottie_cut(f: LottieFile, mut s: LottieSheet, shape: u64, spans: Vec<(f64, f64)>) {
+    let old = s.shown[shape].paths.clone()
+    let new: Vec<u64> = []
+    let base = f.paths.len()
+    if spans.len() == 2 && old.len() == 1 {
+        if (if old[0] < base { f.paths[old[0]].closed } else { s.made[old[0] - base].closed }) {
+            // The part goes over the seam of a closed path, and stays in one piece.
+            let p: Vec<f64> = []
+            for x in spans { lottie_slice_one(f, s, old[0], x.0, x.1, mut p) }
+            new.push(lottie_made(f, mut s, LottiePath { closed: false, p }))
+            s.shown[shape].paths = new
+            return
+        }
+    }
+    for x in spans {
+        let start: f64 = 0.0
+        for at in old {
+            let length = if at < base { f.paths[at].length } else { s.made[at - base].length }
+            let a = std.f64.max(x.0 - start, 0.0)
+            let b = std.f64.min(x.1 - start, length)
+            start += length
+            if b - a <= 0.000001 { continue }
+            if a <= 0.0 && b >= length - 0.000001 { new.push(at); continue }
+            let p: Vec<f64> = []
+            lottie_slice_one(f, s, at, a, b, mut p)
+            new.push(lottie_made(f, mut s, LottiePath { closed: false, p }))
+        }
+    }
+    s.shown[shape].paths = new
+}
+
+priv fn lottie_slice_one(f: LottieFile, s: LottieSheet, at: u64, from: f64, to: f64, mut p: Vec<f64>) {
+    if at < f.paths.len() { lottie_slice(f.paths[at], from, to, mut p) } else { lottie_slice(s.made[at - f.paths.len()], from, to, mut p) }
+}

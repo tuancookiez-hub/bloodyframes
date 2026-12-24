@@ -1,0 +1,182 @@
+/// Text layers of a Lottie file: the outlines of the letters when the file has them, else <text> in the font it names.
+namespace bloodyframes
+
+/// A letter of a font in the file: how wide it is, in hundredths of the font's size, and its outlines.
+priv struct LottieGlyph { letter: u64, width: f64, paths: Vec<LottiePath> }
+
+priv fn lottie_escape(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// Every text the layer `d` shows, and from which frame on.
+priv fn lottie_words(root: LottieData, d: LottieData) -> Vec<LottieWords> {
+    let out: Vec<LottieWords> = []
+    let keys = lottie_get(lottie_get(lottie_get(d, "t"), "d"), "k")
+    if !keys.there { return out }
+    let each = keys.n.elems()
+    while each.next(keys.n) is .Some(n) {
+        let key = LottieData { there: true, n }
+        let words = lottie_get(key, "s")
+        if words.there { out.push(LottieWords { t: lottie_num(key, "t", 0.0), drawn: lottie_words_of(root, words) }) }
+    }
+    out
+}
+
+/// The font called `name`, if it is in `all`.
+priv fn lottie_font(all: LottieData, name: str) -> LottieData from { all } {
+    if all.there {
+        let each = all.n.elems()
+        while each.next(all.n) is .Some(n) { let f = LottieData { there: true, n }; if lottie_str(f, "fName") == name { return f } }
+    }
+    LottieData { there: false, n: all.n }
+}
+
+/// The letters of a font that the file has outlines for, those in `text` with their paths.
+priv fn lottie_glyphs(root: LottieData, family: str, style: str, text: str) -> Vec<LottieGlyph> {
+    let out: Vec<LottieGlyph> = []
+    let all = lottie_get(root, "chars")
+    if !all.there { return out }
+    let each = all.n.elems()
+    while each.next(all.n) is .Some(n) {
+        let c = LottieData { there: true, n }
+        if lottie_str(c, "fFamily") != family || lottie_str(c, "style") != style { continue }
+        let (letter, count): (u64, u64) = (0, 0)
+        let ch = lottie_str(c, "ch")
+        for x in ch.chars() { letter = x.to_u64(); count += 1 }
+        if count != 1 { letter = LOTTIE_NONE }
+        let paths: Vec<LottiePath> = []
+        let shapes = lottie_get(lottie_get(c, "data"), "shapes")
+        if count == 1 && shapes.there && text.contains(ch) {
+            let groups = shapes.n.elems()
+            while groups.next(shapes.n) is .Some(g) {
+                let group = LottieData { there: true, n: g }
+                let items = lottie_get(group, "it")
+                if !items.there { lottie_glyph_path(group, mut paths); continue }
+                let inner = items.n.elems()
+                while inner.next(items.n) is .Some(s) { lottie_glyph_path(LottieData { there: true, n: s }, mut paths) }
+            }
+        }
+        // The later one of two outlines for a letter counts.
+        out.retain { g => g.letter != letter }
+        out.push(LottieGlyph { letter, width: lottie_num(c, "w", 0.0), paths })
+    }
+    out
+}
+
+priv fn lottie_glyph_path(s: LottieData, mut paths: Vec<LottiePath>) {
+    if lottie_str(s, "ty") != "sh" { return }
+    let closed: Vec<bool> = []
+    let k = lottie_track(lottie_get(s, "ks"), lottie_none(s), [], .Outline(false), mut closed)
+    paths.push(LottiePath { closed: if closed.len() > 0 { closed[0] } else { false }, p: k.keys[0].from.clone() })
+}
+
+priv fn lottie_glyph_at(glyphs: Vec<LottieGlyph>, letter: u64) -> u64 {
+    for i in 0..glyphs.len() { if glyphs[i].letter == letter { return i } }
+    LOTTIE_NONE
+}
+
+/// How wide a line is, with `gap` after every letter.
+priv fn lottie_wide(glyphs: Vec<LottieGlyph>, line: str, size: f64, gap: f64) -> f64 {
+    let sum: f64 = 0.0
+    for c in line.chars() {
+        let at = lottie_glyph_at(glyphs, c.to_u64())
+        sum = sum + (if at == LOTTIE_NONE { 0.0 } else { glyphs[at].width }) * size / 100.0 + gap
+    }
+    sum
+}
+
+/// How heavy a font is, from the name of its style.
+priv fn lottie_weight(style: str) -> str {
+    let s = style.lower()
+    if s.contains("black") || s.contains("heavy") { "900" }
+    else if s.contains("semi") || s.contains("demi") { "600" }
+    else if s.contains("bold") { "700" }
+    else if s.contains("medium") { "500" }
+    else if s.contains("light") { "300" }
+    else { "400" }
+}
+
+priv fn lottie_colour(d: LottieData, mode: u64) -> str {
+    if !d.there { return "none" }
+    let c = lottie_numbers(d, 1.0)
+    lottie_tint(lottie_hex(if c.len() > 0 { c[0] } else { 0.0 }, if c.len() > 1 { c[1] } else { 0.0 }, if c.len() > 2 { c[2] } else { 0.0 }), mode)
+}
+
+/// One text as markup, for each mode.
+priv fn lottie_words_of(root: LottieData, doc: LottieData) -> Vec<str> {
+    let fonts = lottie_get(lottie_get(root, "fonts"), "list")
+    let font = lottie_font(fonts, lottie_str(doc, "f"))
+    let family = if font.there { lottie_str(font, "fFamily") } else { lottie_str(doc, "f") }
+    let style = lottie_str(font, "fStyle")
+    let size = lottie_num(doc, "s", 0.0)
+    let ascent = lottie_num(font, "ascent", 75.0)
+    let gap = lottie_num(doc, "tr", 0.0) / 1000.0 * size
+    let step = lottie_num(doc, "lh", size * 1.2)
+    let text = lottie_name(doc, "t").replace("\r\n", "\n").replace("\r", "\n").replace("\u{3}", "\n")
+    let glyphs = lottie_glyphs(root, family, style, text)
+    let lines = text.split("\n")
+
+    let area: Vec<f64> = lottie_numbers(lottie_get(doc, "sz"), 1.0)
+    let corner: Vec<f64> = lottie_numbers(lottie_get(doc, "ps"), 1.0)
+    let boxed = area.len() > 0
+    if boxed && glyphs.len() > 0 { lines = lottie_broken(glyphs, lines, area[0], size, gap) }
+    let side = match lottie_code(doc, "j", 0) { 1 => 1.0, 2 => 0.5, _ => 0.0 }
+    let left = if boxed { lottie_pick(corner, 0) + area[0] * side } else { 0.0 }
+    let top = (if boxed { (if corner.len() > 1 { corner[1] } else { 0.0 }) + ascent * size / 100.0 } else { 0.0 }) - lottie_num(doc, "ls", 0.0)
+
+    // What stands before and after the colours.
+    let drawn: Vec<(str, str)> = []
+    for n in 0..lines.len() {
+        let y = top + n.to_f64() * step
+        if glyphs.len() == 0 {
+            let weight = lottie_name(font, "fWeight")
+            if weight == "" || weight == "0" { weight = lottie_weight(style) }
+            let slant = style.lower()
+            let anchor = if side == 1.0 { "end" } else if side == 0.5 { "middle" } else { "start" }
+            let open = "<text x=\"${lottie_short(left)}\" y=\"${lottie_short(y)}\" font-family=\"${lottie_escape(family)}\" font-size=\"${lottie_exact(size)}\" font-weight=\"${lottie_escape(weight)}\""
+            if slant.contains("italic") || slant.contains("oblique") { open.push(" font-style=\"italic\"") }
+            open.push(" text-anchor=\"$anchor\"")
+            if gap != 0.0 { open.push(" letter-spacing=\"${lottie_exact(gap)}\"") }
+            drawn.push((open, if lines[n] == "" { "/>" } else { ">${lottie_escape(lines[n])}</text>" }))
+            continue
+        }
+        let x = left - (lottie_wide(glyphs, lines[n], size, gap) - gap) * side
+        let path = ""
+        for c in lines[n].chars() {
+            let at = lottie_glyph_at(glyphs, c.to_u64())
+            if at == LOTTIE_NONE { x += gap; continue }
+            for p in glyphs[at].paths { lottie_trace(mut path, p, .Some(LottieMatrix { a: size / 100.0, b: 0.0, c: 0.0, d: size / 100.0, e: x, f: y })) }
+            x = x + glyphs[at].width * size / 100.0 + gap
+        }
+        if path != "" { drawn.push(("<path d=\"$path\"", "/>")) }
+    }
+
+    let out: Vec<str> = []
+    let line = lottie_num(doc, "sw", 0.0)
+    for mode in 0..LOTTIE_MODES.len() {
+        let look = " fill=\"${lottie_colour(lottie_get(doc, "fc"), mode)}\""
+        if line != 0.0 && lottie_get(doc, "sc").there {
+            look.push(" stroke=\"${lottie_colour(lottie_get(doc, "sc"), mode)}\" stroke-width=\"${lottie_exact(line)}\" stroke-linejoin=\"round\"")
+            if !lottie_flag(doc, "of") { look.push(" paint-order=\"stroke\"") }
+        }
+        let all = ""
+        for d in drawn { all.push(d.0); all.push(look); all.push(d.1) }
+        out.push(all)
+    }
+    out
+}
+
+/// `lines` broken at spaces, so that they fit into `width`.
+priv fn lottie_broken(glyphs: Vec<LottieGlyph>, lines: Vec<str>, width: f64, size: f64, gap: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        let row = ""
+        let begun = false
+        for word in line.split(" ") {
+            let longer = if begun { "$row $word" } else { word.clone() }
+            if begun && lottie_wide(glyphs, longer, size, gap) - gap > width { out.push(row.clone()); longer = word.clone() }
+            row = longer
+            begun = true
+        }
+        out.push(row)
+    }
+    out
+}

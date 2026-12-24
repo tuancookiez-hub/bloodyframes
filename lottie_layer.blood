@@ -1,0 +1,262 @@
+/// Draws one frame of a prepared Lottie file as SVG markup: compositions, and layers with their parents, masks and mattes.
+namespace bloodyframes
+
+/// A matte that was worked out. `shows` is false when it hides everything; without an id it hides nothing.
+priv struct LottieMatte { layer: u64, kind: u64, shows: bool, id: str }
+
+/// A composition that is written once for each time and mode it is seen in.
+priv struct LottieSeen { comp: u64, mode: u64, t: f64, text: str }
+
+/// What the drawing of one frame needs beside the file.
+priv struct LottieRun {
+    mode: u64,
+    /// What the composition under way needs beside its shapes, and the mattes it has.
+    defs: str,
+    mattes: Vec<LottieMatte>,
+    /// Whether it has pictures that need a filter to be all white or all black.
+    white: bool,
+    black: bool,
+    shared: str,
+    seen: Vec<LottieSeen>,
+    count: u64,
+    /// For each layer the frame its transform was last worked out for, and that.
+    world_at: Vec<f64>,
+    world: Vec<LottieMatrix>,
+    /// A layer that is its own ancestor, or a matte that needs itself, stops here.
+    in_world: Vec<bool>,
+    in_text: Vec<bool>,
+}
+
+/// The markup at `frame`, counted from the start of the file, with `LOTTIE_MARK` or `LOTTIE_SHARED` in front of every id.
+priv fn lottie_draw(f: LottieFile, frame: f64) -> str {
+    let n = f.layers.len()
+    let r = LottieRun {
+        mode: LOTTIE_PLAIN, defs: "", mattes: [], white: false, black: false, shared: "", seen: [], count: 0,
+        world_at: Vec.filled<f64>(n, LOTTIE_NAN), world: Vec.filled<LottieMatrix>(n, lottie_same()), in_world: Vec.filled<bool>(n, false), in_text: Vec.filled<bool>(n, false),
+    }
+    let (defs, text) = lottie_drawn(f, 0, f.first + frame, mut r)
+    if text == "" { return "" }
+    "<defs><clipPath id=\"${LOTTIE_MARK}all\"><rect width=\"${lottie_exact(f.width)}\" height=\"${lottie_exact(f.height)}\"/></clipPath>${r.shared}$defs</defs><g clip-path=\"url(#${LOTTIE_MARK}all)\">$text</g>"
+}
+
+/// A composition with what it needs beside its shapes, apart from what is being drawn around it.
+priv fn lottie_drawn(f: LottieFile, comp: u64, now: f64, mut r: LottieRun) -> (str, str) {
+    let defs = std.mem.replace(mut r.defs, "")
+    let mattes = std.mem.replace(mut r.mattes, [])
+    let (white, black) = (r.white, r.black)
+    r.white = false
+    r.black = false
+    let text = lottie_comp_text(f, comp, now, mut r)
+    let own = std.mem.replace(mut r.defs, defs)
+    if r.white { lottie_push_flat(mut own, "w", "0 0 0 0 1 ") }
+    if r.black { lottie_push_flat(mut own, "k", "0 0 0 0 0 ") }
+    r.mattes = mattes
+    r.white = white
+    r.black = black
+    (own, text)
+}
+
+/// Appends the filter that makes a picture all white or all black. `row` is what each colour becomes.
+priv fn lottie_push_flat(mut defs: str, name: str, row: str) {
+    defs.push("<filter id=\"${LOTTIE_MARK}flat$name\" color-interpolation-filters=\"sRGB\"><feColorMatrix type=\"matrix\" values=\"$row$row${row}0 0 0 1 0\"/></filter>")
+}
+
+priv fn lottie_comp_text(f: LottieFile, comp: u64, now: f64, mut r: LottieRun) -> str {
+    let c = f.comps[comp]
+    let out = ""
+    let n = c.to
+    while n > c.from { n -= 1; if !f.layers[n].matte_only { out.push(lottie_layer_text(f, n, now, mut r)) } }
+    out
+}
+
+/// A composition that several layers show, as a link to where it is written.
+priv fn lottie_shared_text(f: LottieFile, comp: u64, now: f64, mut r: LottieRun) -> str {
+    for s in r.seen { if s.comp == comp && s.mode == r.mode && s.t == now { return s.text.clone() } }
+    let (defs, text) = lottie_drawn(f, comp, now, mut r)
+    let id = "$LOTTIE_SHARED${r.count}"
+    r.count += 1
+    let link = ""
+    if text != "" {
+        let whole = "$defs<g id=\"$id\">$text</g>"
+        r.shared.push(whole.replace(LOTTIE_MARK, "${id}_"))
+        link = "<use href=\"#$id\"/>"
+    }
+    r.seen.push(LottieSeen { comp, mode: r.mode, t: now, text: link.clone() })
+    link
+}
+
+/// Where a layer is in its composition, with its parents.
+priv fn lottie_world(f: LottieFile, layer: u64, now: f64, mut r: LottieRun) -> LottieMatrix {
+    if r.world_at[layer] == now { return r.world[layer] }
+    let m = lottie_matrix(f.layers[layer].place, now)
+    let parent = f.layers[layer].parent
+    if parent != LOTTIE_NONE && !r.in_world[layer] {
+        r.in_world[layer] = true
+        m = lottie_times(lottie_world(f, parent, now, mut r), m)
+        r.in_world[layer] = false
+    }
+    r.world_at[layer] = now
+    r.world[layer] = m
+    m
+}
+
+/// A layer as markup, with its masks, matte and opacity.
+priv fn lottie_layer_text(f: LottieFile, layer: u64, now: f64, mut r: LottieRun) -> str {
+    let l = f.layers[layer]
+    if l.hidden || !(l.first <= now && now < l.last) || r.in_text[layer] { return "" }
+    let alpha = lottie_number(l.opacity, now)
+    if !(alpha > 0.0) { return "" }
+    r.in_text[layer] = true
+    let text = lottie_layer_drawn(f, layer, now, alpha, mut r)
+    r.in_text[layer] = false
+    text
+}
+
+priv fn lottie_layer_drawn(f: LottieFile, layer: u64, now: f64, alpha: f64, mut r: LottieRun) -> str {
+    let l = f.layers[layer]
+    let matte = ""
+    if l.matte != LOTTIE_NONE {
+        let (shows, id) = lottie_matte(f, l.matte, l.matte_kind, now, mut r)
+        if !shows { return "" }
+        matte = id
+    }
+    let m = lottie_world(f, layer, now, mut r)
+    if (m.a * m.d - m.b * m.c).abs() < 0.000000000001 { return "" }
+    let text = lottie_group(lottie_content(f, layer, now, mut r), m, 1.0, 0, LOTTIE_PLAIN)
+    if text == "" { return "" }
+    let comp = f.comps[l.comp]
+    if l.content is .Composition {
+        // Its edges need no clip when they all lie outside of the composition it is in.
+        let covers = m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 && m.e <= 0.0 && m.f <= 0.0 && m.e + m.a * l.width >= comp.width && m.f + m.d * l.height >= comp.height
+        if !covers {
+            let id = "${LOTTIE_MARK}c${l.id}${LOTTIE_MODES[r.mode]}"
+            r.defs.push("<clipPath id=\"$id\"><rect width=\"${lottie_short(l.width)}\" height=\"${lottie_short(l.height)}\"${lottie_place_text(m)}/></clipPath>")
+            text = "<g clip-path=\"url(#$id)\">$text</g>"
+        }
+    }
+    if l.masks.len() > 0 {
+        let how = lottie_masked(l, comp, m, now, mut r)
+        text = "<g $how>$text</g>"
+    }
+    let look = if alpha < 1.0 { " opacity=\"${lottie_short(alpha)}\"" } else { "" }
+    look.push(lottie_blend(l.blend, r.mode))
+    if matte != "" { "<g mask=\"url(#$matte)\"$look>$text</g>" } else if look != "" { "<g$look>$text</g>" } else { text }
+}
+
+/// What a layer shows, before its transform.
+priv fn lottie_content(f: LottieFile, layer: u64, now: f64, mut r: LottieRun) -> str {
+    let l = f.layers[layer]
+    match l.content {
+        .Nothing => "",
+        .Shapes => lottie_list_text(f, l.inside, now, r.mode),
+        .Solid => "<rect width=\"${lottie_short(l.width)}\" height=\"${lottie_short(l.height)}\" fill=\"${lottie_tint(l.source, r.mode)}\"/>",
+        .Composition => {
+            let t = if l.remap is .Some(k) { lottie_number(k, now) } else { (now - l.start) / l.stretch }
+            if l.remap is .Some(_) && t == l.last { t -= 1.0 }
+            t = lottie_snap(t)
+            if l.shared { lottie_shared_text(f, l.inside, t, mut r) } else { lottie_comp_text(f, l.inside, t, mut r) }
+        }
+        .Image => {
+            let out = "<image href=\"${lottie_escape(l.source)}\""
+            if l.width.is_finite() { out.push(" width=\"${lottie_exact(l.width)}\"") }
+            if l.height.is_finite() { out.push(" height=\"${lottie_exact(l.height)}\"") }
+            out.push(" preserveAspectRatio=\"xMidYMid slice\"")
+            if r.mode == LOTTIE_WHITE { r.white = true }
+            if r.mode == LOTTIE_BLACK { r.black = true }
+            if r.mode == LOTTIE_WHITE || r.mode == LOTTIE_BLACK { out.push(" filter=\"url(#${LOTTIE_MARK}flat${LOTTIE_MODES[r.mode]})\"") }
+            out.push("/>")
+            out
+        }
+        .Text => {
+            if l.words.len() == 0 { return "" }
+            let at: u64 = 0
+            for i in 0..l.words.len() { if l.words[i].t <= now { at = i } }
+            l.words[at].drawn[r.mode].clone()
+        }
+    }
+}
+
+/// Writes a mask as large as the composition.
+priv fn lottie_push_mask(mut r: LottieRun, comp: LottieComp, id: str, inner: str) {
+    r.defs.push("<mask id=\"$id\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"${lottie_exact(comp.width)}\" height=\"${lottie_exact(comp.height)}\">$inner</mask>")
+}
+
+/// The attribute that applies a layer's own masks. They are written in the space of its composition.
+priv fn lottie_masked(l: LottieLayer, comp: LottieComp, m: LottieMatrix, now: f64, mut r: LottieRun) -> str {
+    let id = "${LOTTIE_MARK}k${l.id}${LOTTIE_MODES[r.mode]}"
+    let place = lottie_place_text(m)
+    let (width, height) = (lottie_exact(comp.width), lottie_exact(comp.height))
+    let inner = ""
+    if l.clip_only {
+        for mask in l.masks {
+            inner.push("<path d=\"")
+            lottie_trace(mut inner, lottie_outline_at(mask.points, mask.closed, now), .None)
+            inner.push("\"$place/>")
+        }
+        r.defs.push("<clipPath id=\"$id\">$inner</clipPath>")
+        return "clip-path=\"url(#$id)\""
+    }
+    let board = "<rect width=\"$width\" height=\"$height\" fill=\"#fff\"/>"
+    // The first mask adds to nothing, or takes from everything.
+    if !(l.masks[0].how is .Add | .Difference | .Other) { inner = board.clone() }
+    for n in 0..l.masks.len() {
+        let mask = l.masks[n]
+        let path = lottie_outline_at(mask.points, mask.closed, now)
+        let grow = lottie_number(mask.grow, now)
+        let alpha = lottie_clamp(lottie_number(mask.opacity, now), 0.0, 1.0)
+        let look = " fill=\"${if mask.how is .Subtract { "#000" } else { "#fff" }}\""
+        if alpha < 1.0 { look.push(" fill-opacity=\"${lottie_short(alpha)}\"") }
+        let blend = if mask.how is .Difference { " style=\"mix-blend-mode:difference\"" } else { "" }
+        let drawn = ""
+        if grow == 0.0 && mask.inverted {
+            drawn = "<path d=\"M0 0H${width}V${height}H0Z"
+            lottie_trace(mut drawn, path, .Some(m))
+            drawn.push("\" fill-rule=\"evenodd\"$look$blend/>")
+        } else if grow == 0.0 {
+            drawn = "<path d=\""
+            lottie_trace(mut drawn, path, .None)
+            drawn.push("\"$place$look$blend/>")
+        } else {
+            // An outline around the path makes it larger, or takes from it.
+            let body = if mask.inverted { "#000" } else { "#fff" }
+            let edge = if (grow > 0.0) == mask.inverted { "#000" } else { "#fff" }
+            let shape = if mask.inverted { board.clone() } else { "" }
+            shape.push("<path d=\"")
+            lottie_trace(mut shape, path, .None)
+            shape.push("\"$place fill=\"$body\" stroke=\"$edge\" stroke-width=\"${lottie_short(grow.abs() * 2.0)}\" stroke-linejoin=\"round\"/>")
+            lottie_push_mask(mut r, comp, "${id}g$n", shape)
+            drawn = "<rect width=\"$width\" height=\"$height\"$look mask=\"url(#${id}g$n)\"$blend/>"
+        }
+        if mask.how is .Intersect {
+            lottie_push_mask(mut r, comp, "${id}i$n", inner)
+            inner = "<g mask=\"url(#${id}i$n)\">$drawn</g>"
+        } else { inner.push(drawn) }
+    }
+    lottie_push_mask(mut r, comp, id, inner)
+    "mask=\"url(#$id)\""
+}
+
+/// Makes a mask from a layer: whether it lets anything through, and its id, or nothing when it hides nothing. The kinds are
+/// 1 alpha, 2 alpha inverted, 3 brightness, 4 brightness inverted.
+priv fn lottie_matte(f: LottieFile, layer: u64, kind: u64, now: f64, mut r: LottieRun) -> (bool, str) {
+    for m in r.mattes { if m.layer == layer && m.kind == kind { return (m.shows, m.id.clone()) } }
+    let outer = r.mode
+    let inverted = kind == 2 || kind == 4
+    r.mode = lottie_matte_mode(kind)
+    let text = lottie_layer_text(f, layer, now, mut r)
+    r.mode = outer
+    let id = ""
+    if text != "" {
+        id = "${LOTTIE_MARK}m${f.layers[layer].id}t$kind"
+        let comp = f.comps[f.layers[layer].comp]
+        let inner = if inverted { "<rect width=\"${lottie_exact(comp.width)}\" height=\"${lottie_exact(comp.height)}\" fill=\"#fff\"/>" } else { "" }
+        inner.push(if kind == 4 { "<g style=\"mix-blend-mode:difference\">$text</g>" } else { text.clone() })
+        lottie_push_mask(mut r, comp, id, inner)
+    }
+    let shows = text != "" || inverted
+    r.mattes.push(LottieMatte { layer, kind, shows, id: id.clone() })
+    (shows, id)
+}
+
+/// The mode a matte's layer is drawn in.
+priv fn lottie_matte_mode(kind: u64) -> u64 { if kind == 1 { LOTTIE_WHITE } else if kind == 2 { LOTTIE_BLACK } else { LOTTIE_LUMA } }

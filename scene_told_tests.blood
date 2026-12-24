@@ -1,0 +1,66 @@
+/// Mistakes in a scene, told in words that say what to write.
+namespace bloodyframes
+
+/// What is said about `mistake`, which the compiler found at the first `~` of the scene.
+priv fn told_about(mistake: str, scene: str) -> str {
+    let at = scene.find("~") ?? 0
+    let line = scene[0..at].lines().len()
+    let column = at - (scene[0..at].rfind("\n") ?? 0)
+    let parts: Vec<(str, str)> = [("film.blood", "namespace bf\npub struct Film {\n    /// In pixels, wide: both.\n    pub width: u64 = 1920,\n    pub audio: Vec<Track> = [],\n    priv places: Vec<Part> = [],\n    pub seconds: f64 = AUTO,\n}\n"), ("scene.blood", scene.replace("~", ""))]
+    let said = compile_told("[check] rejected $mistake (scene.film) at scene.blood:$line:$column (expr 2)", "", parts)
+    said[0..said.find("\nat ") ?? said.len()].clone()
+}
+
+test "a number of the wrong kind is told with what to write" {
+    let whole = "type_mismatch: expected `f64`, found `u64`"
+    assert told_about(whole, "namespace scene\nlet a = Film { seconds: ~5 }") == "This number needs a point: write 5.0, not 5"
+    assert told_about(whole, "namespace scene\nlet a: f64 = ~f.index").contains("f.index.to_f64()")
+    let point = "type_mismatch: expected `u64`, found `f64`"
+    assert told_about(point, "namespace scene\nlet a = Film { width: ~64.0 }").starts_with("A whole number is needed here: write 64, not 64.0.")
+    assert told_about(point, "namespace scene\nlet a = f.index * ~2.5").starts_with("A whole number is needed here, not 2.5.")
+}
+
+test "an unknown field is told with those there are" {
+    assert told_about("extra_struct_field: duration", "namespace scene\npub fn film() -> bf.Film {\n    bf.Film { width: 64, audio: [a(1), {}], duration: ~5.0 } }") == "Film has no `duration`. It has width, audio, seconds"
+    let turn = "unknown_field: no variant `Up` on bf.Turn: it has `A`, `B`, `C`, ... (4 variants)"
+    assert told_about(turn, "namespace scene\npub enum Turn { Left, Right(f64), Around { by: f64 = 1.0, at: f64 }, None }\nlet a = ~.Up") == "There is no `Up` on bf.Turn: it has Left, Right, Around, None"
+    assert told_about("extra_struct_field: mas", "namespace scene\nlet a = .Spring { mas: ~5.0 }") == "There is no `mas` here"
+}
+
+test "a string where a picture belongs is told how to become one" {
+    assert told_about("type_mismatch: expected `bf.Svg`, found `str`", "namespace scene\n~\"<g/>\"").contains("bf.raw(text)")
+}
+
+test "a shader is found in the scene file that it is written in" {
+    let scene = "namespace scene\npriv const CODE: str = \"\"\"\n    void mainImage(out vec4 c, in vec2 p) {\n        c = nothing;\n    }\n    \"\"\"\n"
+    assert shader_first_line(scene, "void mainImage(out vec4 c, in vec2 p) {\n    c = nothing;\n}\n") == 3
+    assert shader_first_line("let s = \"void mainImage() {}\"", "void mainImage() {}") == 0 && shader_first_line(scene, "void main() {}") == 0
+}
+
+test "what the compiler says about names and moved values is told plainly" {
+    let kit = "namespace bf\npub enum Easing {\n    EaseIn,\n    EaseOut,\n}\npub enum Clock { Film, Scene }\npub struct Film { pub width: u64 }\npub fn Frame.move_to(f: Frame, at: f64) -> f64 { at }\npub fn Frame.animate(f: Frame) -> f64 { 0.0 }\n"
+    let scene = "namespace scene\nlet speed = 5.0\nlet a = f.move_to(1.0, 2.0)\nlet b = f.move_to(1.0).max(2.0)\n"
+    let parts: Vec<(str, str)> = [("bf_kit_a.blood", kit), ("scene.blood", scene), ("dots.blood", "namespace dots\npub fn dot() {}\n")]
+    for (said, told) in [
+        ("[load] rejected unbound_name: EaseOut (scene.blood) at scene.blood:2:1", "`EaseOut` is one of the choices of bf.Easing. Write it with a point in front: .EaseOut"),
+        ("[load] rejected unbound_name: Film is not bound; did you mean bf.Film? (scene.blood) at scene.blood:2:1", "There is no `Film` here. Did you mean bf.Film?"),
+        ("[load] rejected unbound_name: sped is not bound; did you mean std.sim.Env.seed? (scene.blood) at scene.blood:3:1", "There is no `sped` here. Did you mean `speed`?"),
+        ("[load] rejected unbound_name: zebra is not bound; did you mean std.sim.Env.seed? (scene.blood) at scene.blood:3:1", "There is no `zebra` here"),
+        ("[load] rejected unbound_name: dot is not bound; did you mean dots.dot? (scene.blood) at scene.blood:3:1", "`dot` is in the namespace `dots`. Write dots.dot"),
+        ("[check] rejected dot_call: no method `.animated` on `bf.Frame` (scene.draw) at scene.blood:3:1 (expr 1)", "bf.Frame has no `animated`. Did you mean `animate`? It has move_to, animate"),
+        ("[check] rejected argument_arity_mismatch: expected 2 arguments, got 3 (scene.draw) at scene.blood:3:9 (expr 1)", "The number of values does not fit this function. It is written move_to(f: Frame, at: f64), where"),
+        ("[check] rejected argument_arity_mismatch: expected 2 arguments, got 3 (scene.draw) at scene.blood:4:9 (expr 1)", "The number of values does not fit this function. They go in its order"),
+        ("[access] rejected use_after_move: use of moved value `a` (moved at expr 4) — `.clone()` `a` before moving it (scene:scene.draw) at scene.blood:4:1 (expr 8)\n at scene.blood:3:5 (expr 4): `a` moved here", "`a` was handed over in line 3, and is gone after that. Write a.clone() there"),
+        // Nothing better is known: the compiler's words stay.
+        ("[check] rejected odd_thing: this is new (scene.draw) at scene.blood:3:1 (expr 1)", "odd thing: this is new"),
+    ] { assert compile_told(said, "", parts).starts_with(told) }
+}
+
+test "a film() or draw() that is missing or written wrongly is told by its name" {
+    let calls = "namespace bf_out\nbf.ready(scene.film())\nscene.draw(g)\n"
+    let parts: Vec<(str, str)> = [("bf_out.blood", calls), ("scene.blood", "namespace scene\n\npub fn draw() -> bf.Svg {}\n"), ("film.blood", "namespace film\npub fn film() -> bf.Film {}\n")]
+    assert compile_told("[load] rejected unbound_name: scene.film is not bound (bf_out.blood) at bf_out.blood:2:10", "", parts).ends_with("at film.blood:2")
+    assert compile_told("[check] rejected argument_arity_mismatch: expected 0 arguments, got 1 (bf_out.f) at bf_out.blood:3:1 (expr 1)", "", parts) == "`draw` has to begin with `pub fn draw(f: bf.Frame) -> bf.Svg`\nat scene.blood:3"
+    let _ = parts.pop()?
+    assert compile_told("[load] rejected unbound_name: scene.film is not bound (bf_out.blood) at bf_out.blood:2:10", "", parts).starts_with("The scene has no `film`.")
+}

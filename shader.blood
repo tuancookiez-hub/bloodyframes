@@ -1,8 +1,8 @@
-/// Shaders: the pictures one reads are fetched here, shade.c draws it. runtime/shaders.js writes the address.
+/// Shaders: the pictures one reads are fetched here, shade.c draws it. kit/shader.blood writes the address.
 namespace bloodyframes
 
 /// A shader from its address without `bf-shader:`, with pictures from `media/`, clips and other shaders. Files stay in the album of `p`.
-priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> Picture needs { MediaSys, ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> Picture needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let bytes = plain_bytes(spec)
     let head = shader_head(bytes)?
     let out = std.bytes.Bytes.with_capacity(bytes.len() + 64)
@@ -35,7 +35,9 @@ priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> P
         push_picture(mut out, p.album.list[at].width, p.album.list[at].height, p.album.list[at].pixels)
     }
     out.push_bytes(bytes)
-    made_by(0i32, out.view_of(), head.width, head.height)?
+    made_by(0i32, out.view_of(), head.width, head.height) catch { SceneError { message } => {
+        fail SceneError { message: shader_told(message, std.text.from_utf8_slice(bytes.view_of()) ?? "", folder_of(m.dir)) }
+    } }
 }
 
 /// Size of the picture, and what the shader reads: names of files, addresses, or nothing for an empty picture.

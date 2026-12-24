@@ -1,0 +1,346 @@
+/// 3D scenes: build one in `draw`, move its parts, and show it with `scene.image(f, camera)`. Every frame builds its own, so none
+/// sees what another one changed.
+///
+///     let scene = bf3.Scene { environment: bf3.Environment.studio() }
+///     let lid = scene.add(bf3.Node.mesh(bf3.Geometry.cuboid(1.2, 0.1, 0.8), bf3.Material.metal(bf3.WHITE, 0.3)).at(0.0, 0.5, 0.0))
+///     scene.add(bf3.Node.light(bf3.Light.sun(bf3.WHITE, 2.5, bf3.vec3(2.0, 6.0, 3.0))))
+///     scene.nodes[lid].rotation = bf3.euler(-f.seconds, 0.0, 0.0)
+///     let camera = bf3.Camera.perspective(30.0).orbit(bf3.ZERO, 4.5, 25.0, 18.0)
+///     bf.svg"${scene.image(f, camera)}"
+namespace bf3
+
+/// A picture on a surface.
+pub struct Texture {
+    /// The words that three_file.blood reads, or nothing for no picture.
+    priv source: str = "",
+    /// How often it repeats across and down.
+    pub repeat: Vec2 = Vec2 { x: 1.0, y: 1.0 },
+    pub offset: Vec2 = Vec2 {},
+}
+
+/// A picture in `media`, or the `href` of a clip to play a film on it. Without a name, as from a clip that is over, there is none.
+pub fn Texture.file(name: str) -> Texture { let source = ""; if name != "" { source = "file,"; push_word(mut source, name) }; Texture { source } }
+/// SVG as a texture of `width` by `height` pixels. Its fonts must be in `media`.
+pub fn Texture.draw(picture: bf.Svg, width: u64, height: u64) -> Texture { let source = "svg,$width,$height,"; push_word(mut source, picture.text); Texture { source } }
+pub fn Texture.repeat(move t: Texture, across: f64, down: f64) -> Texture { t.repeat = Vec2 { x: across, y: down }; t }
+pub fn Texture.offset(move t: Texture, across: f64, down: f64) -> Texture { t.offset = Vec2 { x: across, y: down }; t }
+
+pub enum Side { Front, Back, Double }
+/// `ShadowCatcher` is invisible apart from the shadows that fall on it. `Normals` shows which way a surface faces. `FromFile` is for
+/// models, and leaves them the materials of their file.
+pub enum Shading { Standard, Unlit, ShadowCatcher, Normals, FromFile }
+
+/// The look of a surface. Every field can be set where it is made or later: `scene.nodes[lid].material.opacity = 0.5`.
+pub struct Material {
+    pub shading: Shading = .Standard,
+    pub color: Rgb = WHITE,
+    pub opacity: f64 = 1.0,
+    pub metalness: f64 = 0.0,
+    pub roughness: f64 = 0.5,
+    /// Light of its own.
+    pub emissive: Rgb = BLACK,
+    pub clearcoat: f64 = 0.0,
+    pub clearcoat_roughness: f64 = 0.05,
+    /// How much it mirrors on the scene's `reflector`.
+    pub reflection: f64 = 0.0,
+    pub env_intensity: f64 = 1.0,
+    pub flat_shading: bool = false,
+    pub side: Side = .Front,
+    /// Its light is added to what is behind it.
+    pub additive: bool = false,
+    pub transparent: bool = false,
+    pub depth_write: bool = false,
+    pub fog: bool = true,
+    pub normal_scale: f64 = 1.0,
+    pub map: Texture = Texture {},
+    pub emissive_map: Texture = Texture {},
+    pub metal_rough_map: Texture = Texture {},
+    pub normal_map: Texture = Texture {},
+    pub ao_map: Texture = Texture {},
+}
+
+/// Plastic, paint, wood, cloth.
+pub fn Material.standard<C: ToRgb>(color: C) -> Material { Material { color: ToRgb.to_rgb(color) } }
+pub fn Material.metal<C: ToRgb>(color: C, roughness: f64 = 0.3) -> Material { Material { color: ToRgb.to_rgb(color), metalness: 1.0, roughness } }
+/// Shows its colour whatever the light.
+pub fn Material.unlit<C: ToRgb>(color: C) -> Material { Material { shading: .Unlit, color: ToRgb.to_rgb(color) } }
+/// Light that is added to what is behind it.
+pub fn Material.glow<C: ToRgb>(color: C, intensity: f64 = 1.0) -> Material { Material { shading: .Unlit, color: rgb(color, intensity), additive: true, fog: false } }
+pub fn Material.shadow_catcher(opacity: f64 = 0.5) -> Material { Material { shading: .ShadowCatcher, opacity } }
+pub fn Material.normals() -> Material { Material { shading: .Normals } }
+
+pub fn Material.opacity(move m: Material, opacity: f64) -> Material { m.opacity = opacity; m }
+pub fn Material.metalness(move m: Material, amount: f64) -> Material { m.metalness = amount; m }
+pub fn Material.roughness(move m: Material, amount: f64) -> Material { m.roughness = amount; m }
+pub fn Material.emissive<C: ToRgb>(move m: Material, color: C, intensity: f64 = 1.0) -> Material { m.emissive = rgb(color, intensity); m }
+pub fn Material.clearcoat(move m: Material, amount: f64, roughness: f64 = 0.05) -> Material { m.clearcoat = amount; m.clearcoat_roughness = roughness; m }
+pub fn Material.reflection(move m: Material, amount: f64) -> Material { m.reflection = amount; m }
+pub fn Material.env_intensity(move m: Material, intensity: f64) -> Material { m.env_intensity = intensity; m }
+pub fn Material.double_sided(move m: Material) -> Material { m.side = .Double; m }
+pub fn Material.flat(move m: Material) -> Material { m.flat_shading = true; m }
+pub fn Material.no_fog(move m: Material) -> Material { m.fog = false; m }
+pub fn Material.map(move m: Material, move t: Texture) -> Material { m.map = move t; m }
+pub fn Material.emissive_map(move m: Material, move t: Texture) -> Material { m.emissive_map = move t; m }
+/// Metalness in its blue part and roughness in its green one, as in glTF.
+pub fn Material.metal_rough_map(move m: Material, move t: Texture) -> Material { m.metal_rough_map = move t; m }
+pub fn Material.normal_map(move m: Material, move t: Texture, scale: f64 = 1.0) -> Material { m.normal_map = move t; m.normal_scale = scale; m }
+/// Shade in the corners of a shape, in the red part of the picture.
+pub fn Material.ao_map(move m: Material, move t: Texture) -> Material { m.ao_map = move t; m }
+
+pub enum LightKind { None, Ambient, Hemisphere, Directional, Point, Spot }
+
+/// A lamp, for `Node.light`. Its fields can be changed later: `scene.nodes[lamp].light.intensity = 2.0`.
+pub struct Light {
+    pub kind: LightKind = .None,
+    pub color: Rgb = WHITE,
+    pub intensity: f64 = 1.0,
+    /// The light from below, of a hemisphere light.
+    pub ground: Rgb = BLACK,
+    /// Where a point or spot light has faded out completely. 0: nowhere.
+    pub distance: f64 = 0.0,
+    pub decay: f64 = 2.0,
+    /// Half the cone of a spot light, and the part of it that is soft.
+    pub angle: f64 = 0.5235987755982988,
+    pub penumbra: f64 = 0.3,
+    /// Where a directional or spot light shines.
+    pub direction: Vec3 = Vec3 { y: -1.0 },
+    pub shadow: Option<Shadow> = .None,
+}
+
+@derive(Copy)
+pub struct Shadow {
+    /// Pixels of the shadow's picture. More is sharper.
+    pub map_size: u64 = 2048,
+    pub softness: f64 = 1.5,
+    pub strength: f64 = 1.0,
+    /// Higher when a surface shades itself with stripes.
+    pub bias: f64 = 1.5,
+    /// The part of the scene that has shadows. Left out, it is all of it.
+    pub bounds: Option<Bounds> = .None,
+}
+
+pub fn Light.ambient<C: ToRgb>(color: C, intensity: f64 = 1.0) -> Light { Light { kind: .Ambient, color: ToRgb.to_rgb(color), intensity } }
+pub fn Light.hemisphere<C: ToRgb, D: ToRgb>(sky: C, ground: D, intensity: f64 = 1.0) -> Light { Light { kind: .Hemisphere, color: ToRgb.to_rgb(sky), ground: ToRgb.to_rgb(ground), intensity } }
+/// Shines everywhere from the side of `from`. An intensity of `std.f64.PI` shows a white surface as white.
+pub fn Light.directional<C: ToRgb>(color: C, intensity: f64 = 1.0, from: Vec3 = UP) -> Light { Light { kind: .Directional, color: ToRgb.to_rgb(color), intensity, direction: from.times(-1.0).unit(DOWN) } }
+/// A directional light with soft shadows: `bf3.Light.sun(color, 2.5, from, softness: 4.0)`.
+pub fn Light.sun<C: ToRgb>(color: C, intensity: f64 = 1.0, from: Vec3 = UP, shadow: Shadow = Shadow {}) -> Light { let l = Light.directional(color, intensity, from); l.shadow = .Some(shadow); l }
+/// Fades with the square of the distance.
+pub fn Light.point<C: ToRgb>(color: C, intensity: f64 = 1.0, distance: f64 = 0.0) -> Light { Light { kind: .Point, color: ToRgb.to_rgb(color), intensity, distance } }
+/// Aim it with `node.aim(point)`.
+pub fn Light.spot<C: ToRgb>(color: C, intensity: f64 = 1.0, angle: f64 = 0.5235987755982988, penumbra: f64 = 0.3) -> Light { Light { kind: .Spot, color: ToRgb.to_rgb(color), intensity, angle, penumbra } }
+
+priv const DOWN: Vec3 = Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+
+/// A round dot that faces the camera. `size` is its radius in metres.
+@derive(Copy)
+pub struct Particle { pub position: Vec3, pub size: f64 = 0.05, pub color: Rgb = WHITE, pub opacity: f64 = 1.0 }
+
+/// A clip that a model plays. It is named as in the file, or by its number after a number sign.
+pub struct Play { pub clip: str, pub seconds: f64, pub weight: f64 = 1.0 }
+
+/// What is changed at a named part of a model. What is left out stays as in the file or the clip.
+pub struct Part {
+    pub name: str,
+    pub position: Option<Vec3> = .None,
+    pub rotation: Option<Rotation> = .None,
+    pub scale: Option<Vec3> = .None,
+    pub visible: bool = true,
+    pub material: Material = Material { shading: .FromFile },
+}
+
+/// A thing in the scene. It moves with the node it is in, and is hidden with it.
+pub struct Node {
+    /// For `scene.find`.
+    pub name: str = "",
+    pub position: Vec3 = Vec3 {},
+    pub rotation: Rotation = Rotation {},
+    pub scale: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    pub visible: bool = true,
+    pub geometry: Geometry = Geometry {},
+    pub material: Material = Material {},
+    pub cast_shadow: bool = true,
+    pub receive_shadow: bool = true,
+    /// Many copies of the mesh, drawn in one go.
+    pub instances: Option<Vec<Place>> = .None,
+    /// How far each other form of a model's shape is reached.
+    pub morph: Vec<f64> = [],
+    pub light: Light = Light {},
+    pub particles: Vec<Particle> = [],
+    /// The particles add their light to what is behind them.
+    pub additive: bool = false,
+    /// A .glb or .gltf file in `media`, the clips it plays, and its changed parts.
+    pub model: str = "",
+    pub plays: Vec<Play> = [],
+    pub parts: Vec<Part> = [],
+    /// One more than the number of the node it is in, or 0.
+    priv inside: u64 = 0,
+}
+
+/// Holds others, to move them together.
+pub fn Node.group() -> Node { Node {} }
+pub fn Node.mesh(move geometry: Geometry, move material: Material) -> Node { Node { geometry, material } }
+/// A mesh at many places at once, which is much quicker than a node for each.
+pub fn Node.instanced(move geometry: Geometry, move material: Material, move places: Vec<Place>) -> Node { Node { geometry, material, instances: .Some(places) } }
+pub fn Node.light(move light: Light) -> Node { Node { light } }
+pub fn Node.particles(move list: Vec<Particle>, additive: bool = false) -> Node { Node { particles: list, additive } }
+/// A .glb or .gltf file in `media`. It has the materials of its file until `material` is set.
+pub fn Node.model(file: str) -> Node { Node { model: file.clone(), material: Material { shading: .FromFile } } }
+
+pub fn Node.at(move n: Node, x: f64, y: f64, z: f64) -> Node { n.position = vec3(x, y, z); n }
+pub fn Node.with_position(move n: Node, position: Vec3) -> Node { n.position = position; n }
+/// Turns around the x, y and z axis, in radians.
+pub fn Node.euler(move n: Node, x: f64, y: f64, z: f64) -> Node { n.rotation = bf3.euler(x, y, z); n }
+pub fn Node.with_rotation(move n: Node, rotation: Rotation) -> Node { n.rotation = rotation; n }
+pub fn Node.scaled(move n: Node, scale: f64) -> Node { n.scale = vec3(scale, scale, scale); n }
+pub fn Node.scaled3(move n: Node, x: f64, y: f64, z: f64) -> Node { n.scale = vec3(x, y, z); n }
+pub fn Node.named(move n: Node, name: str) -> Node { n.name = name.clone(); n }
+pub fn Node.shadows(move n: Node, cast: bool, receive: bool) -> Node { n.cast_shadow = cast; n.receive_shadow = receive; n }
+pub fn Node.hidden(move n: Node) -> Node { n.visible = false; n }
+/// Points a light at a place, seen from where the light is.
+pub fn Node.aim(move n: Node, target: Vec3) -> Node { n.light.direction = target.sub(n.position).unit(DOWN); n }
+/// Turns the front, which is +Z, towards a place in the space this node is in.
+pub fn Node.look_at(move n: Node, target: Vec3, up: Vec3 = UP) -> Node { n.rotation = facing(target.sub(n.position), up); n }
+/// Plays a clip of a model at `seconds`, over and over. Later ones cover earlier ones by `weight`.
+pub fn Node.play(move n: Node, clip: str, seconds: f64, weight: f64 = 1.0) -> Node { n.plays.push(Play { clip: clip.clone(), seconds, weight }); n }
+/// Changes a part of a model: `.part(bf3.Part { name: "Head", rotation: .Some(bf3.euler(0.0, 0.4, 0.0)) })`.
+pub fn Node.part(move n: Node, move part: Part) -> Node { n.parts.push(move part); n }
+
+/// The turn that brings +Z to `way`, with +Y as near to `up` as it can be.
+pub fn facing(way: Vec3, up: Vec3 = UP) -> Rotation {
+    let z = way.unit(vec3(0.0, 0.0, 1.0))
+    let x = up.cross(z).unit(vec3(1.0, 0.0, 0.0))
+    Rotation { x, y: z.cross(x), z }
+}
+
+/// The light all around, which metal reflects.
+pub enum Environment { None, Studio(Studio), Map(Panorama) }
+
+/// A dark photo studio with soft lamps.
+pub struct Studio {
+    pub sky: Rgb = Rgb { r: 0.05, g: 0.055, b: 0.065 },
+    pub horizon: Rgb = Rgb { r: 0.12, g: 0.12, b: 0.13 },
+    pub ground: Rgb = Rgb { r: 0.02, g: 0.02, b: 0.022 },
+    pub intensity: f64 = 1.0,
+    pub rotation: f64 = 0.0,
+    /// Up to eight. Left out, there are four that suit products.
+    pub softboxes: Vec<Softbox> = [
+        Softbox { direction: Vec3 { x: -0.6, y: 0.75, z: 0.6 }, width: 50.0, height: 30.0, color: Rgb { r: 3.2, g: 3.2, b: 3.3 } },
+        Softbox { direction: Vec3 { x: 1.0, y: 0.2, z: 0.15 }, width: 14.0, height: 70.0, color: Rgb { r: 2.4, g: 2.45, b: 2.6 } },
+        Softbox { direction: Vec3 { x: -0.3, y: 0.35, z: -1.0 }, width: 70.0, height: 8.0, color: Rgb { r: 1.8, g: 1.9, b: 2.1 } },
+        Softbox { direction: UP, width: 40.0, height: 40.0, color: Rgb { r: 0.9, g: 0.9, b: 0.95 } },
+    ],
+}
+/// A lamp of the studio. Its size is in degrees.
+@derive(Copy)
+pub struct Softbox { pub direction: Vec3, pub width: f64, pub height: f64, pub color: Rgb }
+/// A picture of everything around, in `media`: .hdr, .jpg or .png.
+pub struct Panorama { pub file: str, pub intensity: f64 = 1.0, pub rotation: f64 = 0.0 }
+
+pub fn Environment.studio(how: Studio = Studio {}) -> Environment { .Studio(how.clone()) }
+pub fn Environment.map(file: str, intensity: f64 = 1.0, rotation: f64 = 0.0) -> Environment { .Map(Panorama { file: file.clone(), intensity, rotation }) }
+
+/// What is behind the scene: nothing, so that the SVG below shows through, a colour, or the environment, blurred by 0 to 1.
+pub enum Background { None, Color(Rgb), Environment { blur: f64 } }
+/// Fog between two distances from the camera, or fog that gets thicker everywhere.
+pub enum Fog { None, Linear { color: Rgb, near: f64, far: f64 }, Exp2 { color: Rgb, density: f64 } }
+/// A plane that mirrors the scene in materials with `reflection`. `scale` is how fine the mirror is, 0.1 to 1.
+@derive(Copy)
+pub struct Reflector { pub point: Vec3 = Vec3 {}, pub normal: Vec3 = UP, pub scale: f64 = 0.5 }
+
+pub struct Scene {
+    /// `scene.add` gives the number of a node in this list: `scene.nodes[lid].position.y = 2.0`.
+    pub nodes: Vec<Node> = [],
+    pub environment: Environment = .None,
+    pub background: Background = .None,
+    pub fog: Fog = .None,
+    pub reflector: Option<Reflector> = .None,
+}
+
+/// Puts a node into the scene, and gives its number.
+pub fn Scene.add(mut s: Scene, move n: Node) -> u64 { s.nodes.push(move n); s.nodes.len() - 1 }
+/// Puts a node inside of node `parent`, and gives its number.
+pub fn Scene.add_to(mut s: Scene, parent: u64, move n: Node) -> u64 { n.inside = parent + 1; s.add(move n) }
+/// The first node with this name.
+pub fn Scene.find(s: Scene, name: str) -> Option<u64> { for i in 0..s.nodes.len() { if s.nodes[i].name == name { return .Some(i) } }; .None }
+
+priv fn placement_of(n: Node) -> Placement { placed(n.position, n.rotation, n.scale) }
+priv fn Scene.placement(s: Scene, node: u64) -> Placement {
+    let m = placement_of(s.nodes[node])
+    let up = s.nodes[node].inside
+    while up > 0 { m = nested(m, placement_of(s.nodes[up - 1])); up = s.nodes[up - 1].inside }
+    m
+}
+/// Where a node is in the scene, for `camera.project` and `camera.focus_on`.
+pub fn Scene.world_position(s: Scene, node: u64) -> Vec3 { s.placement(node).at }
+/// Where a point of a node is in the scene.
+pub fn Scene.local_to_world(s: Scene, node: u64, point: Vec3) -> Vec3 { point_of(s.placement(node), point) }
+
+/// Where the scene is seen from. Every method gives a new one.
+@derive(Copy)
+pub struct Camera {
+    pub position: Vec3 = Vec3 { z: 5.0 },
+    pub target: Vec3 = Vec3 {},
+    pub up: Vec3 = UP,
+    pub roll: f64 = 0.0,
+    /// The angle from top to bottom in degrees.
+    pub fov: f64 = 40.0,
+    /// Above 0 there is no perspective, and this many metres are seen from top to bottom.
+    pub height: f64 = 0.0,
+    pub near: f64 = 0.05,
+    pub far: f64 = 500.0,
+    pub shift: Vec2 = Vec2 {},
+    pub focus_distance: f64 = 0.0,
+    pub blur: f64 = 0.0,
+}
+
+pub fn Camera.perspective(fov: f64 = 40.0) -> Camera { Camera { fov } }
+/// No perspective: shows `height` metres from top to bottom.
+pub fn Camera.orthographic(height: f64 = 5.0) -> Camera { Camera { height: if height > 0.0 { height } else { std.f64.NAN } } }
+pub fn Camera.at(c: Camera, x: f64, y: f64, z: f64) -> Camera { Camera { position: vec3(x, y, z), ..c } }
+pub fn Camera.with_position(c: Camera, position: Vec3) -> Camera { Camera { position, ..c } }
+pub fn Camera.look_at(c: Camera, target: Vec3) -> Camera { Camera { target, ..c } }
+/// Goes around `target`: 0 degrees is in front (+Z), 90 is at the right, and `elevation` lifts the camera.
+pub fn Camera.orbit(c: Camera, target: Vec3, distance: f64, azimuth: f64 = 0.0, elevation: f64 = 0.0) -> Camera {
+    let (a, e) = (deg(azimuth), deg(elevation))
+    Camera { target, position: vec3(target.x + a.sin() * e.cos() * distance, target.y + e.sin() * distance, target.z + a.cos() * e.cos() * distance), ..c }
+}
+/// Only things `distance` metres away are sharp. `blur` is in pixels of a picture 1080 high: 6 is natural, 16 is a macro lens.
+pub fn Camera.focus(c: Camera, distance: f64, blur: f64 = 6.0) -> Camera { Camera { focus_distance: distance, blur, ..c } }
+pub fn Camera.focus_on(c: Camera, target: Vec3, blur: f64 = 6.0) -> Camera { c.focus(std.f64.max(0.05, target.sub(c.position).dot(c.axes().2)), blur) }
+pub fn Camera.rolled(c: Camera, radians: f64) -> Camera { Camera { roll: radians, ..c } }
+/// Nothing nearer than `near` or farther than `far` is seen.
+pub fn Camera.clip(c: Camera, near: f64, far: f64) -> Camera { Camera { near, far, ..c } }
+/// Moves the picture without turning the camera: 1 is half a frame.
+pub fn Camera.shifted(c: Camera, x: f64, y: f64) -> Camera { Camera { shift: Vec2 { x, y }, ..c } }
+
+/// What is right, up and forward for the camera, in the scene.
+pub fn Camera.axes(c: Camera) -> (Vec3, Vec3, Vec3) {
+    let forward = c.target.sub(c.position).unit(vec3(0.0, 0.0, -1.0))
+    let right = forward.cross(c.up).unit(vec3(1.0, 0.0, 0.0))
+    let up = right.cross(forward)
+    if c.roll == 0.0 { return (right, up, forward) }
+    let (k, s) = (c.roll.cos(), c.roll.sin())
+    (right.times(k).sub(up.times(s)), up.times(k).add(right.times(s)), forward)
+}
+
+/// A place in the picture, and how far in front of the camera it is.
+@derive(Copy)
+pub struct Projected { pub x: f64, pub y: f64, pub depth: f64 }
+
+/// Where a point is in a picture of `width` by `height`, or nothing when it is behind the camera.
+pub fn Camera.project(c: Camera, point: Vec3, width: f64, height: f64) -> Option<Projected> {
+    let (right, up, forward) = c.axes()
+    let d = point.sub(c.position)
+    let depth = d.dot(forward)
+    if depth <= 0.000001 && c.height == 0.0 { return .None }
+    let half = if c.height != 0.0 { c.height / 2.0 } else { (deg(c.fov) / 2.0).tan() * depth }
+    .Some(Projected { x: (d.dot(right) / (half * width / height) + c.shift.x + 1.0) / 2.0 * width, y: (1.0 - d.dot(up) / half - c.shift.y) / 2.0 * height, depth })
+}
+
+/// How many pixels `metres` are at a point, in a picture `height` high.
+pub fn Camera.pixel_size(c: Camera, point: Vec3, metres: f64, height: f64) -> f64 {
+    if c.height != 0.0 { return metres / c.height * height }
+    let depth = std.f64.max(0.0001, point.sub(c.position).dot(c.axes().2).abs())
+    metres / (2.0 * depth * (deg(c.fov) / 2.0).tan()) * height
+}

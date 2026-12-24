@@ -1,0 +1,301 @@
+/// Captions: a file of phrases or timed words, with the word being said marked. The renderer reads the file and decides where
+/// words go; here they are drawn.
+namespace bf
+
+/// What people say, on screen while they say it:
+///
+///     bf.Captions { file: "speech.json", x: 100.0, y: 800.0, width: 1720.0, height: 200.0, mode: .Karaoke }.draw(f)
+///
+/// The text stands at the bottom of its rectangle, in as many lines as it needs, and does not move while a phrase is on.
+pub struct Captions {
+    /// A file in `media`: WebVTT, SRT, the JSON of Whisper and other transcribers, or `{ "cues": [...] }` with the fields of `Cue`.
+    pub file: str = "",
+    /// Or the text of such a file.
+    pub source: str = "",
+    /// Or phrases made in the scene, such as some of those from `load_captions`.
+    pub cues: Vec<Cue> = [],
+    /// How a file that is only a list of words becomes phrases.
+    pub grouping: Grouping = Grouping {},
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// Left out, it is as large as the film.
+    pub width: f64 = -1.0,
+    pub height: f64 = -1.0,
+    pub font: Font = Font { size: 64.0, weight: 600 },
+    /// From one line to the next, in sizes of the font.
+    pub line_height: f64 = 1.25,
+    pub mode: CaptionMode = .Highlight,
+    pub clock: CaptionClock = .Scene,
+    /// The colour of words that are still to come, of the one being said, and of those that were. A cue without word times has
+    /// the last one.
+    pub upcoming: str = "\x23aeb4c0",
+    pub active: str = "\x23ffd166",
+    pub spoken: str = "\x23ffffff",
+    /// A line around the letters, behind them. Width 0 takes it away.
+    pub outline: Band = Band { fill: "\x23000000", width: 3.0 },
+    /// A rounded box behind the word being said, which is `width` larger than the word on every side.
+    pub background: Band = Band {},
+    /// A bar under the word being said, `width` high.
+    pub underline: Band = Band {},
+}
+
+/// A colour and how wide it is. Without `fill` there is none.
+pub struct Band { pub fill: str = "", pub width: f64 = 0.0 }
+
+pub enum CaptionMode {
+    /// The whole phrase, each word in the colour of its state.
+    Highlight,
+    /// Only the word being said.
+    Word,
+    /// Words appear when they are said.
+    Reveal,
+    /// The word fills from left to right.
+    Karaoke,
+}
+
+/// What the times in the captions count from.
+pub enum CaptionClock {
+    Scene,
+    Film,
+    /// The second itself, when the sound starts later or plays faster: `.At(f.seconds - 2.0)`.
+    At(f64),
+}
+
+/// How timed words become phrases: one ends after a sentence, before a pause of `max_gap` seconds, and when it would get longer
+/// than the others say. `hold` keeps it on screen for up to that long after its last word.
+pub struct Grouping { pub max_words: u64 = 7, pub max_chars: u64 = 42, pub max_gap: f64 = 0.6, pub max_seconds: f64 = 5.0, pub hold: f64 = 0.0 }
+
+/// A phrase on screen from `start` until just before `end`, with `text`, or with words that have times of their own.
+@derive(std.Json)
+pub struct Cue {
+    pub start: f64,
+    pub end: f64,
+    @std.Json(omit_empty: true) pub text: str = "",
+    pub words: Vec<TimedWord> = [],
+    @std.Json(omit_empty: true) pub id: str = "",
+    @std.Json(omit_empty: true) pub speaker: str = "",
+    pub metadata: Metadata = Metadata {},
+    /// From WebVTT and SRT: the line above the time, and the comment above that.
+    @std.Json(omit_empty: true) pub name: str = "",
+    @std.Json(omit_empty: true) pub note: str = "",
+    pub settings: CueSettings = CueSettings {},
+}
+
+@derive(std.Json)
+pub struct TimedWord {
+    pub text: str,
+    pub start: f64,
+    pub end: f64,
+    @std.Json(omit_empty: true) pub id: str = "",
+    /// Not for a comma or a syllable that belongs to the word before.
+    pub space_before: bool = true,
+    pub metadata: Metadata = Metadata {},
+}
+
+/// What a WebVTT file says about the place of a cue. `Captions` do not follow it. -1 and nothing: it does not say.
+@derive(std.Json)
+pub struct CueSettings { pub vertical: str = "", pub line: f64 = -1.0, pub line_percent: bool = false, pub position: f64 = -1.0, pub size: f64 = -1.0, pub align: str = "" }
+
+/// Notes of your own on a cue or a word: an object in JSON.
+@derive(std.Json)
+@std.Json(transparent: true)
+pub struct Metadata { @std.Json(raw: true) pub json: str = "{}" }
+
+/// The text under `key`, or nothing.
+pub fn Metadata.text(m: Metadata, key: str) -> str {
+    let bytes = std.bytes.of_str(m.json)
+    std.json.Cursor.new(bytes.view_of()).str_or(key, "") ?? ""
+}
+
+/// All of it, for a struct with `@derive(std.Json)`, or `.None` when it has other fields.
+pub fn Metadata.typed<T: std.Json>(m: Metadata) -> Option<T> { let t: Option<T> = try std.json.decode<T>(m.json); t }
+
+/// Where a word is in time.
+@derive(std.Json, Eq)
+pub enum WordState { Upcoming, Active, Spoken }
+
+/// A word on screen, and where: the box from `x`, `y` is as wide as the word and as high as a line.
+@derive(std.Json)
+pub struct CaptionWord {
+    pub text: str,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub state: WordState,
+    /// How much of it has been said, 0 to 1.
+    pub progress: f64,
+    /// Seconds of the captions. A cue without word times has none.
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    /// The number of its cue, its place there, and its number in the cue's `words`.
+    pub cue: u64,
+    pub token: u64,
+    pub word: Option<u64>,
+    pub metadata: Metadata,
+    pub cue_metadata: Metadata,
+    priv now: f64 = 0.0,
+    priv key: str = "",
+    /// White letters, for `mask`, and the size of the font.
+    priv letters: str = "",
+    priv size: f64 = 0.0,
+}
+
+pub fn CaptionWord.is_active(w: CaptionWord) -> bool { w.state is .Active }
+
+/// Seconds since the word began.
+pub fn CaptionWord.elapsed(w: CaptionWord) -> Option<f64> { if w.start is .Some(start) { .Some(std.f64.max(0.0, w.now - start)) } else { .None } }
+
+/// An `id` for your `<defs>` that no other word has, unless the very same captions are drawn twice.
+pub fn CaptionWord.id(w: CaptionWord, key: str) -> str {
+    let out = "${w.key}-"
+    for i in 0..key.len() { let c = key.byte(i); if in_word(c) || c == '-' { std.text.push_byte(mut out, c) } else { out.push("_") } }
+    out
+}
+
+/// `content` inside the box of the word only.
+pub fn CaptionWord.clip(w: CaptionWord, content: Svg) -> Svg {
+    bf.svg"<clipPath id='${w.key}-clip'><rect x='0' y='0' width='${w.width}' height='${w.height}'/></clipPath><g clip-path='url(\x23${w.key}-clip)'>$content</g>"
+}
+
+/// `content` seen only through the letters of the word.
+pub fn CaptionWord.mask(w: CaptionWord, content: Svg) -> Svg {
+    let (room, letters) = (w.size, Svg { text: w.letters.clone() })
+    bf.svg"<mask id='${w.key}-mask' maskUnits='userSpaceOnUse' x='${-room}' y='${-room}' width='${w.width + room * 2.0}' height='${w.height + room * 2.0}'>$letters</mask><g mask='url(\x23${w.key}-mask)'>$content</g>"
+}
+
+/// The captions of this frame.
+pub fn Captions.draw(c: Captions, f: Frame) -> Svg needs { Renderer } { c.draw_with(f) { _, drawn => bf.svg"$drawn" } }
+
+/// The same with a drawing of your own for every word on screen. 0, 0 is the top left corner of the word, and `drawn` is what it
+/// would look like: `.draw_with(f) { w, drawn => bf.svg"<g opacity='${w.progress}'>$drawn</g>" }`.
+pub fn Captions.draw_with(c: Captions, f: Frame, draw: (CaptionWord, Svg) -> Svg) -> Svg needs { Renderer } {
+    let out = Svg {}
+    for w in c.words(f) {
+        if c.mode is .Reveal && w.state is .Upcoming { continue }
+        out.text.push("<g transform='translate(${w.x} ${w.y})'>")
+        out.text.push(draw(w, caption_drawn(c, w)).text)
+        out.text.push("</g>")
+    }
+    out
+}
+
+/// The same for the word being said only. The others stay as they are.
+pub fn Captions.highlight_with(c: Captions, f: Frame, draw: (CaptionWord, Svg) -> Svg) -> Svg needs { Renderer } {
+    c.draw_with(f) { w, drawn => if w.is_active() { draw(w, drawn) } else { bf.svg"$drawn" } }
+}
+
+/// The words on screen and where they are. In the mode `Word` that is at most one of each cue; `Reveal` has those to come too.
+pub fn Captions.words(c: Captions, f: Frame) -> Vec<CaptionWord> needs { Renderer } {
+    let now = match c.clock { .Scene => f.seconds, .Film => f.film_index.to_f64() / f.fps.to_f64(), .At(s) => s }
+    let edge = std.f64.max(c.outline.width, std.f64.max(c.background.width, std.f64.max(c.underline.width, 0.0)))
+    let (width, height) = (if c.width == -1.0 { f.width.to_f64() } else { c.width }, if c.height == -1.0 { f.height.to_f64() } else { c.height })
+    for (what, n) in [("time", now), ("x", c.x), ("y", c.y), ("width", width), ("height", height), ("font size", c.font.size), ("letter spacing", c.font.spacing), ("line height", c.line_height), ("outline, background or underline", edge)] {
+        if !n.is_finite() { stop("Captions: the $what is $n, it must be a number") }
+    }
+    let look = "{\"width\":${width - edge * 2.0},\"height\":${height - edge * 2.0},\"family\":${std.json.encode(c.font.family)},\"size\":${c.font.size},\"weight\":${c.font.weight},\"italic\":${c.font.italic},\"spacing\":${c.font.spacing},\"line_height\":${c.line_height},\"single\":${c.mode is .Word}}"
+    let question = "captions {\"want\":\"words\",${caption_source(c.file, c.source, c.cues, c.grouping)},\"at\":$now,\"x\":${c.x + edge},\"y\":${c.y + edge},\"look\":$look}"
+    let words = std.json.decode<Vec<CaptionWord>>(Renderer.answer(question)) ?? []
+    if words.len() == 0 { return words }
+    // Two scenes are drawn at once while one fades into the other, and captions may lie on top of others.
+    let bytes = std.bytes.of_str("$question ${f.scene} ${f.index} ${c.mode is .Karaoke}${c.mode is .Reveal} ${c.upcoming} ${c.active} ${c.spoken}")
+    let key = "bf-caption-${std.hash.wyhash(bytes.view_of(), 0)}"
+    for w in mut words {
+        w.now = now
+        w.key = "$key-${w.cue}-${w.token}"
+        w.size = c.font.size
+        w.letters = caption_letters(c, w, "\x23fff", false).text
+    }
+    words
+}
+
+/// The part of a question that says which captions are meant.
+priv fn caption_source(file: str, source: str, cues: Vec<Cue>, g: Grouping) -> str needs { Renderer } {
+    let given: u64 = 0
+    for there in [file != "", source != "", cues.len() > 0] { if there { given += 1 } }
+    if given != 1 { stop("Captions need a `file` in media, a `source` or `cues`${if given == 0 { "" } else { ", and only one of them" }}") }
+    let text = if cues.len() > 0 { "{\"cues\":${std.json.encode(cues)}}" } else { source.clone() }
+    "\"file\":${std.json.encode(file)},\"source\":${std.json.encode(text)},\"made\":${cues.len() > 0},\"grouping\":{\"max_words\":${g.max_words},\"max_chars\":${g.max_chars},\"max_gap\":${g.max_gap},\"max_seconds\":${g.max_seconds},\"hold\":${g.hold}}"
+}
+
+priv fn caption_letters(c: Captions, w: CaptionWord, fill: str, outlined: bool) -> Svg {
+    let edge = if outlined && c.outline.width > 0.0 { bf.svg" stroke='${c.outline.fill}' stroke-width='${c.outline.width}' stroke-linejoin='round' paint-order='stroke fill'" } else { empty() }
+    bf.svg"<text x='0' y='${c.font.size}' ${c.font} fill='$fill'$edge>${w.text}</text>"
+}
+
+/// The word as the captions' own fields say.
+priv fn caption_drawn(c: Captions, w: CaptionWord) -> Svg {
+    let fill = match w.state { .Upcoming => c.upcoming.clone(), .Active => c.active.clone(), .Spoken => c.spoken.clone() }
+    if !w.is_active() || w.width <= 0.0 { return caption_letters(c, w, fill, true) }
+    let out = Svg {}
+    let around = c.background.width
+    if c.background.fill != "" { out.text.push(bf.svg"<rect x='${-around}' y='${-around}' width='${w.width + around * 2.0}' height='${w.height + around * 2.0}' rx='$around' fill='${c.background.fill}'/>".text) }
+    if c.mode is .Karaoke {
+        out.text.push(caption_letters(c, w, c.upcoming, true).text)
+        if w.progress > 0.0 { out.text.push(bf.svg"<clipPath id='${w.key}-sung'><rect x='0' y='-4' width='${w.width * w.progress}' height='${w.height + 8.0}'/></clipPath><g clip-path='url(\x23${w.key}-sung)'>${caption_letters(c, w, fill, false)}</g>".text) }
+    } else { out.text.push(caption_letters(c, w, fill, true).text) }
+    if c.underline.fill != "" && c.underline.width > 0.0 { out.text.push(bf.svg"<rect x='0' y='${c.font.size + 2.0}' width='${w.width}' height='${c.underline.width}' fill='${c.underline.fill}'/>".text) }
+    out
+}
+
+/// Everything in a caption file, to look things up or to change it: `bf.Captions { cues: track.cues.clone() }` draws it.
+@derive(std.Json)
+pub struct CaptionTrack {
+    /// In order of their start. They may overlap: two people talking.
+    pub cues: Vec<Cue>,
+    /// The `name: value` lines at the top of a WebVTT file, and its style sheet, which nothing here follows.
+    pub slugs: Vec<Slug>,
+    pub style: str,
+}
+
+@derive(std.Json)
+pub struct Slug { pub name: str, pub value: str }
+
+/// A caption file in `media`. For one that is only a list of words the rules can follow: `bf.load_captions("talk.json", max_words: 4)`.
+pub fn load_captions(file: str, rules: Grouping = Grouping {}) -> CaptionTrack needs { Renderer } { caption_track(caption_source(file, "", [], rules)) }
+
+/// The same for the text of such a file.
+pub fn parse_captions(text: str, rules: Grouping = Grouping {}) -> CaptionTrack needs { Renderer } { caption_track(caption_source("", text, [], rules)) }
+
+/// Timed words as phrases.
+pub fn group_words(words: Vec<TimedWord>, rules: Grouping = Grouping {}) -> Vec<Cue> needs { Renderer } {
+    if words.len() == 0 { return [] }
+    caption_track(caption_source("", std.json.encode(words), [], rules)).cues
+}
+
+priv fn caption_track(source: str) -> CaptionTrack needs { Renderer } {
+    std.json.decode<CaptionTrack>(Renderer.answer("captions {\"want\":\"track\",$source}")) catch { _ => stopped<CaptionTrack>("The captions could not be read") }
+}
+
+/// The whole phrase.
+pub fn Cue.phrase(c: Cue) -> str {
+    let out = c.text.clone()
+    for i in 0..c.words.len() { if i > 0 && c.words[i].space_before { out.push(" ") }; out.push(c.words[i].text) }
+    out
+}
+
+/// The cues on screen at `seconds`, with their places in the track.
+pub fn CaptionTrack.active_cues(t: CaptionTrack, seconds: f64) -> Vec<(u64, Cue)> {
+    let out: Vec<(u64, Cue)> = []
+    for i in 0..t.cues.len() { if t.cues[i].start <= seconds && seconds < t.cues[i].end { out.push((i, t.cues[i].clone())) } }
+    out
+}
+
+/// The last cue that has begun at `seconds` and is not over. Here it still counts at the very moment it ends.
+pub fn CaptionTrack.cue_at(t: CaptionTrack, seconds: f64) -> Option<Cue> {
+    let out: Option<Cue> = .None
+    for c in t.cues { if c.start <= seconds && seconds <= c.end { out = .Some(c.clone()) } }
+    out
+}
+
+/// The scene's time in whole milliseconds, as seconds.
+priv fn caption_moment(f: Frame) -> f64 { single(single(f.seconds) * 1000.0).trunc() / 1000.0 }
+
+/// The cue of this frame, as `cue_at` finds it.
+pub fn Frame.cue(f: Frame, track: CaptionTrack) -> Option<Cue> { track.cue_at(caption_moment(f)) }
+
+/// The phrase of this frame, or nothing.
+pub fn Frame.phrase(f: Frame, track: CaptionTrack) -> str { if f.cue(track) is .Some(c) { c.phrase() } else { "" } }
+
+/// Every cue that began before now plus `ahead` seconds.
+pub fn Frame.cue_stack(f: Frame, track: CaptionTrack, ahead: f64 = 0.0) -> Vec<Cue> { [c.clone() for c in track.cues if c.start < caption_moment(f) + ahead] }

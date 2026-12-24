@@ -1,4 +1,4 @@
-/// How the scenes of a film follow each other. Frames and pictures are those of runtime/scenes.js, so a film is the same in JSX.
+/// How the scenes of a film follow each other.
 namespace bf
 
 /// How a scene comes in over the one before it. The number says for how many seconds both are on screen: the scene starts that
@@ -23,18 +23,32 @@ priv fn Enter.seconds(e: Enter) -> f64 {
     match e { .None => 0.0, .Overlap(s) | .Fade(s) | .Slide(s, _) | .Wipe(s, _) => s }
 }
 
-/// A scene's place in the film, `end` not included. The first `shared` frames are those it is on its way in.
-priv struct Part { name: str, start: u64, end: u64, shared: u64, enter: Enter }
+/// A scene's place in the film, in frames, `end` not included. The first `shared` frames are those it is on its way in.
+pub struct Part { pub name: str, pub number: u64, pub start: u64, pub end: u64, pub shared: u64, pub enter: Enter }
 
 priv fn parts(film: Film) -> Vec<Part> {
     let (out, end): (Vec<Part>, u64) = ([], 0)
     for s in film.scenes {
         let shared = std.num.min(frames_in(s.enter.seconds(), film.fps), end)
-        let start = end - shared
+        let (start, longer) = (end - shared, frames_in(s.linger, film.fps))
         end += frames_in(s.seconds, film.fps)
-        out.push(Part { name: s.name.clone(), start, end, shared, enter: s.enter.clone() })
+        out.push(Part { name: s.name.clone(), number: out.len(), start, end: end + longer, shared, enter: s.enter.clone() })
+        end -= std.num.min(longer, end)
     }
     out
+}
+
+/// The frame after the last scene.
+priv fn end_of(scenes: Vec<Scene>, fps: u64) -> u64 {
+    let end: u64 = 0
+    for s in scenes { end += frames_in(s.seconds, fps); end -= std.num.min(frames_in(s.linger, fps), end) }
+    end
+}
+
+/// Where the scene `name` is in the film: `f.place_of("Outro").start` is its first frame.
+pub fn Frame.place_of(f: Frame, name: str) -> Part needs { Renderer } {
+    for p in f.places { if p.name == name { return p.clone() } }
+    stopped<Part>("The film has no scene $name")
 }
 
 /// What is wrong with how a scene comes in, or nothing.
@@ -44,10 +58,12 @@ priv fn trouble_between(film: Film) -> str {
         let s = film.scenes[i]
         let over = s.enter.seconds()
         if !(over >= 0.0) || !over.is_finite() { return "Scene ${s.name} comes in over $over seconds, it must be a number from 0 up" }
+        if !(s.linger >= 0.0) || !s.linger.is_finite() { return "Scene ${s.name} lingers for ${s.linger} seconds, it must be a number from 0 up" }
         if frames_in(over, film.fps) > end {
             return if i == 0 { "Scene ${s.name} is the first, so it cannot overlap a previous one" } else { "Scene ${s.name} overlaps by $over s, but only ${end.to_f64() / film.fps.to_f64()} s come before it" }
         }
         end += frames_in(s.seconds, film.fps)
+        end -= std.num.min(frames_in(s.linger, film.fps), end)
     }
     ""
 }

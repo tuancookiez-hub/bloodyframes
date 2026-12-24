@@ -1,7 +1,8 @@
 """Draws every picture and film of the README again, from the scenes in this folder, into docs/assets.
 
 uv run --no-project --with pillow examples/brand/make_assets.py bf.exe [NAME ...]
-Run it from the repository folder. Without names it makes everything. `features` shows a film, which needs ffmpeg on PATH.
+Run it from the repository folder, with the Blood compiler on PATH. Without names it makes everything. `features` shows a film,
+which needs ffmpeg on PATH.
 """
 import subprocess
 import sys
@@ -21,7 +22,7 @@ SHADED = {"features", "features-mobile"}  # smooth gradients need all colours
 
 
 def palette():
-    """The inks of blood.js and the steps between those that touch. Few colours keep lossless films small and sharp."""
+    """The inks of blood.blood and the steps between those that touch. Few colours keep lossless films small and sharp."""
     ground, blood, light, dark, glint = "0a0a0a", "dc1f3a", "ff4258", "7a0f20", "ffe3dc"
     text, quiet, line, sand, panel, hatch = "e3e1dd", "a8a195", "686868", "d1bc8c", "161412", "3a3937"
     pairs = [(ground, blood, 6), (blood, light, 3), (blood, dark, 4), (ground, dark, 3), (blood, glint, 4), (ground, text, 8),
@@ -43,7 +44,7 @@ INKS = palette()
 
 def draw(bf, scene, frame, folder):
     out = Path(folder) / f"{frame}.png"
-    done = subprocess.run([bf, "still", str(HERE / f"{scene}.jsx"), str(frame), str(out)], capture_output=True, text=True)
+    done = subprocess.run([bf, "still", str(HERE / f"{scene}.blood"), str(frame), str(out)], capture_output=True, text=True)
     if done.returncode or not out.exists():
         sys.exit(f"{scene}, frame {frame}: {done.stderr}")
     with Image.open(out) as im:
@@ -55,12 +56,13 @@ def main():
     bf, names = str(Path(sys.argv[1]).resolve()), sys.argv[2:] or list(SCENES)
     OUT.mkdir(parents=True, exist_ok=True)
     if SHADED & set(names):
-        made = ["examples/brand/runner.jsx", "examples/brand/media/runner.mp4", "--encoder", "x264", "--draw", "processor", "--crf", "14"]
+        made = ["examples/brand/runner.blood", "examples/brand/media/runner.mp4", "--encoder", "x264", "--draw", "processor", "--crf", "14"]
         subprocess.run([bf, "render", *made], check=True)
     for name in names:
         count, still = SCENES[name]
         with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(3) as pool:
-            frames = list(pool.map(lambda n: draw(bf, name, n, folder), range(count)))
+            # The first frame compiles the scene, the others find it ready.
+            frames = [draw(bf, name, 0, folder), *pool.map(lambda n: draw(bf, name, n, folder), range(1, count))]
         if still is not None:
             frames[still].save(OUT / f"{name}.png", optimize=True)
         if count > 1:

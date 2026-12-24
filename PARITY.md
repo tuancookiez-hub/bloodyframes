@@ -8,27 +8,34 @@ Compared with fframes 1.5.0 (`71b9259`). A box is ticked when it works and has a
 - [x] Pictures: png, jpeg, webp, gif, svg
 - [x] Fonts by family and weight, fallback, right-to-left text, line breaking, text on a path
 - [ ] Colour emoji (drawn in one colour)
-- [x] Shader layers, from Shadertoy or Skia source
-- [x] 3D scenes with lights, shadows, models and text, on graphics cards with OpenGL 3.3 (fframes also draws them without one)
+- [x] Shader layers, from Shadertoy or Skia source, on graphics cards with OpenGL 3.3
+- [ ] Shaders without a graphics card (fframes can)
+- [x] 3D scenes with lights, shadows, models and text, on graphics cards with OpenGL 3.3
+- [ ] 3D without a graphics card (fframes can)
 - [x] Lottie, without effects and expressions
 
 **Composing**
-- [x] Live JSX files (fframes: the `svgr!` macro)
-- [x] Scenes in compiled code (fframes: Rust; here Blood), with text, movement, footage, sound, shaders and transitions
-- [ ] Captions, Lottie and 3D in scenes written in Blood (JSX has them)
-- [x] Animation, easing, springs, timelines, scenes, transitions
-- [x] Captions from WebVTT, SRT, Whisper and timed words, in four modes
+- [x] Scenes in Blood, as fframes has them in Rust: `bf.svg"..."` for the `svgr!` macro, with values, lists and pictures in it
+- [x] Numbers, colours, transforms, lists and your own structs that move; easings, springs, steps, loops
+- [x] Films of several scenes: fade, slide, wipe, overlaps, transitions of your own, something around all scenes
+- [x] Lengths taken from sound, footage or Lottie files
+- [x] Measured text: width, cut to fit, broken into lines, paragraphs
+- [x] Captions from WebVTT, SRT, Whisper and timed words, in four modes, with a drawing of your own for each word
+- [x] Mistakes told with file and line
 
 **Media**
 - [x] MP4, MOV, MKV, WebM, GIF, WebP and pictures; H.264, H.265, AV1, VP9, ProRes; transparent films
-- [x] Sound: tracks, fades, ducking, effects, loudness
+- [x] Sound: tracks of the film and of scenes, fades, ducking, effects, loudness, a limiter
 - [x] Spectrum and waveform for pictures that follow the sound
-- [x] Video clips inside videos: cut, sped up, looped, backwards
+- [x] Video clips inside videos: cut, slowed down, sped up, looped, backwards
 
 **Tools**
-- [x] Live preview window on Windows
+- [x] Live preview window on Windows, which compiles the scene again after each save
 - [x] Preview in the browser, for every system (tried in Chrome on Windows)
 - [x] Project starter, stills, strips, timeline, inspection
+- [ ] Loudness report, and the sound of one moment or alone in a file (`audio`)
+- [ ] Close-ups with names of elements, a movement in one picture (`onion`), a search for sudden changes (`inspect --pops`)
+- [ ] Comments in the preview, and the editor in the browser
 - [x] Agent skill (`skills/bloodyframes`)
 
 **Platforms**

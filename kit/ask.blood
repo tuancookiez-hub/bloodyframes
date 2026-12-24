@@ -6,8 +6,8 @@ namespace bf
 pub service Renderer { fn answer(question: str) -> str; }
 
 /// How a text looks. `family` empty means the first font in `media`. In a picture `$font` writes its attributes, so that a text
-/// is drawn as it was measured: `<text x='0' y='80' $font>`.
-pub struct Font { pub family: str = "", pub size: f64, pub weight: u64 = 400, pub italic: bool = false, pub spacing: f64 = 0.0 }
+/// is drawn as it was measured: `<text x='0' y='80' $font>`. `stretch` is in percent, for fonts with narrow or wide letters.
+pub struct Font { pub family: str = "", pub size: f64, pub weight: u64 = 400, pub italic: bool = false, pub spacing: f64 = 0.0, pub stretch: f64 = 100.0 }
 
 impl ToSvg for Font {
     fn write_svg(v: Font, mut b: bf.svg.Builder) {
@@ -15,12 +15,26 @@ impl ToSvg for Font {
         b.lit("font-size='${v.size}' font-weight='${v.weight}'")
         if v.italic { b.lit(" font-style='italic'") }
         if v.spacing != 0.0 { b.lit(" letter-spacing='${v.spacing}'") }
+        if v.stretch != 100.0 { b.lit(" font-stretch='${v.stretch}%'") }
     }
 }
 
 /// A line of broken text, and where it begins, seen from the beginning of the first.
 @derive(std.Json)
 pub struct TextLine { pub text: str, pub width: f64, pub dx: f64, pub dy: f64 }
+
+/// Where the lines of a text stand in their column.
+pub enum Align { Left, Center, Right }
+
+/// How a text is set in lines, written after the width: `font.lines(text, 900.0, line_height: 1.3, align: .Center)`.
+pub struct Column {
+    /// The left edge of the column, and the line that the first letters stand on. Only for `paragraph`.
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// The way from one line to the next, in sizes of the font.
+    pub line_height: f64 = 1.1,
+    pub align: Align = .Left,
+}
 
 /// How far letters reach above the line they stand on, and `descent` below it, in the units of the picture.
 @derive(std.Json)
@@ -34,19 +48,25 @@ pub struct Metrics {
 /// How wide `text` is, in the units of the picture.
 pub fn Font.width(font: Font, text: str) -> f64 needs { Renderer } { measured<f64>(font, "width", text, "") }
 
-/// `text` broken into lines at most `width` wide. `spread` is the way from one line to the next, in sizes of the font.
-pub fn Font.lines(font: Font, text: str, width: f64, spread: f64 = 1.1) -> Vec<TextLine> needs { Renderer } {
-    measured<Vec<TextLine>>(font, "lines", text, ",\"width\":$width,\"lineHeight\":$spread")
+/// `text` broken into lines at most `width` wide.
+pub fn Font.lines(font: Font, text: str, width: f64, column: Column = Column {}) -> Vec<TextLine> needs { Renderer } {
+    measured<Vec<TextLine>>(font, "lines", text, ",\"width\":$width,\"lineHeight\":${column.line_height},\"align\":\"${match column.align { .Left => "left", .Center => "center", .Right => "right" }}\"")
 }
 
-/// `text`, or as much of it as fits into `width`, with an ellipsis.
-pub fn Font.fit(font: Font, text: str, width: f64) -> str needs { Renderer } { measured<str>(font, "fit", text, ",\"width\":$width") }
+/// `text` in lines at most `width` wide, for the inside of a text: `<text $font fill='#fff'>${font.paragraph(words, 900.0, x: 80.0, y: 200.0)}</text>`.
+pub fn Font.paragraph(font: Font, text: str, width: f64, column: Column = Column {}) -> Svg needs { Renderer } {
+    let lines = [bf.svg"<tspan x='${column.x + l.dx}' y='${column.y + l.dy}'>${l.text}</tspan>" for l in font.lines(text, width, column)]
+    bf.svg"$lines"
+}
+
+/// `text`, or as much of it as fits into `width`, with `marker` at the end when something was cut.
+pub fn Font.fit(font: Font, text: str, width: f64, marker: str = "…") -> str needs { Renderer } { measured<str>(font, "fit", text, ",\"width\":$width,\"marker\":${std.json.encode(marker)}") }
 
 pub fn Font.metrics(font: Font) -> Metrics needs { Renderer } { measured<Metrics>(font, "metrics", "", "") }
 
 priv fn measured<T: std.Json>(font: Font, ask: str, text: str, more: str) -> T needs { Renderer } {
     let family = if font.family == "" { "" } else { "\"family\":${std.json.encode(font.family)}," }
-    let answer = Renderer.answer("text {\"ask\":\"$ask\",$family\"size\":${font.size},\"weight\":${font.weight},\"italic\":${font.italic},\"spacing\":${font.spacing},\"text\":${std.json.encode(text)}$more}")
+    let answer = Renderer.answer("text {\"ask\":\"$ask\",$family\"size\":${font.size},\"weight\":${font.weight},\"italic\":${font.italic},\"spacing\":${font.spacing},\"stretch\":${font.stretch},\"text\":${std.json.encode(text)}$more}")
     std.json.decode<T>(answer) catch { _ => stopped<T>("The text \"$text\" could not be measured: size ${font.size}${more.replace("\"", "").replace(":", " ").replace(",", ", ")}") }
 }
 
@@ -60,22 +80,33 @@ pub fn read_json<T: std.Json>(file: str) -> T needs { Renderer } {
     } }
 }
 
+/// What is known about a file. A sound has no size, and a picture no sound.
 @derive(std.Json)
-priv struct Facts { seconds: f64 }
+pub struct MediaInfo {
+    pub seconds: f64,
+    pub width: u64,
+    pub height: u64,
+    pub fps: f64,
+    @std.Json(rename: "sampleRate") pub sample_rate: u64,
+    pub channels: u64,
+}
+
+/// Length, size and sound of a sound, film or picture in `media`.
+pub fn media_info(file: str) -> MediaInfo needs { Renderer } {
+    std.json.decode<MediaInfo>(Renderer.answer("media {\"about\":${std.json.encode(file)}}")) catch { _ => stopped<MediaInfo>("Nothing is known about $file") }
+}
 
 /// How many seconds a sound or a film in `media` lasts.
 pub fn seconds_of(file: str) -> f64 needs { Renderer } {
-    let facts = std.json.decode<Facts>(Renderer.answer("media {\"about\":${std.json.encode(file)}}")) catch { _ => stopped<Facts>("$file has no length") }
-    facts.seconds
+    media_info(file).seconds
 }
 
 /// Past the end of every sound.
-priv const SILENT: u64 = 1000000000
+priv const SILENT: f64 = 1000000.0
 
-/// Which frame of a sound file is heard now, counted as in the film.
-priv fn Frame.heard(f: Frame, file: str) -> u64 needs { Renderer } {
-    let fps = f.fps.to_f64()
-    let now = f.film_index.to_f64() / fps
+/// Which second of a sound file is heard now.
+priv fn Frame.heard(f: Frame, file: str) -> f64 needs { Renderer } {
+    let now = f.film_index.to_f64() / f.fps.to_f64()
     let known = false
     for t in f.audio {
         if t.file != file { continue }
@@ -86,17 +117,35 @@ priv fn Frame.heard(f: Frame, file: str) -> u64 needs { Renderer } {
             let once = seconds_of(file) - t.offset
             if once > 0.0 { since -= once * (since / once).floor() }
         }
-        return ((t.offset + since) * fps).round().to_u64()
+        return t.offset + since
     }
-    if known { SILENT } else { f.film_index }
+    if known { SILENT } else { now }
 }
 
-/// How loud each pitch of a sound file is now, the lowest first: `size` / 2 numbers. `size` is a power of two. The numbers are
-/// averaged over `smooth` frames before this one and after it. They follow the file's track in the film's `audio`, and are 0
+/// How `spectrum` listens, written after the file: `f.spectrum("music.mp3", size: 512, smooth: 2)`.
+pub struct Listening {
+    /// A power of two. Half as many numbers come out.
+    pub size: u64 = 256,
+    /// The numbers are averaged over this many frames before this one and after it.
+    pub smooth: u64 = 4,
+    pub window: Window = .Hann,
+}
+
+/// How loud each pitch of a sound file is now, the lowest first. The numbers follow the file's track in the film's `audio`, and are 0
 /// while it does not play. A file without a track runs from the start of the film.
-pub fn Frame.spectrum(f: Frame, file: str, size: u64 = 256, smooth: u64 = 4) -> Vec<f64> needs { Renderer } {
-    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${f.heard(file)},\"fps\":${f.fps},\"size\":$size,\"smooth\":$smooth,\"window\":\"hann\"}")
+pub fn Frame.spectrum(f: Frame, file: str, how: Listening = Listening {}) -> Vec<f64> needs { Renderer } {
+    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${(f.heard(file) * f.fps.to_f64()).round().to_u64()},\"fps\":${f.fps},\"size\":${how.size},\"smooth\":${how.smooth},\"window\":\"${match how.window { .Hann => "hann", .Hamming => "hamming", .Plain => "none" }}\"}")
     std.json.decode<Vec<f64>>(answer) ?? []
+}
+
+/// How the piece of sound that `spectrum` looks at fades at its ends. `.Plain` does not, and mixes neighbouring pitches.
+pub enum Window { Hann, Hamming, Plain }
+
+/// `count` samples of a sound file from now on, -1 to 1, both sides averaged: for drawing its wave. They follow the file's track
+/// as those of `spectrum` do.
+pub fn Frame.samples(f: Frame, file: str, count: u64) -> Vec<f64> needs { Renderer } {
+    let from = (f.heard(file) * media_info(file).sample_rate.to_f64()).round().to_u64()
+    std.json.decode<Vec<f64>>(Renderer.answer("media {\"samples\":${std.json.encode(file)},\"from\":$from,\"count\":$count}")) ?? []
 }
 
 /// Ends the picture with a mistake in your own words. Nothing after it runs.

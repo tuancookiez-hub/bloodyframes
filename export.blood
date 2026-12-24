@@ -43,7 +43,7 @@ pub struct Export {
 pub fn Export.segments(e: Export) -> u64 { (e.frames + e.segment - 1) / e.segment }
 
 /// What an export draws: the speed test, or an open scene file.
-pub enum Film { Grid, Scene { script: u64, info: SceneInfo } }
+pub enum Film { Grid, Scene { scene_id: u64, info: SceneInfo } }
 
 /// How the segments are encoded and what they are stored in until they are joined.
 priv struct Recipe {
@@ -163,11 +163,11 @@ priv fn encoder_args(e: Export, r: Recipe) -> Vec<str> {
 priv linear struct Worker { film: Film, fonts: Fonts, clips: Clips, painter: Painter, last: str }
 
 /// Records frame `index` on the painter. False when it looks just like the frame before, and nothing was recorded.
-priv fn draw_film(mut w: Worker, m: Media, index: u64) -> bool needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } fails { SceneError } {
+priv fn draw_film(mut w: Worker, m: Media, index: u64) -> bool needs { MediaSys, std.sys.Process, std.sys.Fs, SceneSys } fails { SceneError } {
     match w.film {
         .Grid => draw_grid(mut w.painter, w.fonts.list[0], index),
-        .Scene { script, info } => {
-            let markup = scene_markup(script, index, mut w.fonts, m)?
+        .Scene { scene_id, info } => {
+            let markup = scene_markup(scene_id, index, mut w.fonts, m)?
             if markup == w.last { return false }
             record_markup(markup, info, index, w.fonts, mut w.clips, m, mut w.painter)?
             w.last = markup
@@ -177,7 +177,7 @@ priv fn draw_film(mut w: Worker, m: Media, index: u64) -> bool needs { MediaSys,
 }
 
 /// Draws and encodes segment `n` into `path`.
-priv fn export_segment(e: Export, r: Recipe, n: u64, path: str, mut w: Worker, m: Media, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, ScriptSys } fails { std.sys.IoError, svg.Error, GpuError, SceneError } {
+priv fn export_segment(e: Export, r: Recipe, n: u64, path: str, mut w: Worker, m: Media, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, SceneSys } fails { std.sys.IoError, svg.Error, GpuError, SceneError } {
     let from = n * e.segment
     let to = std.num.min<u64>(from + e.segment, e.frames)
     let yuv = Vec.filled<u8>(if planar(r) { yuv420_len(e.width, e.height) } else { 0 }, 0u8)
@@ -261,7 +261,7 @@ priv fn encoder_lane(e: Export, r: Recipe, path: str, b: Belt, done: std.sync.At
 }
 
 /// Draws whichever frame is next until none is left. Returns what went wrong, or nothing.
-priv fn drawing_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, b: Belt) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } {
+priv fn drawing_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, b: Belt) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, SceneSys } {
     let w = open_worker(e, scene, fonts, m, Clips.shared()) catch { SceneError { message } => { fail_belt(b); return message } }
     let problem = ""
     while true {
@@ -294,17 +294,17 @@ priv const AHEAD: u64 = 3
 
 /// Looks through the film ahead of the workers and opens the clips they will come to, because a decoder needs a
 /// moment to start. Whatever goes wrong here goes wrong again for a worker, who says so.
-priv fn scout_lane(e: Export, scene: str, fonts: Fonts, m: Media, b: Belt) needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } {
+priv fn scout_lane(e: Export, scene: str, fonts: Fonts, m: Media, b: Belt) needs { MediaSys, std.sys.Process, std.sys.Fs, SceneSys } {
     let own = fonts.clone()
-    let script = script_open() catch { _ => { return } }
-    defer script_close(script)
-    let _ = scene_load(script, scene, mut own, m) catch { _ => { return } }
+    let scene_id = scene_open() catch { _ => { return } }
+    defer scene_close(scene_id)
+    let _ = scene_load(scene_id, scene, mut own, m) catch { _ => { return } }
     // The clips of the last look, and the frames where new ones began.
     let before: Vec<ClipName> = []
     let opened: Vec<u64> = []
     let n: u64 = 0
     while n < e.frames && !b.stop.load(.Acquire) {
-        let markup = scene_markup(script, e.first + n, mut own, m) catch { _ => { return } }
+        let markup = scene_markup(scene_id, e.first + n, mut own, m) catch { _ => { return } }
         let seen: Vec<ClipName> = []
         for piece in markup.replace("'", "\"").split("\"") {
             if !piece.contains("#t=") { continue }
@@ -386,13 +386,13 @@ pub fn encoders_for(w: u64, h: u64) -> u64 { std.num.clamp<u64>(4 * 3840 * 2160 
 
 /// Draws, encodes and joins the whole film into `out`. Each worker opens the scene for itself; `scene`
 /// is empty for the speed test. Working files go to `dir`.
-pub fn export_film(e: Export, scene: str, fonts: Fonts, dir: str, out: str) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+pub fn export_film(e: Export, scene: str, fonts: Fonts, dir: str, out: str) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
     let done = std.sync.Atomic.new(0u64)
     export_film_counting(e, scene, fonts, dir, out, done)?
 }
 
 /// `export_film` that counts finished frames in `done`, for showing progress from another task.
-pub fn export_film_counting(e: Export, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+pub fn export_film_counting(e: Export, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
     if e.width % 2 != 0 || e.height % 2 != 0 || e.width == 0 || e.height == 0 || e.fps == 0 || e.frames == 0 { fail SceneError { message: "A film needs an even width and height, and at least one frame" } }
     let r = recipe_for(e, out)?
     std.sys.Fs.make_dir_all(dir)?
@@ -421,7 +421,7 @@ pub fn export_film_counting(e: Export, scene: str, fonts: Fonts, dir: str, out: 
 priv enum Lane { Encode, Sound, Scout, Draw }
 
 /// One encoder, and workers that draw for it.
-priv fn export_in_order(e: Export, r: Recipe, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+priv fn export_in_order(e: Export, r: Recipe, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
     let hands = std.num.clamp<u64>(e.jobs, 1, std.num.max<u64>(std.tasks.Tasks.width(), 2) - 1)
     let lanes: Vec<Lane> = [.Encode]
     if e.sound != "" { lanes.push(.Sound) }
@@ -459,7 +459,7 @@ priv fn sound_lane(e: Export, r: Recipe, m: Media, path: str) -> str needs { Med
 }
 
 /// Exports every `jobs`-th segment from `lane` on. Returns what went wrong, or nothing.
-priv fn export_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, dir: str, parts: Vec<str>, lane: u64, jobs: u64, done: std.sync.Atomic<u64>) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, ScriptSys } {
+priv fn export_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, dir: str, parts: Vec<str>, lane: u64, jobs: u64, done: std.sync.Atomic<u64>) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, SceneSys } {
     let w = open_worker(e, scene, fonts, m, Clips.new()) catch { SceneError { message } => { return message } }
     let problem = ""
     let n = lane
@@ -477,20 +477,20 @@ priv fn export_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, di
 }
 
 /// A worker with the scene open. It takes over `clips`.
-priv fn open_worker(e: Export, scene: str, fonts: Fonts, m: Media, move clips: Clips) -> Worker needs { MediaSys, std.sys.Process, std.sys.Fs, ScriptSys } fails { SceneError } {
+priv fn open_worker(e: Export, scene: str, fonts: Fonts, m: Media, move clips: Clips) -> Worker needs { MediaSys, std.sys.Process, std.sys.Fs, SceneSys } fails { SceneError } {
     let painter = Painter.new(e.width, e.height) catch { _ => { clips.close(); fail SceneError { message: "There is not enough memory for frames of ${e.width}x${e.height}" } } }
     let own = fonts.clone()
     let film = Film.Grid
     if scene != "" {
-        let script = script_open() catch { SceneError { message } => { clips.close(); fail SceneError { message } } }
-        let info = scene_load(script, scene, mut own, m) catch { SceneError { message } => { script_close(script); clips.close(); fail SceneError { message } } }
-        film = .Scene { script, info }
+        let scene_id = scene_open() catch { SceneError { message } => { clips.close(); fail SceneError { message } } }
+        let info = scene_load(scene_id, scene, mut own, m) catch { SceneError { message } => { scene_close(scene_id); clips.close(); fail SceneError { message } } }
+        film = .Scene { scene_id, info }
     }
     Worker { film: move film, fonts: move own, clips: move clips, painter: move painter, last: "" }
 }
 
-priv fn close_worker(move w: Worker) needs { MediaSys, std.sys.Process, ScriptSys } {
+priv fn close_worker(move w: Worker) needs { MediaSys, std.sys.Process, SceneSys } {
     let Worker { film, fonts: _, clips, painter: _, last: _ } = move w
     clips.close()
-    if film is .Scene { script, .. } { script_close(script) }
+    if film is .Scene { scene_id, .. } { scene_close(scene_id) }
 }

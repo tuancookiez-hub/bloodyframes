@@ -1,0 +1,121 @@
+/// The sound of a film and of its scenes, and lengths that depend on it.
+namespace bf
+
+/// For `seconds` of a film or a scene: as long as its sound. A film with scenes is as long as they are.
+pub const AUTO: f64 = -1.0
+
+/// How a track with `duck` gets quieter for a voice. It is quiet when the voice begins: `attack` is the time before that.
+pub struct Ducking {
+    pub depth_db: f64 = -12.0,
+    pub attack: f64 = 0.2,
+    /// Stays quiet this long after the voice, and then takes `release` to come back.
+    pub hold: f64 = 0.3,
+    pub release: f64 = 0.8,
+    /// Between voices closer together than this it stays quiet.
+    pub merge_gap: f64 = 0.8,
+}
+
+/// What is done to a track, in order, before its loudness, fades and place.
+pub enum Effect {
+    /// Lets through what is above `hz`, for a voice with rumble under it.
+    Highpass { hz: f64, q: f64 = 0.7071067811865476 },
+    Lowpass { hz: f64, q: f64 = 0.7071067811865476 },
+    /// Everything below `hz` louder or quieter.
+    LowShelf { hz: f64, db: f64 },
+    HighShelf { hz: f64, db: f64 },
+    /// The pitches around `hz`. A larger `q` takes fewer of them.
+    Peak { hz: f64, db: f64, q: f64 },
+    /// Makes loud parts quieter, so that all are closer together.
+    Compress { threshold_db: f64 = -18.0, ratio: f64 = 3.0, attack: f64 = 0.01, release: f64 = 0.15, knee_db: f64 = 6.0, makeup_db: f64 = 0.0 },
+    /// How far left and right are apart: 0 is mono, 1 leaves it.
+    Width(f64),
+    /// Brings it to a loudness such as -16. `lufs` of the track does the same after all effects.
+    Normalize(f64),
+}
+
+priv fn effect_json(e: Effect) -> str {
+    match e {
+        .Highpass { hz, q } => "{\"type\":\"highpass\",\"hz\":$hz,\"q\":$q}",
+        .Lowpass { hz, q } => "{\"type\":\"lowpass\",\"hz\":$hz,\"q\":$q}",
+        .LowShelf { hz, db } => "{\"type\":\"lowShelf\",\"hz\":$hz,\"db\":$db}",
+        .HighShelf { hz, db } => "{\"type\":\"highShelf\",\"hz\":$hz,\"db\":$db}",
+        .Peak { hz, db, q } => "{\"type\":\"peak\",\"hz\":$hz,\"db\":$db,\"q\":$q}",
+        .Compress { threshold_db, ratio, attack, release, knee_db, makeup_db } => "{\"type\":\"compress\",\"thresholdDb\":$threshold_db,\"ratio\":$ratio,\"attack\":$attack,\"release\":$release,\"kneeDb\":$knee_db,\"makeupDb\":$makeup_db}",
+        .Width(width) => "{\"type\":\"width\",\"width\":${std.f64.max(0.0, width)}}",
+        .Normalize(lufs) => "{\"type\":\"normalizeLufs\",\"lufs\":$lufs}",
+    }
+}
+
+/// Everything the renderer has to know about a track. `film` is the film's length.
+priv fn track_json(t: Track, film: f64) -> str {
+    let end = if t.until < 0.0 { "null" } else { "${std.f64.min(std.f64.max(t.at, t.until), film)}" }
+    let effects = [effect_json(e) for e in t.effects]
+    if t.lufs != 0.0 { effects.push(effect_json(.Normalize(t.lufs))) }
+    let d = t.ducking
+    let duck = if t.duck { "{\"depthDb\":${d.depth_db},\"attack\":${d.attack},\"hold\":${d.hold},\"release\":${d.release},\"mergeGap\":${d.merge_gap}}" } else { "null" }
+    let gain = t.gain_db + (if t.volume == 1.0 { 0.0 } else { 20.0 * std.f64.log10(std.f64.max(t.volume, 0.000001)) })
+    "{\"file\":${std.json.encode(t.file)},\"start\":${std.f64.max(0.0, t.at)},\"end\":$end,\"offset\":${std.f64.max(0.0, t.offset)},\"rate\":${std.f64.clamp(t.speed, 0.05, 20.0)},\"loop\":${t.loops},\"gainDb\":$gain,\"pan\":${std.f64.clamp(t.pan, -1.0, 1.0)},\"fadeIn\":${std.f64.max(0.0, t.fade_in)},\"fadeOut\":${std.f64.max(0.0, t.fade_out)},\"fadeCurve\":${std.json.encode(t.fade_curve)},\"voice\":${t.voice},\"effects\":[${std.text.join(effects, ",")}],\"duck\":$duck}"
+}
+
+/// What is wrong with a track, or nothing.
+priv fn trouble_in(t: Track) -> str {
+    if t.file == "" { return "A track has no file" }
+    let d = t.ducking
+    for n in [t.at, t.until, t.offset, t.speed, t.volume, t.gain_db, t.pan, t.fade_in, t.fade_out, t.lufs, t.trim, d.depth_db, d.attack, d.hold, d.release, d.merge_gap] {
+        if !n.is_finite() { return "A number of the track ${t.file} is $n" }
+    }
+    if !(t.speed > 0.0) { return "The speed of the track ${t.file} is ${t.speed}, it must be above 0" }
+    let curves: Vec<str> = ["equalPower", "linear", "sCurve", "exponential"]
+    if !curves.contains(t.fade_curve) {
+        return "fade_curve of the track ${t.file} is \"${t.fade_curve}\". It can be equalPower, linear, sCurve or exponential"
+    }
+    ""
+}
+
+/// The second at which the file of a track is over.
+priv fn file_end(t: Track) -> f64 needs { Renderer } {
+    t.at + (seconds_of(t.file) - std.f64.max(0.0, t.offset)) / std.f64.clamp(t.speed, 0.05, 20.0)
+}
+
+/// How long the sound of a film or a scene is.
+priv fn sound_length(tracks: Vec<Track>, fps: u64, who: str) -> f64 needs { Renderer } {
+    let (most, ends): (u64, bool) = (0, false)
+    for t in tracks {
+        // One that goes round and round has no end of its own.
+        if t.until < 0.0 && t.loops { continue }
+        most = std.num.max(most, frames_in(std.f64.max(t.at, if t.until < 0.0 { file_end(t) } else { t.until }), fps))
+        ends = true
+    }
+    if !ends { stop("$who takes its length from its sound, but has none that ends. Give it `seconds`") }
+    most.to_f64() / fps.to_f64()
+}
+
+/// The film with every length known, and the sound of its scenes among its own.
+pub fn ready(move film: Film) -> Film needs { Renderer } {
+    let wrong = trouble(film)
+    if wrong != "" { stop(wrong) }
+    for t in mut film.audio { cut_short(mut t) }
+    for s in mut film.scenes {
+        for t in mut s.audio { cut_short(mut t) }
+        if s.seconds == AUTO { s.seconds = sound_length(s.audio, film.fps, "Scene ${s.name}") }
+    }
+    if film.scenes.len() == 0 && film.seconds == AUTO { film.seconds = if film.audio.len() == 0 { 5.0 } else { sound_length(film.audio, film.fps, "The film") } }
+    let between = trouble_between(film)
+    if between != "" { stop(between) }
+    let places = parts(film)
+    for i in 0..places.len() {
+        let start = places[i].start.to_f64() / film.fps.to_f64()
+        for t in film.scenes[i].audio {
+            let moved = t.clone()
+            moved.at = start + std.f64.max(0.0, t.at)
+            if t.until >= 0.0 { moved.until = start + std.f64.max(t.at, t.until) }
+            film.audio.push(move moved)
+        }
+    }
+    film
+}
+
+/// Turns `trim` into a time to stop.
+priv fn cut_short(mut t: Track) needs { Renderer } {
+    if t.trim != 0.0 && t.until < 0.0 { t.until = std.f64.max(0.0, file_end(t) - t.trim) }
+}

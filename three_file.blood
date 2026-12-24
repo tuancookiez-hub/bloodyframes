@@ -1,7 +1,7 @@
 /// Files and descriptions that become shapes and textures.
 namespace bloodyframes
 
-/// The parts of a description, read one after the other. runtime/three.js writes them.
+/// The parts of a description, read one after the other. kit/three_view.blood writes them.
 priv struct Words { parts: Vec<str>, at: u64 }
 priv fn spelled(s: str, gap: str) -> Words { Words { parts: s.split(gap), at: 0 } }
 priv fn next_word(mut w: Words) -> str fails { SceneError } {
@@ -52,7 +52,7 @@ priv fn file_stamps(text: str, dir: str) -> str needs { std.sys.Fs } {
     out
 }
 
-/// Builds the shape that `w` describes. The words are those of Geometry in runtime/three.js.
+/// Builds the shape that `w` describes. The words are those of Geometry in kit/three_shape.blood.
 priv fn solid_of(mut w: Words, dir: str) -> Solid needs { std.sys.Fs } fails { SceneError } {
     let kind = next_word(mut w)?
     match kind {
@@ -226,7 +226,7 @@ priv fn obj_index(s: str, n: u64) -> Option<u64> {
 }
 
 /// Reads or draws the texture that `text` describes and keeps it as `key`. `lend` gives the frame of a film.
-priv fn load_texture(key: u64, text: str, dir: str, lend: str -> Result<Option<Footage>, str>) needs { ScriptSys, std.sys.Fs } fails { SceneError } {
+priv fn load_texture(key: u64, text: str, dir: str, lend: str -> Result<Option<Footage>, str>) needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let w = spelled(text, ",")
     let color = next_flag(mut w)?
     let kind = next_word(mut w)?
@@ -262,7 +262,7 @@ priv fn drawing_size(data: Vec<u8>) -> (u64, u64) {
 priv fn drawn_pixels(markup: str, w: u64, h: u64, dir: str) -> Vec<u8> needs { std.sys.Fs } fails { SceneError } {
     let doc = if markup.contains("<svg") { markup.clone() } else { "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\">$markup</svg>" }
     let fonts = load_fonts(dir, []) catch { _ => { fail SceneError { message: "The fonts for a drawing on a 3D surface could not be read" } } }
-    let tree = Tree.parse(doc) catch { _ => { fail SceneError { message: "A drawing on a 3D surface is not valid SVG" } } }
+    let tree = Tree.of_frame(doc)?
     let p = Painter.new(w, h) catch { _ => { fail SceneError { message: "A drawing on a 3D surface cannot be $w x $h pixels" } } }
     p.clear(0u32)
     load_pictures(tree, dir, mut p)?
@@ -277,7 +277,7 @@ priv fn drawn_pixels(markup: str, w: u64, h: u64, dir: str) -> Vec<u8> needs { s
 priv const PANORAMA: u64 = 1024
 
 /// Light from all sides, as linear numbers. Pictures wider than needed are averaged while they are read.
-priv fn keep_panorama(key: u64, d: Vec<u8>, name: str) needs { ScriptSys } fails { SceneError } {
+priv fn keep_panorama(key: u64, d: Vec<u8>, name: str) needs { SceneSys } fails { SceneError } {
     let bad = "$name is not a panorama that can be read. It must be a .hdr, .jpg or .png file"
     let sums: Vec<f64> = []
     let (w, h): (u64, u64) = (0, 0)

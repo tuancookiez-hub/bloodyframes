@@ -1,0 +1,40 @@
+/// What a scene in Blood writes about its 3D part, and this program reads.
+namespace bloodyframes
+
+/// Stands in for the renderer, which is not asked when all is well.
+layer Unasked: bf.Renderer { fn answer(question: str) -> str { assert false; question.clone() } }
+
+test "every word a 3D scene can write is read again" {
+    let s = bf3.Scene {
+        environment: bf3.Environment.studio(),
+        background: .Color(bf3.WHITE),
+        fog: .Exp2 { color: bf3.WHITE, density: 0.1 },
+        reflector: .Some(bf3.Reflector {}),
+    }
+    let room = bf3.Bounds { min: bf3.ZERO, max: bf3.UP }
+    for l in [
+        bf3.Light.ambient("#fff"), bf3.Light.hemisphere("#fff", "#444"), bf3.Light.directional("#fff"), bf3.Light.sun("#fff"),
+        bf3.Light.sun("#fff", 1.0, bf3.UP, bounds: .Some(room)), bf3.Light.point("#fff"), bf3.Light.spot("#fff"),
+    ] { s.add(bf3.Node.light(l.clone())) }
+    let cube = s.add(bf3.Node.mesh(bf3.Geometry.cuboid(), bf3.Material.standard("#fff")))
+    s.nodes[cube].morph = [0.5, 0.25]
+    s.add(bf3.Node.instanced(bf3.Geometry.cuboid(), bf3.Material.normals(), [bf3.Place {}]))
+    s.add(bf3.Node.particles([bf3.Particle { position: bf3.ZERO }, bf3.Particle { position: bf3.UP }]))
+    let f = bf.begin(bf.Film { width: 64, height: 32 }, 0)
+    let address = provide { Unasked } { s.href(f, bf3.Camera.perspective()) }
+
+    provide { std.sys.Host, SceneSys } {
+        // The size, samples, exposure, tones and bloom, then lists of 1 geometry, 0 textures, 1 set of copies and 2 materials.
+        let w = spelled(address, " ")
+        assert w.parts[0..10] == ["bf-3d:64", "32", "4", "1", "1", "0", "1", "box,1,1,1,0,1", "0", "1"]
+        w.at = 11
+        assert next_count(mut w)? == 2
+        // Each material has 21 numbers and a -1 for each of its 5 textures.
+        w.at += 2 * 26
+        assert next_count(mut w)? == 1
+        let out = Packet { b: [] }
+        let lists = ThreeLists { dir: "", shapes: [], shape_texts: [], textures: [], texture_texts: [], looks: [], models: [], model_files: [] }
+        put_moment(mut out, mut w, mut lists)?
+        assert w.at == w.parts.len()
+    }
+}

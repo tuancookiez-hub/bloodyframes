@@ -1,0 +1,95 @@
+/// The rules of the Lottie player that a picture cannot show. tools/lottie_check.mjs compares its pictures with lottie-web's.
+namespace bloodyframes
+
+/// A file of 200 by 200 and 60 frames, 30 a second.
+priv fn lottie_sample(layers: str, more: str = "") -> str { "{\"fr\":30,\"ip\":0,\"op\":60,\"w\":200,\"h\":200$more,\"layers\":[$layers]}" }
+
+/// A layer with a square, with `more` fields and its transform.
+priv fn lottie_square(ks: str, more: str = "") -> str {
+    "{\"ty\":4,\"ip\":0,\"op\":60$more,\"ks\":{$ks},\"shapes\":[{\"ty\":\"rc\",\"p\":{\"k\":[0,0]},\"s\":{\"k\":[30,30]},\"r\":{\"k\":0}},{\"ty\":\"fl\",\"c\":{\"k\":[1,0,0]},\"o\":{\"k\":100}}]}"
+}
+
+/// A square that moves from 0 to 100 in the first 50 frames.
+priv fn lottie_moving() -> str { lottie_sample(lottie_square("\"p\":{\"k\":[{\"t\":0,\"s\":[0,0],\"i\":{\"x\":1,\"y\":1},\"o\":{\"x\":0,\"y\":0}},{\"t\":50,\"s\":[100,0]}]}")) }
+
+/// The markup without the beginnings of its ids, which are different for each question.
+priv fn lottie_body(text: str) -> str {
+    let out = ""
+    for part in text.split("lottie-") { out.push(if out == "" { part } else { part[16..part.len()] }) }
+    out
+}
+
+priv fn lottie_seen(data: str, seconds: f64, loops: bool = false) -> str fails { SceneError, std.json.Bad } {
+    let ask = "{\"at\":$seconds,\"loops\":$loops}"
+    lottie_body(lottie_answered(lottie_open("test.json", data)?, ask, ask)?)
+}
+
+priv fn lottie_refused(data: str) -> str { try { let _ = lottie_open("test.json", data)?; "" } catch { SceneError { message } => message.clone() } }
+
+test "the last frame of a Lottie stays, or it starts again" {
+    let data = lottie_moving()
+    assert lottie_seen(data, 0.5)?.contains("translate(30 0)")
+    assert lottie_seen(data, 9.0)? == lottie_seen(data, 2.0)?
+    assert lottie_seen(data, 2.5, true)? == lottie_seen(data, 0.5)?
+    assert lottie_seen(data, 2.0, true)? == lottie_seen(data, 0.0)?
+    assert lottie_seen(data, -0.1)? == "" && lottie_seen(data, -0.1, true)? == ""
+}
+
+test "a time that is off by rounding still changes a Lottie's layer in time" {
+    let data = lottie_sample(lottie_square("", ",\"ip\":30"))
+    assert lottie_seen(data, 0.96)? == "" && lottie_seen(data, 1.0)? != ""
+    assert lottie_seen(data, 1.0 - 0.000000000001)? == lottie_seen(data, 1.0)?
+}
+
+test "one side sets the size of a Lottie, two make a box around it" {
+    let f = lottie_open("test.json", lottie_moving())?
+    let one = "{\"at\":0,\"x\":5,\"y\":6,\"width\":400}"
+    let both = "{\"at\":0,\"width\":400,\"height\":100}"
+    assert lottie_answered(f, one, one)?.starts_with("<g transform=\"matrix(2 0 0 2 5 6)\">")
+    assert lottie_answered(f, both, both)?.starts_with("<g transform=\"matrix(0.5 0 0 0.5 150 0)\">")
+    assert lottie_answered(f, "{\"about\":true}", "")? == "{\"seconds\":2.0,\"width\":200.0,\"height\":200.0}"
+}
+
+test "Lottie layers that need each other do not hang" {
+    let circle = lottie_sample("${lottie_square("", ",\"ind\":1,\"parent\":2,\"tt\":1,\"tp\":2")},${lottie_square("", ",\"ind\":2,\"parent\":1,\"tt\":1,\"tp\":1")}")
+    let _ = lottie_seen(circle, 1.0)?
+    let inside = "{\"ty\":0,\"refId\":\"a\",\"ip\":0,\"op\":60,\"ks\":{}}"
+    let nested = lottie_sample(inside, ",\"assets\":[{\"id\":\"a\",\"layers\":[$inside,${lottie_square("")}]}]")
+    assert lottie_seen(nested, 1.0)?.contains("<path")
+}
+
+test "an easing that is upright in its middle is solved exactly" {
+    // lottie-web stops early there.
+    let data = lottie_sample(lottie_square("\"p\":{\"k\":[{\"t\":0,\"s\":[0,0],\"i\":{\"x\":0,\"y\":1},\"o\":{\"x\":1,\"y\":0}},{\"t\":35,\"s\":[100,0]}]}"))
+    assert lottie_seen(data, 17.0 / 30.0)?.contains("translate(27.786 0)")
+}
+
+test "the text of a Lottie changes at its time" {
+    let data = lottie_sample("{\"ty\":5,\"ip\":0,\"op\":60,\"ks\":{},\"t\":{\"d\":{\"k\":[{\"t\":0,\"s\":{\"s\":20,\"f\":\"F\",\"t\":\"one\"}},{\"t\":15,\"s\":{\"s\":20,\"f\":\"F\",\"t\":\"a < b\"}}]}}}")
+    assert lottie_seen(data, 0.4)?.contains(">one</text>") && lottie_seen(data, 0.5)?.contains(">a &lt; b</text>")
+}
+
+test "what is no Lottie is refused in words" {
+    for bad in ["null", "3", "{}", "{\"layers\":[]}", "[1]"] { assert lottie_refused(bad) == "test.json is not a Lottie animation: it needs layers, fr, ip, op, w and h" }
+    assert lottie_refused("{\"fr\":30,\n\"ip\" 0}").starts_with("test.json is not valid JSON, at line 2, column ")
+}
+
+test "a Lottie file is read again after a change, and texts can be Lotties too" {
+    provide { std.sys.Host, MediaSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let _ = scene_file(dir, "a.json", lottie_moving())?
+        let m = Media.open(dir.path(), "ffmpeg")
+        defer m.close()
+        let ask = "{\"at\":0.5}\nfile a.json"
+        let before = m.lottie(ask)?
+        assert before.contains("translate(30 0)")
+        assert lottie_body(m.lottie("{\"at\":0.5}\njson ${lottie_moving()}")?) == lottie_body(before)
+        let _ = scene_file(dir, "a.json", lottie_sample(lottie_square("")))?
+        assert m.lottie(ask)? == before
+        m.forget()
+        assert !m.lottie(ask)?.contains("translate(30 0)")
+        let none = try { m.lottie("{\"at\":0}\nfile none.json")? } catch { SceneError { message } => message.clone() }
+        assert none == "There is no file none.json in ${dir.path()}"
+    }
+}

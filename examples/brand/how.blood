@@ -1,0 +1,82 @@
+/// The diagram in the README: what happens to a scene file on its way to a film. Three seconds, without a jump.
+namespace how
+
+pub fn film() -> bf.Film { wide().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg { wide().draw(f) }
+
+fn wide() -> Layout {
+    Layout {
+        width: 1280, height: 400, text: 25.0,
+        stops: [
+            Stop { name: "scene.blood", x: 40.0, y: 64.0, width: 190.0, height: 84.0 },
+            Stop { name: "media", x: 40.0, y: 236.0, width: 190.0, height: 84.0 },
+            Stop { name: "library", x: 306.0, y: 64.0, width: 170.0, height: 84.0 },
+            Stop { name: "engine", x: 552.0, y: 150.0, width: 160.0, height: 84.0 },
+            Stop { name: "processor", x: 800.0, y: 64.0, width: 190.0, height: 84.0 },
+            Stop { name: "NVIDIA GPU", x: 800.0, y: 236.0, width: 190.0, height: 84.0 },
+            Stop { name: "film.mp4", x: 1068.0, y: 150.0, width: 180.0, height: 84.0, wet: true },
+        ],
+        veins: [
+            Vein { from: (230.0, 106.0), to: (306.0, 106.0), begins: 0.0, ends: 0.1 },
+            Vein { from: (230.0, 278.0), to: (552.0, 210.0), begins: 0.05, ends: 0.42 },
+            Vein { from: (476.0, 106.0), to: (552.0, 174.0), begins: 0.3, ends: 0.42 },
+            Vein { from: (712.0, 180.0), to: (800.0, 106.0), begins: 0.6, ends: 0.72 },
+            Vein { from: (712.0, 204.0), to: (800.0, 278.0), begins: 0.6, ends: 0.72 },
+            Vein { from: (990.0, 106.0), to: (1068.0, 176.0), begins: 0.88, ends: 1.0 },
+            Vein { from: (990.0, 278.0), to: (1068.0, 208.0), begins: 0.88, ends: 1.0 },
+        ],
+        notes: [
+            Note { words: "you write this", x: 135.0, y: 48.0 },
+            Note { words: "fonts, pictures,", x: 135.0, y: 352.0 },
+            Note { words: "footage, sound", x: 135.0, y: 378.0 },
+            Note { words: "Blood compiles it", x: 391.0, y: 48.0 },
+            Note { words: "frame in, SVG out", x: 391.0, y: 177.0 },
+            Note { words: "reads the SVG", x: 632.0, y: 268.0 },
+            Note { words: "draws", x: 895.0, y: 48.0 },
+            Note { words: "or draws", x: 895.0, y: 352.0 },
+            Note { words: "by FFmpeg", x: 1158.0, y: 268.0 },
+        ],
+    }
+}
+
+/// Where everything stands, so that the wide and the narrow diagram share the rest.
+pub struct Layout { pub width: u64, pub height: u64, pub text: f64, pub stops: Vec<Stop>, pub veins: Vec<Vein>, pub notes: Vec<Note> }
+/// A box with a name. The wet one is where the film comes out.
+pub struct Stop { pub name: str, pub x: f64, pub y: f64, pub width: f64, pub height: f64, pub wet: bool = false }
+/// A line between two boxes. `begins` and `ends` are how far along the whole way it is, from 0 to 1.
+pub struct Vein { pub from: (f64, f64), pub to: (f64, f64), pub begins: f64, pub ends: f64 }
+pub struct Note { pub words: str, pub x: f64, pub y: f64, pub anchor: brand.Anchor = .Middle }
+
+const LOOP: f64 = 3.0
+
+pub fn Layout.film(l: Layout) -> bf.Film { bf.Film { width: l.width, height: l.height, fps: 20, seconds: LOOP, background: brand.GROUND } }
+
+pub fn Layout.draw(l: Layout, f: bf.Frame) -> bf.Svg {
+    let beat = f.seconds / LOOP
+    let p = brand.pool(0.0, 0.0, l.width.to_f64(), l.height.to_f64(), 3.0)
+    for v in l.veins {
+        let (begins, long) = (v.begins, v.ends - v.begins)
+        // Lumps travel along the veins.
+        p.vein(v.from.0, v.from.1, v.to.0, v.to.1, 6.0) { u =>
+            let way = ((begins + long * u) * 4.0 - beat) % 1.0
+            let near = ((way + 2.5) % 1.0 - 0.5).abs()
+            4.5 + 6.0 * (-near * near * 90.0).exp()
+        }
+        p.ball(v.from.0, v.from.1, 8.0)
+        p.ball(v.to.0, v.to.1, 8.0)
+    }
+    for s in l.stops { if s.wet { p.box(s.x, s.y, s.width, s.height, 8.0) } }
+    let wet = p.wet_rippled(12.0, 5.0) { x, y => 1.1 * (x * 0.05 + y * 0.04 + beat * std.f64.TAU).sin() }
+
+    let (stops, notes): (Vec<bf.Svg>, Vec<bf.Svg>) = ([], [])
+    for s in l.stops {
+        let (x, y, long) = (s.x + s.width / 2.0, s.y + s.height / 2.0, s.name.len().to_f64())
+        if !s.wet {
+            stops.push(brand.hatched(s.x, s.y, s.width, s.height))
+            stops.push(bf.svg"<rect x='${x - long * l.text * 0.3 - 8.0}' y='${y - l.text * 0.72}' width='${long * l.text * 0.6 + 16.0}' height='${l.text * 1.4}' fill='${brand.GROUND}'/>")
+        }
+        stops.push(brand.mono(s.name, x, y + l.text * 0.34, size: l.text, fill: if s.wet { brand.GROUND } else { brand.TEXT }, anchor: .Middle))
+    }
+    for n in l.notes { notes.push(brand.mono(n.words, n.x, n.y, size: l.text * 0.8, fill: brand.QUIET, anchor: n.anchor)) }
+    bf.svg"$wet$stops$notes"
+}

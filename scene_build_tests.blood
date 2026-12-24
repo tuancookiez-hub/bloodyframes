@@ -14,24 +14,27 @@ priv fn have_blood() -> bool needs { std.sys.Process, std.sys.Stdio } {
 priv fn leave(move dir: std.r#test.TempDir) needs { std.sys.Fs } { std.r#test.TempDir.close(move dir) ?? () }
 
 test "a scene in Blood is compiled, drawn, and survives its own crash" {
-    provide { std.sys.Host, ScriptSys, MediaSys } {
+    provide { std.sys.Host, SceneSys, MediaSys } {
         let dir = std.r#test.TempDir.new()?
         defer leave(move dir)
         if have_blood() {
             let path = scene_file(dir, "scene.blood", r#"
 namespace scene
-pub fn film() -> bf.Film { bf.Film { width: 64, height: 32, scenes: [bf.Scene { name: "One", seconds: 0.5 }, bf.Scene { name: "Two", seconds: 1.0 }] } }
+pub fn film() -> bf.Film { bf.Film { width: 64, height: 32, scenes: [bf.Scene { name: "One", seconds: 0.5 }, bf.Scene { name: "Two", seconds: 1.0 }], audio: [bf.Track { file: "a.wav", at: 0.5 }] } }
+fn deep(n: u64) -> u64 { if n == 0 { 0 } else { deep(n + 1) / 2 + deep(n + 2) } }
 pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
     let wide = bf.Font { size: 10.0 }.width("wide")
     if f.film_index == 40 { return bf.svg"${bf.read("none.txt")}" }
     if f.film_index == 41 { bf.stop("Nothing to see here") }
+    if f.film_index == 42 { return bf.svg"<g id='${deep(1)}'/>" }
     let short: Vec<u64> = [1, 2, 3, 4]
     if f.scene == "Two" && short[f.index] > 0 { return bf.svg"<g/>" }
     bf.svg"<rect class='${if wide > 10.0 { "wide" } else { "narrow" }}' height='${f.index}'>${"a < b"}</rect>"
 }
 "#)?
             let fonts = Fonts.load(dir.path())?
-            let m = Media.open(dir.path(), "ffmpeg")
+            // As the preview has it, so that a library made without optimising is tested too.
+            let m = Media.for_scene(dir.path(), "ffmpeg", compiling(true))
             defer m.close()
             assert uncompiled(path)
             let r = open_reel(path, mut fonts, m)?
@@ -41,26 +44,67 @@ pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
             assert scene_markup(r.id, 18, mut fonts, m)?.contains("<g/>")
             // The fifth frame of the second scene reads past the end of the list.
             let told = try { scene_markup(r.id, 19, mut fonts, m)? } catch { SceneError { message } => message.clone() }
-            assert told == "The scene crashed: index 4 out of bounds for len 4\nat $path:9"
+            assert told == "The scene crashed: index 4 out of bounds for len 4\nat $path:11"
             assert scene_markup(r.id, 8, mut fonts, m)?.contains("height='8'")
-            assert scene_sound(r.id, mut fonts, m)? == ""
+            assert scene_sound(r.id, mut fonts, m)?.contains("\"file\":\"a.wav\",\"start\":0.5,\"end\":null")
             let missing = try { scene_markup(r.id, 40, mut fonts, m)? } catch { SceneError { message } => message.clone() }
             assert missing == "There is no file none.txt in ${dir.path()}"
             assert (try { scene_markup(r.id, 41, mut fonts, m)? } catch { SceneError { message } => message.clone() }) == "Nothing to see here"
-            script_close(r.id)
+
+            // Another worker, whose scene waits for an answer when it is closed.
+            let two = scene_open()?
+            scene_load(two, r.run, mut fonts, m)?
+            assert scene_markup(two, 7, mut fonts, m)? == scene_markup(r.id, 7, mut fonts, m)?
+            assert SceneSys.frame(two, 40u32) == 2i32
+            scene_close(two)
+
+            for index in [42u64, 7] {
+                let told = try { scene_markup(r.id, index, mut fonts, m)? } catch { SceneError { message } => message.clone() }
+                assert told.starts_with("The scene went too deep") && was_given_up(told)
+            }
+            scene_close(r.id)
         }
     }
 }
 
 test "what the compiler and a crashed scene say is told with the place in the scene's own file" {
     let said = "[check] rejected type_mismatch: expected `f64`, found `str` (scene.draw) at scene.blood:13:35 (expr 44)\n  --> scene.blood:13:35\n[check] rejected dot_call: no method `x` on `y` (scene.draw) at scene.blood:15:1 (expr 2)\nerror: 2 definition(s) refused"
-    assert compile_told(said, "films/a/") == "type mismatch: expected `f64`, found `str` (and 1 more mistake)\nat films/a/scene.blood:13"
-    assert compile_told("[load] rejected unbound_name: scene.draw is not bound (bf_out.blood) at bf_out.blood:8:19", "").starts_with("The scene file needs")
+    assert compile_told(said, "films/a/", []) == "A `f64` is needed here, and this is a `str` (and 1 more mistake)\nat films/a/scene.blood:13"
+    assert compile_told("[load] rejected unbound_name: scene.draw is not bound (bf_out.blood) at bf_out.blood:8:19", "", []).starts_with("The scene has no `draw`")
     let needs = "[check] rejected service_wiring: this call needs `bf.Renderer`, which the enclosing definition does not hold (scene.wide) at scene.blood:6:11 (expr 6)"
-    assert compile_told(needs, "") == "This asks the renderer, so its function has to say `needs { bf.Renderer }` after what it returns\nat scene.blood:6"
-    assert compile_told("ld: out of disk\n", "") == "The scene could not be compiled: ld: out of disk"
+    assert compile_told(needs, "", []) == "This asks the renderer, so its function has to say `needs { bf.Renderer }` after what it returns\nat scene.blood:6"
+    assert compile_told("ld: out of disk\n", "", []) == "The scene could not be compiled: ld: out of disk"
     let files: Vec<str> = ["films/a/parts.blood", "films/a/scene.blood"]
     assert crash_told("trap: bounds_check in scene:scene.draw at parts.blood:11: index 7 out of bounds for len 3", files) == "The scene crashed: index 7 out of bounds for len 3\nat films/a/parts.blood:11"
     assert namespace_in("/// A film.\r\nnamespace my.film;\r\n") == "my.film" && namespace_in("pub fn draw") == ""
     assert namespace_in("// namespace old\n  namespace scene // the film") == "scene" && namespace_in(without_mark("\u{feff}namespace scene")) == "scene"
+}
+
+test "the 3D part of the kit goes along when any file of the scene uses it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = scene_file(dir, "scene.blood", "namespace scene\n")?
+        assert ![p.0.clone() for p in scene_parts(path)?.parts].contains("bf_kit_three.blood")
+        let _ = scene_file(dir, "robot.blood", "namespace scene\nfn robot() -> bf3.Node { bf3.Node.group() }\n")?
+        assert [p.0.clone() for p in scene_parts(path)?.parts].contains("bf_kit_three.blood")
+    }
+}
+
+test "an export never uses a library that was made without optimising" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let p = scene_parts(scene_file(dir, "scene.blood", "namespace scene\n")?)?
+        std.sys.Fs.make_dir_all(p.dir)?
+        std.sys.write_text("${p.dir}/${p.quick}", "")?
+        assert library_of(p, true) == p.quick && library_of(p, false) == ""
+        std.sys.write_text("${p.dir}/${p.made}", "")?
+        assert library_of(p, true) == p.made && library_of(p, false) == p.made
+    }
+}
+
+test "only a mistake in the scene keeps the compiler from a second try" {
+    assert has_mistake("profile\n[check] rejected dot_call: no method `x` on `y` at scene.blood:15:1")
+    assert !has_mistake("lld-link: error: could not open 'msvcrt.lib': no such file or directory")
 }

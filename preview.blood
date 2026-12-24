@@ -16,7 +16,7 @@ pub shareable extern service PreviewSys {
 }
 
 /// `preview SCENE [TIME]`. Returns when the window closes.
-priv fn preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, ScriptSys, PreviewSys } fails { SceneError } {
+priv fn preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, SceneSys, PreviewSys } fails { SceneError } {
     let path = scene_path(a, "preview SCENE [TIME]")?
     let cores = std.tasks.Tasks.width()
     if cores < 2 { fail SceneError { message: "The preview needs at least two processor threads" } }
@@ -34,7 +34,7 @@ priv fn preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdi
     let home = Home { path: path.clone(), ffmpeg: reading_ffmpeg(a), folders: font_folders() }
     let wanted = std.sync.Channel.unbounded<Mix>()
     // One for all workers, so every file is examined once.
-    let media = Media.open(media_of(path), home.ffmpeg)
+    let media = Media.for_scene(media_of(path), home.ffmpeg, compiling(true))
     defer media.close()
     // The sound comes last: with only two threads there is a picture and no sound, never the other way round.
     let lanes: Vec<u64> = []
@@ -70,8 +70,8 @@ priv fn stamps_in(dir: str, mut out: Vec<Stamp>) needs { std.sys.Fs } {
 
 priv fn look(files: Vec<str>, media: str) -> Vec<Stamp> needs { std.sys.Fs } {
     let out = [stamp(f) for f in files]
-    // A new file beside a scene in Blood belongs to it too.
-    if files.len() > 0 && files[0].ends_with(".blood") { for f in scene_sources(folder_of(files[0])) { if !files.contains(f) { out.push(stamp(f)) } } }
+    // A new file beside a scene belongs to it too.
+    if files.len() > 0 { for f in scene_sources(folder_of(files[0])) { if !files.contains(f) { out.push(stamp(f)) } } }
     stamps_in(media, mut out)
     out
 }
@@ -113,7 +113,7 @@ priv fn refresh_kit(mut k: Kit, h: Home) needs { MediaSys, std.sys.Fs, std.sys.P
 }
 
 /// Loads the scene, shows its first picture, and does it again whenever a file changes.
-priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, ScriptSys, PreviewSys } {
+priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, PreviewSys } {
     let path = h.path.clone()
     let kit = open_kit(h)
     defer close_kit(move kit)
@@ -130,7 +130,7 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
         let seen = look(files, media)
         let known = files.len()
         let problem = ""
-        let id = script_open() catch { SceneError { message } => { tell_problem(message); return } }
+        let id = scene_open() catch { SceneError { message } => { tell_problem(message); return } }
         try {
             // Before the window hears of the scene, so that no worker finds the old facts afterwards.
             if look([], media) != kit.seen { m.forget() }
@@ -143,10 +143,10 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
             let tracks = scene_sound(id, mut kit.fonts, m)?
             let _ = wanted.send(Mix { tracks, seconds: r.info.frames.to_f64() / r.info.fps.to_f64() })
         } catch { SceneError { message } => {
-            for f in script_files(id) { if !files.contains(f) { files.push(f.clone()) } }
-            problem = panelled(explain(message, script_files(id), path))
+            for f in scene_files(id) { if !files.contains(f) { files.push(f.clone()) } }
+            problem = panelled(explain(message, scene_files(id), path))
         } }
-        script_close(id)
+        scene_close(id)
         // Reading and compiling can take longer than a file has to rest.
         let rested = now_ms() - started >= REST_MS.to_f64() && files.len() == known && look(files, media) == seen
         // A file met for the first time may have changed since it was read.
@@ -218,7 +218,7 @@ priv fn say(text: str) needs { PreviewSys } {
 
 /// Tells the window about a loaded scene and draws the picture it waits for. `start` is where to begin, or nothing to
 /// stay where the film is.
-priv fn show_scene(r: Reel, start: str, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } {
+priv fn show_scene(r: Reel, start: str, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, PreviewSys } {
     let from: u64 = std.u32.MAX.to_u64()
     if start != "" { from = r.times.frame_at(start) catch { SceneError { message } => { say(message); 0 } } }
     let names = ""
@@ -243,7 +243,7 @@ priv fn new_painter(w: u64, h: u64) -> Painter fails { SceneError } {
 }
 
 /// Draws the frame `job` asks for and hands it to the window.
-priv fn draw_picture(id: u64, info: SceneInfo, job: Vec<u32>, mut k: Kit, m: Media, mut p: Painter) needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } fails { SceneError } {
+priv fn draw_picture(id: u64, info: SceneInfo, job: Vec<u32>, mut k: Kit, m: Media, mut p: Painter) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, PreviewSys } fails { SceneError } {
     record_frame(id, info, job[2].to_u64(), mut k.fonts, mut k.clips, m, mut p)?
     p.flush()
     PreviewSys.done(job.view_of(), p.canvas.pixels.view_of())
@@ -253,12 +253,12 @@ priv fn draw_picture(id: u64, info: SceneInfo, job: Vec<u32>, mut k: Kit, m: Med
 priv struct Desk { reel: Reel, painter: Painter, film: u32 }
 
 /// Loads the scene for a drawing worker. Its mistakes come as the engine tells them.
-priv fn load_again(path: str, mut k: Kit, m: Media) -> Reel needs { ScriptSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
-    let id = script_open()?
-    load_reel(id, path, mut k.fonts, m) catch { SceneError { message } => { script_close(id); fail SceneError { message } } }
+priv fn load_again(path: str, mut k: Kit, m: Media) -> Reel needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let id = scene_open()?
+    load_reel(id, path, mut k.fonts, m) catch { SceneError { message } => { scene_close(id); fail SceneError { message } } }
 }
 
-priv fn draw_on_request(h: Home, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } {
+priv fn draw_on_request(h: Home, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, PreviewSys } {
     let path = h.path.clone()
     let kit = open_kit(h)
     defer close_kit(move kit)
@@ -276,18 +276,18 @@ priv fn draw_on_request(h: Home, m: Media) needs { MediaSys, std.sys.Fs, std.sys
             if job[0] == 1u32 { tell_failed(job, message, files, path) } else { say("The still was not saved") }
         } }
     }
-    for d in desk { script_close(d.reel.id) }
+    for d in desk { scene_close(d.reel.id) }
 }
 
 /// `job` is described at bf_preview_next.
-priv fn draw_job(mut desk: Vec<Desk>, h0: Home, job: Vec<u32>, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, ScriptSys, PreviewSys } fails { SceneError } {
+priv fn draw_job(mut desk: Vec<Desk>, h0: Home, job: Vec<u32>, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, PreviewSys } fails { SceneError } {
     let path = h0.path.clone()
     let (frame, w, h) = (job[2].to_u64(), job[3].to_u64(), job[4].to_u64())
     if desk.len() == 0 || desk[0].film != job[1] {
         // The first scene, a changed one, or one that uses files that changed. A new painter forgets the old pictures.
         refresh_kit(mut k, h0)?
         let next = Desk { painter: new_painter(w, h)?, reel: load_again(path, mut k, m)?, film: job[1] }
-        for d in desk { script_close(d.reel.id) }
+        for d in desk { scene_close(d.reel.id) }
         desk.clear()
         desk.push(next)
     }

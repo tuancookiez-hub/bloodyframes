@@ -1,9 +1,10 @@
-/// Words and options of one command, in any order: `render scene.jsx --scale 0.5 --range=1s..2s`.
+/// Words and options of one command, in any order: `render scene.blood --scale 0.5 --range=1s..2s`.
 namespace bloodyframes
 
 pub struct Args { pub words: Vec<str>, pub options: Vec<Attr> }
 
-/// Options that stand alone. Every other known option takes a value.
+/// Options that stand alone. Every other known option takes a value. `new --blood` is from when there were other scenes too, and
+/// says nothing any more.
 priv const SWITCHES: str = " paused no-loop mute no-focus json draft force every-frame silent alpha web blood "
 priv const VALUES: str = " out at range scale codec bitrate crf preset segment encoder draw jobs ffmpeg every count columns width port "
 

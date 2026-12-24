@@ -39,7 +39,7 @@ pub fn draw_grid(mut p: Painter, font: Font, frame: u64) {
 }
 
 /// Writes DIR/export.mp4 and prints the time from the first frame to the finished file.
-priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, SceneError } {
+priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
     let e = Export { width: W, height: H, fps: 30, first: WARMUP, frames, ffmpeg: ffmpeg.clone(), nvenc, gpu, jobs }
     let began = now_ms()
     export_film(e, "", Fonts { list: [font] }, dir, "$dir/export.mp4")?
@@ -50,8 +50,9 @@ priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: 
 /// thread. `check FONT COUNT` compares the fast path with the plain one. `export FONT FRAMES DIR FFMPEG
 /// nvenc|x264 gpu|cpu JOBS` times a whole film.
 /// `bench scene SCENE FROM COUNT FFMPEG`: where the time of a scene's frames goes, on one core.
-priv fn time_scene(path: str, from: u64, count: u64, ffmpeg: str) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, SceneError } {
-    let m = Media.open(media_of(path), ffmpeg)
+priv fn time_scene(given: str, from: u64, count: u64, ffmpeg: str) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, svg.Error, SceneError } {
+    let path = scene_at(given)?
+    let m = Media.for_scene(media_of(path), ffmpeg, compiling(false))
     defer m.close()
     let fonts = Fonts.load(m.dir)?
     let r = open_reel(path, mut fonts, m)?
@@ -63,7 +64,7 @@ priv fn time_scene(path: str, from: u64, count: u64, ffmpeg: str) needs { MediaS
     let size: u64 = 0
     for f in from..from + count {
         let t0 = now_ms()
-        let doc = script_frame_with(r.id, f, { kind, args => scene_answer(mut fonts, m, kind, args) })?
+        let doc = scene_frame_with(r.id, f, { kind, args => scene_answer(mut fonts, m, kind, args) })?
         let t1 = now_ms()
         fonts.prepare(doc)
         let t2 = now_ms()
@@ -83,14 +84,14 @@ priv fn time_scene(path: str, from: u64, count: u64, ffmpeg: str) needs { MediaS
         size += doc.len()
         for (i, v) in [(0u64, t1 - t0), (1u64, t2 - t1), (2u64, t3 - t2), (3u64, t4 - t3), (4u64, t5 - t4), (5u64, t6 - t5), (6u64, t7 - t6)] { sums[i] += v }
     }
-    script_close(r.id)
+    scene_close(r.id)
     let k = count.to_f64()
     let out = "ms a frame:"
-    for (i, name) in [(0u64, "script"), (1u64, "fonts"), (2u64, "parse"), (3u64, "clips and pictures"), (4u64, "record"), (5u64, "draw"), (6u64, "convert")] { out.push(" $name ${(sums[i] / k * 100.0).to_u64().to_f64() / 100.0}") }
+    for (i, name) in [(0u64, "scene"), (1u64, "fonts"), (2u64, "parse"), (3u64, "clips and pictures"), (4u64, "record"), (5u64, "draw"), (6u64, "convert")] { out.push(" $name ${(sums[i] / k * 100.0).to_u64().to_f64() / 100.0}") }
     std.sys.Stdio.write_out("$out, ${size / count} bytes of SVG\n")?
 }
 
-priv fn bench(args: Vec<str>) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, ScriptSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError, SceneError } {
+priv fn bench(args: Vec<str>) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError, SceneError } {
     if args.len() < 3 || (args[0] == "frame" && args.len() < 4) || (args[0] == "export" && args.len() < 8) {
         fail SceneError { message: "frame FONT N OUT.png | time FONT COUNT | gputime FONT COUNT | check FONT COUNT\nexport FONT FRAMES DIR FFMPEG nvenc|x264 gpu|cpu JOBS" }
     }

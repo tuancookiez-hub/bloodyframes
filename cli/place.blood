@@ -1,0 +1,157 @@
+/// Where in a scene something was written that went wrong only when a frame was drawn. A place is only told when exactly one fits.
+namespace bloodyframes
+
+/// `what` with the help that the files on the disk can give: whether a file is there, and which one has almost its name.
+priv fn place_hint(what: str, scene: str) -> str needs { std.sys.Fs } {
+    let media = media_of(scene)
+    let (film, sound) = (what.starts_with("Cannot read video from "), what.starts_with("Cannot read sound from "))
+    if !film && !sound && !what.starts_with("There is no ") && !what.starts_with("Cannot open ") && !what.starts_with("A shader reads ") { return what.clone() }
+    let file = place_file(what)
+    if file == "" { return what.clone() }
+    if std.sys.Fs.exists("$media/$file") ?? false {
+        if film { return "$what. Is it a film, and can ffmpeg be run?" }
+        return if sound { "$what. Does it have sound, and can ffmpeg be run?" } else { what.clone() }
+    }
+    let entries = std.sys.Fs.list(media) catch { _ => { return "There is no $file, because there is no folder $media. Fonts, pictures, films and sounds go in there" } }
+    let missing = if film || sound || what.starts_with("Cannot open ") { "There is no $file in $media" } else { what.clone() }
+    if file.starts_with("media/") { return "$missing. Names are written without the folder: ${file[6..file.len()]}" }
+    let near = place_near(file, [e.name.clone() for e in entries if e.kind is .File])
+    if near == "" { missing } else { "$missing. Did you mean $near?" }
+}
+
+/// The first word with a point inside, such as `logo.png`, seen from the folder `media`.
+priv fn place_file(what: str) -> str {
+    for w in what.split(" ") {
+        let word = place_bare(w)
+        if word.contains("/media/") { return word[(word.find("/media/") ?? 0) + 7..word.len()].clone() }
+        if word.contains(".") { return word }
+    }
+    ""
+}
+
+priv fn place_sign(c: u8) -> bool { c == '"' || c == '`' || c == ',' || c == ';' || c == ':' || c == '.' || c == 39u8 }
+
+/// A word without the signs around it.
+priv fn place_bare(word: str) -> str {
+    let (from, to): (u64, u64) = (0, word.len())
+    while from < to && place_sign(word.byte(from)) { from += 1 }
+    while from < to && place_sign(word.byte(to - 1)) { to -= 1 }
+    word[from..to].clone()
+}
+
+/// The one of `names` that is `name` with another ending, other capitals or a letter or two changed.
+priv fn place_near(name: str, names: Vec<str>) -> str {
+    let (best, least): (str, u64) = ("", 1000)
+    let wanted = name.lower()
+    for n in names {
+        let there = n.lower()
+        let away = if there[0..there.rfind(".") ?? there.len()] == wanted[0..wanted.rfind(".") ?? wanted.len()] { 1 } else { place_changes(wanted, there) }
+        if away < least { least = away; best = n.clone() } else if away == least { best = "" }
+    }
+    if least <= 1 + wanted.len() / 5 && least * 2 < wanted.len() { best } else { "" }
+}
+
+/// How many letters have to be changed, put in or taken out to make `b` of `a`.
+priv fn place_changes(a: str, b: str) -> u64 {
+    let row = [n for n in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let before = row[0]
+        row[0] = i + 1
+        for k in 0..b.len() {
+            let here = std.num.min(std.num.min(row[k], row[k + 1]) + 1, before + (if a.byte(i) == b.byte(k) { 0 } else { 1 }))
+            before = row[k + 1]
+            row[k + 1] = here
+        }
+    }
+    row[b.len()]
+}
+
+/// The file and line of what a message without a place is about, or line 0.
+priv fn place_of_words(what: str, files: Vec<str>, scene: str) -> (str, u64) needs { std.sys.Fs } {
+    let from = what.find("<") ?? what.len()
+    let tag = what[from..what.find_from("`", from) ?? what.find_from(" (frame ", from) ?? what.len()].clone()
+    let words: Vec<str> = []
+    if tag == "" {
+        let name = place_name(what)
+        if name == "" { return ("", 0) }
+        if name.ends_with("(") { words.push(name.clone()) } else { words.push("\"$name\""); words.push("'$name'") }
+        if name.starts_with("media/") { words.push("\"${name[6..name.len()]}\""); words.push("'${name[6..name.len()]}'") }
+    }
+    let (file, line, found): (str, u64, u64) = ("", 0, 0)
+    let own = namespace_in(std.sys.Fs.read_text(scene) ?? "")
+    for f in files {
+        if !f.ends_with(".blood") { continue }
+        let text = std.sys.Fs.read_text(f) ?? ""
+        // Another film in the same folder.
+        if namespace_in(text) != own && text.contains("fn film(") { continue }
+        for at in if tag == "" { place_words(text, words) } else { place_tags(text, tag) } {
+            // Not in a line that is a comment.
+            if text[text[0..at].rfind("\n") ?? 0..at].trim().starts_with("//") { continue }
+            found += 1
+            file = f.clone()
+            line = text[0..at].count("\n") + 1
+        }
+    }
+    if found == 1 { (file, line) } else { ("", 0) }
+}
+
+/// The name that a message is about, as it stands between quotes in the scene, or the beginning of a function.
+priv fn place_name(what: str) -> str {
+    let color = what.find("\" is not a colour") ?? 0
+    if color > 0 { return what[(what[0..color].rfind("\"") ?? 0) + 1..color].clone() }
+    for start in ["fps is ", "The size is ", "The film lasts ", "The background "] { if what.starts_with(start) { return "fn film(" } }
+    let words = what.split(" ")
+    for i in 1..words.len() {
+        if (i == 1 && words[0] == "Scene") || (i > 1 && words[i - 2] == "no" && " scene uniform input ".contains(" ${words[i - 1]} ")) { return place_bare(words[i]) }
+    }
+    place_file(what)
+}
+
+priv fn place_words(text: str, words: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for w in words {
+        let at = text.find(w) ?? text.len()
+        while at < text.len() { out.push(at); at = text.find_from(w, at + 1) ?? text.len() }
+    }
+    out
+}
+
+/// Where in a scene the tag was written that became `tag` in the picture, which can be cut off.
+priv fn place_tags(text: str, tag: str) -> Vec<u64> {
+    let end: u64 = 1
+    while end < tag.len() && (told_letter(tag.byte(end)) || tag.byte(end) == '/' || tag.byte(end) == '-') { end += 1 }
+    [at for at in place_words(text, [tag[0..end].clone()]) if place_fits(text, at, tag)]
+}
+
+/// Whether the text at `at` becomes `tag` when something is put in for each `$`.
+priv fn place_fits(text: str, at: u64, tag: str) -> bool {
+    let (i, k): (u64, u64) = (at, 0)
+    while true {
+        // A piece that stands there as it is, up to the next value.
+        let from = i
+        while i < text.len() && text.byte(i) != '$' && text.byte(i) != '>' { i += 1 }
+        let last = i >= text.len() || text.byte(i) == '>'
+        let piece = text[from..if last && i < text.len() { i + 1 } else { i }].clone()
+        if from == at {
+            if !tag.starts_with(piece) { return piece.starts_with(tag) }
+            k = piece.len()
+        } else {
+            let next = tag.find_from(piece, k) ?? tag.len()
+            // A tag can be cut off right after the quote that ends a value.
+            if next == tag.len() { return (tag.ends_with("'") && piece.starts_with("'")) || (tag.ends_with("\"") && piece.starts_with("\"")) }
+            k = next + piece.len()
+        }
+        if last { return k == tag.len() }
+        if k == tag.len() { return true }
+        i += 1
+        if i < text.len() && text.byte(i) == '{' {
+            let depth: u64 = 0
+            while i < text.len() {
+                if text.byte(i) == '{' { depth += 1 }
+                if text.byte(i) == '}' { depth -= 1; if depth == 0 { i += 1; break } }
+                i += 1
+            }
+        } else { while i < text.len() && (told_letter(text.byte(i)) || (text.byte(i) == '.' && i + 1 < text.len() && told_letter(text.byte(i + 1)))) { i += 1 } }
+    }
+    false
+}

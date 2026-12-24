@@ -1,0 +1,402 @@
+/// 3D: from a scene to the address of its picture, which holds the whole description. three.blood reads it: words between spaces, and
+/// commas inside a geometry or a texture. Shapes, textures, copies and materials come first, once each, and are named by number.
+namespace bf3
+
+pub enum ToneMapping { Linear, Aces, Neutral }
+/// Bright things shine beyond their edges.
+@derive(Copy)
+pub struct Bloom { pub strength: f64 = 0.8, pub radius: f64 = 0.6, pub threshold: f64 = 1.0 }
+
+/// The picture that is made of a scene, and where it goes.
+pub struct View {
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// In pixels. Left out, it is as large as the film.
+    pub width: u64 = 0,
+    pub height: u64 = 0,
+    /// Smooths edges: 1, 2, 4 or 8.
+    pub samples: u64 = 4,
+    pub exposure: f64 = 1.0,
+    pub tone_mapping: ToneMapping = .Aces,
+    pub bloom: Option<Bloom> = .None,
+}
+
+/// The picture of the scene: `scene.image(f, camera)`, or with more to say `scene.image(f, camera, width: 480, height: 480)`. To fade,
+/// turn or cut it, put it in a `<g>`.
+pub fn Scene.image(s: Scene, f: bf.Frame, camera: Camera, view: View = View {}) -> bf.Svg needs { bf.Renderer } { shown(f, view, s.href(f, camera, view)) }
+
+/// The address of that picture alone, for the `href` of your own `<image>`.
+pub fn Scene.href(s: Scene, f: bf.Frame, camera: Camera, view: View = View {}) -> str needs { bf.Renderer } {
+    let w = Writer {}
+    push_moment(mut w, s, camera, view.aspect(f))
+    w.address(f, view, 1)
+}
+
+/// Moments from -0.5 to 0.5 around the frame, for motion blur.
+pub fn shutter(samples: u64) -> Vec<f64> { [(n.to_f64() + 0.5) / samples.to_f64() - 0.5 for n in 0..samples] }
+
+/// Several moments of a scene in one picture. With `fn pose(t: f64) -> (bf3.Scene, bf3.Camera)`, and the shutter open for half a frame:
+///
+///     let moments = [pose(f.seconds + o * 0.5 / 30.0) for o in bf3.shutter(8)]
+///     bf.svg"${bf3.motion_image(f, moments)}"
+pub fn motion_image(f: bf.Frame, moments: Vec<(Scene, Camera)>, view: View = View {}) -> bf.Svg needs { bf.Renderer } { shown(f, view, motion_href(f, moments, view)) }
+
+pub fn motion_href(f: bf.Frame, moments: Vec<(Scene, Camera)>, view: View = View {}) -> str needs { bf.Renderer } {
+    let w = Writer {}
+    for m in moments { push_moment(mut w, m.0, m.1, view.aspect(f)) }
+    w.address(f, view, moments.len())
+}
+
+priv fn shown(f: bf.Frame, v: View, href: str) -> bf.Svg { let (width, height) = v.size(f); bf.svg"<image x='${v.x}' y='${v.y}' width='$width' height='$height' href='$href'/>" }
+priv fn View.size(v: View, f: bf.Frame) -> (u64, u64) { (if v.width == 0 { f.width } else { v.width }, if v.height == 0 { f.height } else { v.height }) }
+priv fn View.aspect(v: View, f: bf.Frame) -> f64 { let (w, h) = v.size(f); w.to_f64() / h.to_f64() }
+
+/// What a model holds. `parts` are the names for `bf3.Part`.
+@derive(std.Json)
+pub struct ModelInfo { pub clips: Vec<ClipInfo>, pub parts: Vec<str>, priv min: Vec<f64>, priv max: Vec<f64> }
+@derive(std.Json)
+pub struct ClipInfo { pub name: str, pub seconds: f64 }
+
+/// What is in a .glb or .gltf file in `media`.
+pub fn model_info(file: str) -> ModelInfo needs { bf.Renderer } {
+    let wrong = no_model(file)
+    if wrong != "" { bf.stop(wrong) }
+    std.json.decode<ModelInfo>(bf.Renderer.answer("three {\"info\":${std.json.encode(file)}}")) catch { _ => bf.stopped<ModelInfo>("$file could not be read as a model") }
+}
+/// The box around the model.
+pub fn ModelInfo.bounds(m: ModelInfo) -> Bounds { Bounds { min: point_in(m.min), max: point_in(m.max) } }
+
+priv fn no_model(file: str) -> str { let f = std.text.ascii_lower_str(file); if f.ends_with(".glb") || f.ends_with(".gltf") { "" } else { "$file is not a .glb or .gltf file. STL and OBJ files are shapes: bf3.Geometry.stl(file), bf3.Geometry.obj(file)" } }
+
+/// Where a part of a model is in the scene now, with the clips it plays.
+pub fn Scene.part_position(s: Scene, node: u64, part: str) -> Vec3 needs { bf.Renderer } {
+    let w = Writer {}
+    w.model(s.nodes[node], false)
+    if w.wrong != "" { bf.stop(w.wrong) }
+    let at = std.json.decode<Vec<f64>>(bf.Renderer.answer("three {\"part\":${std.json.encode(part)},\"model\":${std.json.encode(w.out)}}")) catch { _ => bf.stopped<Vec<f64>>("The part $part of a model could not be found") }
+    s.local_to_world(node, point_in(at))
+}
+
+priv struct Writer {
+    /// What is being written: the moments, and between them a material.
+    out: str = "",
+    /// The first mistake.
+    wrong: str = "",
+    /// What the node is called, in messages.
+    here: str = "A node",
+    geometries: Vec<str> = [], textures: Vec<str> = [], copies: Vec<str> = [], materials: Vec<str> = [],
+    lamps: u64 = 0, shadows: u64 = 0,
+}
+
+/// The place of `text` in `list`, where it is only once.
+priv fn index_in(mut list: Vec<str>, move text: str) -> f64 {
+    for i in 0..list.len() { if list[i] == text { return i.to_f64() } }
+    list.push(move text)
+    (list.len() - 1).to_f64()
+}
+
+priv fn Writer.fault(mut w: Writer, why: str) { if w.wrong == "" { w.wrong = why.clone() } }
+priv fn Writer.gap(mut w: Writer) { if w.out.len() > 0 { w.out.push(" ") } }
+priv fn Writer.word(mut w: Writer, text: str) { w.gap(); push_word(mut w.out, text) }
+priv fn Writer.mark(mut w: Writer, letter: str) { w.gap(); w.out.push(letter) }
+priv fn Writer.flag(mut w: Writer, v: bool) { w.mark(if v { "1" } else { "0" }) }
+
+/// `what` is told when the number is none.
+priv fn Writer.put(mut w: Writer, v: f64, what: str) {
+    if !v.is_finite() { w.fault("${w.here}: $what is $v, it must be a number"); return }
+    w.gap()
+    push_number(mut w.out, v)
+}
+priv fn Writer.between(mut w: Writer, v: f64, low: f64, high: f64, what: str) {
+    if v < low || v > high { w.fault("${w.here}: $what is $v, it must be from $low to $high") }
+    w.put(v, what)
+}
+priv fn Writer.point(mut w: Writer, v: Vec3, what: str) {
+    if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() { w.fault("${w.here}: $what is ${v.x}, ${v.y}, ${v.z}. It must be three numbers"); return }
+    for n in [v.x, v.y, v.z] { w.gap(); push_number(mut w.out, n) }
+}
+priv fn Writer.color(mut w: Writer, c: Rgb, what: str) {
+    if !c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() { w.fault("${w.here}, $what: ${bf.color_trouble(bf.Color { r: c.r, g: c.g, b: c.b })}"); return }
+    for n in [c.r, c.g, c.b] { w.gap(); push_number(mut w.out, n) }
+}
+priv fn Writer.turn(mut w: Writer, r: Rotation) { w.point(r.x, "rotation"); w.point(r.y, "rotation"); w.point(r.z, "rotation") }
+priv fn Writer.placement(mut w: Writer, m: Placement) { w.turn(m.turn); w.point(m.at, "position") }
+
+/// How the address begins, and the first mistake in all of it.
+priv fn head_of(w: Writer, f: bf.Frame, v: View, moments: u64) -> Writer {
+    let head = Writer { here: "The 3D picture", wrong: w.wrong.clone() }
+    let (width, height) = v.size(f)
+    if width > 8192 || height > 8192 { head.fault("A 3D picture can be 8192 pixels wide and high, not $width x $height") }
+    if !(v.samples == 1 || v.samples == 2 || v.samples == 4 || v.samples == 8) { head.fault("samples is ${v.samples}. It can be 1, 2, 4 or 8") }
+    if moments == 0 || moments > 64 { head.fault("Motion blur has $moments moments, it can have 1 to 64") }
+    for n in [width, height, v.samples] { head.put(n.to_f64(), "") }
+    head.put(v.exposure, "exposure")
+    head.mark(match v.tone_mapping { .Linear => "0", .Aces => "1", .Neutral => "2" })
+    match v.bloom { .None => head.mark("0"), .Some(b) => { head.mark("1"); head.put(b.strength, "the strength of bloom"); head.put(b.radius, "the radius of bloom"); head.put(b.threshold, "the threshold of bloom") } }
+    head
+}
+
+/// The whole address, or the end of the picture when there was a mistake.
+priv fn Writer.address(w: Writer, f: bf.Frame, v: View, moments: u64) -> str needs { bf.Renderer } {
+    let head = head_of(w, f, v, moments)
+    if head.wrong != "" { bf.stop(head.wrong) }
+    let out = "bf-3d:${head.out}"
+    push_list(mut out, w.geometries)
+    push_list(mut out, w.textures)
+    push_list(mut out, w.copies)
+    push_list(mut out, w.materials)
+    out.push(" $moments ")
+    out.push(w.out)
+    out
+}
+
+priv fn push_list(mut out: str, list: Vec<str>) { out.push(" ${list.len()}"); for text in list { out.push(" "); out.push(text) } }
+
+priv fn push_moment(mut w: Writer, s: Scene, c: Camera, aspect: f64) {
+    w.lamps = 0
+    w.shadows = 0
+    w.camera(c, aspect)
+    w.surroundings(s)
+    let kids: Vec<Vec<u64>> = [[] for _ in s.nodes]
+    let first: Vec<u64> = []
+    for i in 0..s.nodes.len() {
+        let up = s.nodes[i].inside
+        if up == 0 { first.push(i) }
+        else if up <= i { kids[up - 1].push(i) }
+        else { w.fault("Node $i was put into node ${up - 1}, which is not in the scene. `add_to` takes the number that `add` gave for the same scene") }
+    }
+    for i in first { w.node(s, kids, i, Placement { turn: Rotation {}, at: ZERO }) }
+    w.mark(".")
+}
+
+priv fn Writer.camera(mut w: Writer, c: Camera, aspect: f64) {
+    w.here = "The camera"
+    let flat = c.height != 0.0
+    if !c.height.is_finite() || c.height < 0.0 { w.fault("The height of an orthographic camera must be above 0") }
+    if !flat && !(c.fov >= 1.0 && c.fov <= 170.0) { w.fault("The field of view is ${c.fov} degrees, it must be from 1 to 170") }
+    if !(c.near > 0.0 && c.far > c.near) { w.fault("The camera sees from ${c.near} to ${c.far} metres. near must be above 0 and below far") }
+    let (right, up, forward) = c.axes()
+    // The camera is at 0, 0, 0 here: positions are taken relative to it before they are multiplied, which keeps them exact.
+    let half = if flat { c.height / 2.0 } else { (deg(c.fov) / 2.0).tan() }
+    let (kx, ky) = (1.0 / (half * aspect), 1.0 / half)
+    let a = (if flat { 2.0 } else { c.far + c.near }) / (c.far - c.near)
+    let b = (if flat { -(c.far + c.near) } else { -2.0 * c.far * c.near }) / (c.far - c.near)
+    let (sx, sy): (f64, f64) = if flat { (0.0, 0.0) } else { (c.shift.x, c.shift.y) }
+    for (r, u, f) in [(right.x, up.x, forward.x), (right.y, up.y, forward.y), (right.z, up.z, forward.z)] {
+        for v in [kx * r + sx * f, ky * u + sy * f, a * f, if flat { 0.0 } else { f }] { w.put(v, "position, target, up, roll or shift") }
+    }
+    let last: [f64; 4] = if flat { [c.shift.x, c.shift.y, b, 1.0] } else { [0.0, 0.0, b, 0.0] }
+    for v in last { w.put(v, "shift") }
+    w.point(c.position, "position")
+    w.point(forward, "target")
+    w.flag(flat)
+    w.put(ky, "fov")
+    w.put(c.focus_distance, "focus_distance")
+    w.put(c.blur, "blur")
+}
+
+priv fn Writer.surroundings(mut w: Writer, s: Scene) {
+    w.here = "The scene"
+    match s.environment {
+        .None => w.mark("0"),
+        .Studio(e) => {
+            if e.softboxes.len() > 8 { w.fault("A studio can have 8 softboxes, not ${e.softboxes.len()}") }
+            w.mark("1")
+            w.put(e.intensity, "the intensity of the studio")
+            w.put(e.rotation, "the rotation of the studio")
+            w.color(e.sky, "the sky of the studio")
+            w.color(e.horizon, "the horizon of the studio")
+            w.color(e.ground, "the ground of the studio")
+            w.put(e.softboxes.len().to_f64(), "")
+            for b in e.softboxes {
+                w.point(b.direction.unit(), "the direction of a softbox")
+                w.put(deg(b.width) / 2.0, "the width of a softbox")
+                w.put(deg(b.height) / 2.0, "the height of a softbox")
+                w.color(b.color, "the color of a softbox")
+            }
+        }
+        .Map(e) => {
+            w.mark("2")
+            w.put(e.intensity, "the intensity of the environment")
+            w.put(e.rotation, "the rotation of the environment")
+            let text = "0,panorama,"
+            push_word(mut text, e.file)
+            w.put(index_in(mut w.textures, move text), "")
+        }
+    }
+    match s.background {
+        .None => w.mark("0"),
+        .Color(c) => { w.mark("1"); w.color(c, "the background") }
+        .Environment { blur } => { w.mark("2"); w.between(blur, 0.0, 1.0, "the blur of the background") }
+    }
+    match s.fog {
+        .None => w.mark("0"),
+        .Linear { color, near, far } => {
+            if !(far > near) { w.fault("Fog goes from $near to $far metres. far must be larger than near") }
+            w.mark("1")
+            w.color(color, "the color of the fog")
+            w.put(near, "near of the fog")
+            w.put(far, "far of the fog")
+        }
+        .Exp2 { color, density } => { w.mark("2"); w.color(color, "the color of the fog"); w.put(density, "the density of the fog"); w.mark("0") }
+    }
+    match s.reflector {
+        .None => w.mark("0"),
+        .Some(r) => { w.mark("1"); w.point(r.point, "the point of the reflector"); w.point(r.normal.unit(), "the normal of the reflector"); w.between(r.scale, 0.1, 1.0, "the scale of the reflector") }
+    }
+}
+
+priv fn Writer.node(mut w: Writer, s: Scene, kids: Vec<Vec<u64>>, i: u64, outer: Placement) {
+    let n = s.nodes[i]
+    if !n.visible { return }
+    w.here = if n.name == "" { "Node $i" } else { "\"${n.name}\"" }
+    let at = nested(placement_of(n), outer)
+    if !(n.position.x + n.position.y + n.position.z + n.scale.x + n.scale.y + n.scale.z).is_finite() { w.point(n.position, "position"); w.point(n.scale, "scale") }
+    if n.geometry.text != "" { w.mesh(n, at) }
+    if n.light.kind is .None {} else { w.lamp(n.light, at) }
+    if n.model != "" {
+        w.mark("G")
+        w.placement(at)
+        w.flag(n.cast_shadow)
+        w.flag(n.receive_shadow)
+        w.model(n, true)
+    }
+    if n.particles.len() > 0 {
+        let t = at.turn
+        let grow = t.x.dot(t.y.cross(t.z)).abs().cbrt()
+        w.mark("P")
+        w.flag(n.additive)
+        w.put(n.particles.len().to_f64(), "")
+        for p in n.particles {
+            w.point(point_of(at, p.position), "the position of a particle")
+            w.put(p.size * grow, "the size of a particle")
+            w.color(p.color, "the color of a particle")
+            w.put(p.opacity, "the opacity of a particle")
+        }
+    }
+    for k in kids[i] { w.node(s, kids, k, at) }
+}
+
+priv fn Writer.mesh(mut w: Writer, n: Node, at: Placement) {
+    if n.geometry.wrong != "" { w.fault("${w.here}: ${n.geometry.wrong}") }
+    if n.material.shading is .FromFile { w.fault("${w.here}: only a model has the materials of a file. Give the mesh one, such as bf3.Material.standard(color)") }
+    w.mark("M")
+    w.put(index_in(mut w.geometries, n.geometry.text.clone()), "")
+    let look = w.material(n.material)
+    w.put(look, "")
+    w.placement(at)
+    w.flag(n.cast_shadow)
+    w.flag(n.receive_shadow)
+    if n.instances is .Some(places) {
+        let text = ""
+        for p in places {
+            let c = p.color
+            for v in numbers_of(placed(p.position, p.rotation, p.scale)) { w.copied(mut text, v) }
+            for v in [c.r, c.g, c.b] { w.copied(mut text, v) }
+        }
+        w.put(index_in(mut w.copies, if text == "" { "-" } else { move text }), "")
+    } else { w.mark("-1") }
+    w.put(n.morph.len().to_f64(), "")
+    for v in n.morph { w.put(v, "morph") }
+}
+priv fn Writer.copied(mut w: Writer, mut text: str, v: f64) {
+    if !v.is_finite() { w.fault("${w.here}: a place of its instances has $v, it must be a number"); return }
+    if text.len() > 0 { text.push(",") }
+    push_number(mut text, v, 6)
+}
+
+/// The number of a material, or -1 for those of a model's file.
+priv fn Writer.material(mut w: Writer, m: Material) -> f64 {
+    let before = std.mem.replace(mut w.out, "")
+    w.mark(match m.shading { .Standard => "0", .Unlit => "1", .ShadowCatcher => "2", .Normals => "3", .FromFile => { w.out = move before; return -1.0 } })
+    w.color(m.color, "the color of its material")
+    w.between(m.opacity, 0.0, 1.0, "opacity of a material")
+    w.between(m.metalness, 0.0, 1.0, "metalness of a material")
+    w.between(m.roughness, 0.0, 1.0, "roughness of a material")
+    w.color(m.emissive, "emissive of its material")
+    w.between(m.clearcoat, 0.0, 1.0, "clearcoat of a material")
+    w.between(m.clearcoat_roughness, 0.0, 1.0, "clearcoat_roughness of a material")
+    w.between(m.reflection, 0.0, 1.0, "reflection of a material")
+    w.put(m.env_intensity, "env_intensity of a material")
+    w.flag(m.flat_shading)
+    w.mark(match m.side { .Front => "0", .Back => "1", .Double => "2" })
+    w.flag(m.additive)
+    w.flag(m.transparent || m.additive || m.opacity < 1.0)
+    w.flag(m.depth_write)
+    w.flag(m.fog)
+    w.put(m.normal_scale, "normal_scale of a material")
+    // Colours are stored in another way than numbers.
+    w.texture(m.map, "1,")
+    w.texture(m.emissive_map, "1,")
+    w.texture(m.metal_rough_map, "0,")
+    w.texture(m.normal_map, "0,")
+    w.texture(m.ao_map, "0,")
+    let text = std.mem.replace(mut w.out, move before)
+    index_in(mut w.materials, move text)
+}
+priv fn Writer.texture(mut w: Writer, t: Texture, kind: str) {
+    if t.source == "" { w.mark("-1"); return }
+    w.put(index_in(mut w.textures, "$kind${t.source}"), "")
+    for v in [t.repeat.x, t.repeat.y, t.offset.x, t.offset.y] { w.put(v, "repeat or offset of a texture") }
+}
+
+priv fn Writer.lamp(mut w: Writer, l: Light, at: Placement) {
+    if !l.intensity.is_finite() { w.put(l.intensity, "the intensity of its light") }
+    let color = rgb(l.color, l.intensity)
+    let way = at.turn.apply(l.direction).unit(DOWN)
+    if !(l.kind is .Ambient | .Hemisphere) { w.lamps += 1 }
+    if w.lamps > 16 { w.fault("A scene can have 16 directional, point and spot lights") }
+    match l.kind {
+        .None => {}
+        .Ambient => { w.mark("A"); w.color(color, "the color of its light") }
+        .Hemisphere => { w.mark("H"); w.color(color, "the color of its light"); w.color(rgb(l.ground, l.intensity), "the ground color of its light") }
+        .Directional => {
+            w.mark("D")
+            w.color(color, "the color of its light")
+            w.point(way, "the direction of its light")
+            let .Some(s) = l.shadow else { w.mark("0"); return }
+            w.shadows += 1
+            if w.shadows > 2 { w.fault("Two lights of a scene can cast shadows. Use bf3.Light.directional for the others") }
+            w.mark("1")
+            w.between(s.map_size.to_f64(), 64.0, 8192.0, "map_size of a shadow")
+            w.between(s.softness, 0.0, 32.0, "softness of a shadow")
+            w.between(s.strength, 0.0, 1.0, "strength of a shadow")
+            w.put(s.bias, "bias of a shadow")
+            if s.bounds is .Some(b) { w.mark("1"); w.point(b.min, "min of the bounds of a shadow"); w.point(b.max, "max of the bounds of a shadow") } else { w.mark("0") }
+        }
+        .Point | .Spot => {
+            w.mark(if l.kind is .Point { "O" } else { "S" })
+            w.color(color, "the color of its light")
+            w.point(at.at, "position")
+            w.put(l.distance, "the distance of its light")
+            w.put(l.decay, "the decay of its light")
+            if l.kind is .Point { return }
+            if !(l.angle >= 0.001 && l.angle <= 1.57) { w.fault("${w.here}: the angle of a spot light is ${l.angle}, it must be from 0.001 to 1.57") }
+            if !(l.penumbra >= 0.001 && l.penumbra <= 1.0) { w.fault("${w.here}: the penumbra of a spot light is ${l.penumbra}, it must be from 0.001 to 1") }
+            w.point(way, "the direction of its light")
+            w.put(l.angle.cos(), "the angle of its light")
+            w.put((l.angle * (1.0 - l.penumbra)).cos(), "the penumbra of its light")
+        }
+    }
+}
+
+/// The file, clips and parts of a model. Without `looks` its materials are left out, for a question about its places.
+priv fn Writer.model(mut w: Writer, n: Node, looks: bool) {
+    let wrong = no_model(n.model)
+    if wrong != "" { w.fault(if n.model == "" { "${w.here} is not a model, so it has no parts" } else { wrong }) }
+    let look = if looks { w.material(n.material) } else { -1.0 }
+    w.word(n.model)
+    w.put(look, "")
+    w.put(n.plays.len().to_f64(), "")
+    for p in n.plays { w.word(p.clip); w.put(p.seconds, "the time of a clip"); w.between(p.weight, 0.0, 1.0, "the weight of a clip") }
+    w.put(n.parts.len().to_f64(), "")
+    for p in n.parts {
+        let look = if looks { w.material(p.material) } else { -1.0 }
+        w.word(p.name)
+        if p.position is .Some(v) { w.mark("1"); w.point(v, "position of the part ${p.name}") } else { w.mark("0") }
+        if p.rotation is .Some(r) { w.mark("1"); w.turn(r) } else { w.mark("0") }
+        if p.scale is .Some(v) { w.mark("1"); w.point(v, "scale of the part ${p.name}") } else { w.mark("0") }
+        w.flag(p.visible)
+        w.put(look, "")
+    }
+}
