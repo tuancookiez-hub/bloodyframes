@@ -6,9 +6,9 @@ namespace numbers
 pub struct Race { pub ours: f64, pub theirs: f64 }
 
 /// An ordinary film of 28 seconds, encoded on the card.
-pub const GPU: Race = Race { ours: 3.3, theirs: 8.0 }
+pub const GPU: Race = Race { ours: 2.9, theirs: 7.2 }
 /// The same film, encoded with x264.
-pub const PROCESSOR: Race = Race { ours: 9.8, theirs: 13.3 }
+pub const PROCESSOR: Race = Race { ours: 8.4, theirs: 11.3 }
 
 /// Whether `a` is clearly less than `b`: a few percent is a tie on a busy PC.
 pub fn clearly(a: f64, b: f64) -> bool { a * 1.15 < b }

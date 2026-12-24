@@ -42,7 +42,8 @@ Compared with fframes 1.5.0 (`71b9259`). A box is ticked when it works and has a
 - [ ] macOS: the settings are there, nobody has built it yet
 
 **The graphics card**
-- [x] Encoding, and drawing whole frames on NVIDIA cards: shapes, text, gradients, pictures, footage, groups, clips, masks, blend modes
+- [x] Encoding H.264 and H.265 on NVIDIA cards without copying frames back. AV1 is built in, but nobody has tried it on a card that can
+- [x] Drawing whole frames on NVIDIA cards: shapes, text, gradients, pictures, footage, groups, clips, masks, blend modes
 - [x] SVG and CSS filters on the card
 - [ ] Drawing on cards that are not NVIDIA's (fframes uses Vulkan)
 

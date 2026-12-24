@@ -1,0 +1,100 @@
+/// The encoder on the card and the file it is written into. Without such a card only the file is checked.
+namespace bloodyframes
+
+test "the units of a stream are found, whatever stands between them" {
+    // Marks of three and four bytes, a unit with zeros inside, and zeros at the end.
+    let s: Vec<u8> = [0u8, 0u8, 0u8, 1u8, 7u8, 9u8, 0u8, 0u8, 1u8, 8u8, 0u8, 0u8, 3u8, 1u8, 0u8, 0u8, 0u8, 1u8, 5u8, 1u8, 0u8, 0u8]
+    let units = nal_units(s.view_of())
+    assert units.len() == 3
+    assert units[0].0 == 4 && units[0].1 == 6
+    assert units[1].0 == 9 && units[1].1 == 14
+    assert units[2].0 == 18 && units[2].1 == 20
+    assert nal_units(s.view_of()[4..6]).len() == 0
+    // An empty mark, one of three bytes with its length, and one that goes on to the end.
+    let a: Vec<u8> = [0x12u8, 0u8, 0x0Au8, 2u8, 1u8, 2u8, 0x30u8, 4u8]
+    let parts = av1_units(a.view_of())
+    assert parts.len() == 3
+    assert parts[1].0 == 2 && parts[1].1 == 6
+    assert parts[2].0 == 6 && parts[2].1 == 8
+}
+
+test "bitrates are read as FFmpeg reads them" {
+    assert bits_of("8M") == 8000000u32
+    assert bits_of("1.5M") == 1500000u32
+    assert bits_of("900k") == 900000u32
+    assert bits_of("64000") == 64000u32
+    for odd in ["", "fast", "1Mi", "-3M", "99999M"] { assert bits_of(odd) == 0u32 }
+}
+
+/// Which frames of a film with numbered frames are not the ones they should be.
+priv fn misplaced(m: Media, file: str, frames: u64, shown: |u64| -> u64) -> str needs { MediaSys, std.sys.Process, std.sys.Fs } {
+    let clips = Clips.new()
+    let wrong = ""
+    for n in 0..frames {
+        let got = try { clips.picture(m, "$file#t=${n.to_f64() / 30.0}&w=256")? } catch { SceneError { message } => { wrong.push(message); .None } }
+        match got { .Some(f) => { let k = frame_number(f.pixels, 256); if k != shown(n) { wrong.push(" $n shows $k;") } }, .None => wrong.push(" $n missing;") }
+    }
+    clips.close()
+    wrong
+}
+
+test "AV1 is written so that it can be read" {
+    provide { MediaSys, std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer leave(move dir)
+        let at = dir.path().clone()
+        if have_ffmpeg() && make_numbered("$at/n.ivf", "30", 40, ["-c:v", "libaom-av1", "-cpu-used", "8", "-g", "15", "-crf", "20"]) {
+            let s: Vec<u8> = std.sys.Fs.read("$at/n.ivf")?
+            let film = FilmFile.create("$at/n.mp4", .Av1, 0)?
+            let head: Vec<u8> = []
+            let from: u64 = 32
+            let n: u64 = 0
+            while from + 12 <= s.len() {
+                let to = from + 12 + std.bytes.load_u32_le(s.view_of(), from).to_u64()
+                if n == 0 { for b in s.view_of()[from + 12..to] { head.push(b) } }
+                film.add(s.view_of()[from + 12..to], n, n % 15 == 0) catch { _ => { break } }
+                n += 1
+                from = to
+            }
+            film.finish(.Some(FilmHead { width: 256, height: 32, fps: 30, matrix: .Bt601, head }))?
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            assert n == 40
+            assert m.clip("n.mp4")?.frames() == 40
+            assert misplaced(m, "n.mp4", 40) { k => k } == ""
+        } else { std.sys.Stdio.eprintln("NOT CHECKED: this ffmpeg cannot make AV1") }
+    }
+}
+
+test "the encoder on the card gets every frame in its place, also those that stay the same" {
+    provide { MediaSys, SceneSys, GpuSys, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer leave(move dir)
+        let at = dir.path().clone()
+        if card_encodes("h264_nvenc", 256, 160) && have_ffmpeg() && have_blood() {
+            assert make_numbered("$at/n.mp4", "30", 150, ["-c:v", "libx264", "-g", "60", "-bf", "3", "-qp", "5"])
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            let scene = loadable(scene_file(dir, "scene.blood", ORDER_SCENE.replace("height: 32", "height: 160"))?, m)?
+            for (codec, matrix, gpu) in [("h264_nvenc", YuvMatrix.Bt601, true), ("hevc_nvenc", YuvMatrix.Bt709, true), ("h264_nvenc", YuvMatrix.Bt709, false)] {
+                // The picture stands still from frame 140 on, and frame 160 is a mistake.
+                for (first, frames) in [(0u64, 160u64), (110u64, 90u64)] {
+                    let e = Export { width: 256, height: 160, fps: 30, first, frames, media: at.clone(), jobs: 6, nvenc: true, gpu, codec: codec.clone(), matrix }
+                    let r = recipe_for(e, "$at/out.mp4")?
+                    let encoder = film_encoder(e, r, 6)
+                    assert encoder != 0
+                    std.sys.Fs.make_dir_all("$at/parts")?
+                    let done = std.sync.Atomic.new(0u64)
+                    let said = ""
+                    let whole = export_with(e, r, scene, Fonts { list: [] }, "$at/parts", "$at/out.mp4", done, 6, encoder) catch { SceneError { message } => { said = message.clone(); false }, std.sys.IoError { path, .. } => { said = path.clone(); false } }
+                    GpuSys.encoder_close(encoder)
+                    if first > 0 { assert said.contains("frame 160"); continue }
+                    assert said == ""
+                    assert whole
+                    assert m.clip("out.mp4")?.frames() == 160
+                    assert misplaced(m, "out.mp4", 160) { k => if k < 140 { order_shown(k) } else { 0 } } == ""
+                }
+            }
+        }
+    }
+}

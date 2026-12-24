@@ -198,14 +198,30 @@ K bf_footage(u32 *restrict out, const u8 *restrict yuv, u32 w, u32 h, u32 hd) {
 }
 
 // Same weights and chroma siting as yuv.blood.
+static inline int red(u32 p) { return p & 255; }
+static inline int green(u32 p) { return p >> 8 & 255; }
+static inline int blue(u32 p) { return p >> 16 & 255; }
+static inline u8 luma(u32 p, u32 hd) { return (u8)(16 + (((hd ? 47 : 66) * red(p) + (hd ? 157 : 129) * green(p) + (hd ? 16 : 25) * blue(p) + 128) >> 8)); }
+static inline u8 blueness(u32 p, u32 hd) { return (u8)(128 + ((112 * blue(p) - (hd ? 26 : 38) * red(p) - (hd ? 86 : 74) * green(p)) >> 8)); }
+static inline u8 redness(u32 p, u32 hd) { return (u8)(128 + ((112 * red(p) - (hd ? 102 : 94) * green(p) - (hd ? 10 : 18) * blue(p)) >> 8)); }
 K bf_yuv(const u32 *restrict img, u8 *restrict out, u32 w, u32 h, u32 hd) {
     u32 px = PX, py = PY;
     if (px >= w || py >= h) return;
     u32 p = img[py * w + px];
-    int r = p & 255, g = p >> 8 & 255, b = p >> 16 & 255;
-    out[py * w + px] = (u8)(16 + (((hd ? 47 : 66) * r + (hd ? 157 : 129) * g + (hd ? 16 : 25) * b + 128) >> 8));
+    out[py * w + px] = luma(p, hd);
     if ((px | py) & 1) return;
     u32 cw = w / 2, at = w * h + (py / 2) * cw + px / 2;
-    out[at] = (u8)(128 + ((112 * b - (hd ? 26 : 38) * r - (hd ? 86 : 74) * g) >> 8));
-    out[at + cw * (h / 2)] = (u8)(128 + ((112 * r - (hd ? 102 : 94) * g - (hd ? 10 : 18) * b) >> 8));
+    out[at] = blueness(p, hd);
+    out[at + cw * (h / 2)] = redness(p, hd);
+}
+// The same as the encoder on the card wants it: rows `pitch` bytes apart, and both colour differences side by side.
+K bf_nv12(const u32 *restrict img, u8 *restrict out, u32 w, u32 h, u32 pitch, u32 hd) {
+    u32 px = PX, py = PY;
+    if (px >= w || py >= h) return;
+    u32 p = img[py * w + px];
+    out[py * pitch + px] = luma(p, hd);
+    if ((px | py) & 1) return;
+    u32 at = (h + py / 2) * pitch + px;
+    out[at] = blueness(p, hd);
+    out[at + 1] = redness(p, hd);
 }

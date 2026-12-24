@@ -1,0 +1,327 @@
+/// Encoded frames to an MP4 file without FFmpeg, which then only has to copy them. Raw H.264 and H.265 do not say when a
+/// frame is shown, and with B-frames they come in another order; here every frame has its exact time.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+pub enum Coded { H264, H265, Av1 }
+
+/// A film being written. The frames follow each other in one block, and the tables that find them come at the end.
+pub linear struct FilmFile {
+    priv fd: std.os.Fd,
+    priv coded: Coded,
+    /// What is not in the file yet, and how much is.
+    priv waiting: std.bytes.Bytes,
+    priv written: u64,
+    priv sizes: Vec<u32>,
+    /// How many frames after its turn in the file each frame is shown, counted from the earliest possible.
+    priv shifts: Vec<u32>,
+    /// The key frames, counted from 1.
+    priv keys: Vec<u32>,
+    priv delay: u64,
+}
+
+/// What the file says about the whole film. `head` are the parameter sets as the encoder gives them.
+pub struct FilmHead { pub width: u64, pub height: u64, pub fps: u64, pub matrix: YuvMatrix, pub head: Vec<u8> }
+
+/// Where the block with the frames begins, and where its first frame.
+priv const FILM_BLOCK: u64 = 32
+priv const FILM_FRAMES: u64 = 48
+
+/// `delay` is how many frames later than shown a frame may come out of the encoder.
+pub fn FilmFile.create(path: str, coded: Coded, delay: u64) -> FilmFile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(1 << 20)
+    let at = box_open(mut b, "ftyp")
+    b.push_str("isom")
+    b.push_u32_be(512u32)
+    b.push_str("isomiso2avc1mp41")
+    box_close(mut b, at)
+    // The length of the block follows when it is known.
+    b.push_u32_be(1u32)
+    b.push_str("mdat")
+    b.push_u64_be(0)
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+    FilmFile { fd: move fd, coded, waiting: move b, written: 0, sizes: [], shifts: [], keys: [], delay }
+}
+
+/// Appends the next frame as it left the encoder. `shown` is its place in the film.
+pub fn FilmFile.add(mut f: FilmFile, packet: [u8], shown: u64, key: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let before = f.waiting.len()
+    if f.coded is .Av1 {
+        for (from, to) in av1_units(packet) {
+            // Marks between frames and padding have no place in a file.
+            let kind = packet[from] >> 3u8 & 15u8
+            if kind != 2u8 && kind != 15u8 { f.waiting.push_bytes(packet[from..to]) }
+        }
+    } else {
+        for (from, to) in nal_units(packet) {
+            if f.coded is .H265 && is_head(packet[from]) { continue }
+            f.waiting.push_u32_be((to - from).to_u32())
+            f.waiting.push_bytes(packet[from..to])
+        }
+    }
+    f.sizes.push((f.waiting.len() - before).to_u32())
+    let turn = f.sizes.len() - 1
+    f.shifts.push((if shown + f.delay > turn { shown + f.delay - turn } else { 0 }).to_u32())
+    if key { f.keys.push(f.sizes.len().to_u32()) }
+    if f.waiting.len() >= 1 << 20 { film_flush(mut f)? }
+}
+
+priv fn film_flush(mut f: FilmFile) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(f.fd, f.waiting.view_of())?
+    f.written += f.waiting.len()
+    f.waiting.clear()
+}
+
+/// Writes the tables and closes the file. Without `about` it is only closed.
+pub fn FilmFile.finish(move f: FilmFile, about: Option<FilmHead>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let wrong: Option<std.sys.IoError> = .None
+    if about is .Some(h) {
+        try {
+            let end = f.written + f.waiting.len()
+            film_index(mut f, h)
+            film_flush(mut f)?
+            let size = std.bytes.Bytes.new()
+            size.push_u64_be(end - FILM_BLOCK)
+            let _ = std.sys.Fs.write_at(f.fd, FILM_BLOCK + 8, size.view_of())?
+        } catch { std.sys.IoError { path, kind } => { wrong = .Some(std.sys.io(kind, path)) } }
+    }
+    let FilmFile { fd, coded: _, waiting: _, written: _, sizes: _, shifts: _, keys: _, delay: _ } = move f
+    std.sys.Fs.close_quiet(move fd)
+    if wrong is .Some(x) { fail std.sys.io(x.kind, x.path) }
+}
+
+/// Opens a box; `box_close` fills in its length.
+priv fn box_open(mut b: std.bytes.Bytes, name: str) -> u64 { let at = b.len(); b.push_u32_be(0u32); b.push_str(name); at }
+/// One that begins with a version and flags.
+priv fn box_full(mut b: std.bytes.Bytes, name: str, flags: u32) -> u64 { let at = box_open(mut b, name); b.push_u32_be(flags); at }
+priv fn box_close(mut b: std.bytes.Bytes, at: u64) { b.put_u32_be(at, (b.len() - at).to_u32()) }
+priv fn push_words(mut b: std.bytes.Bytes, words: Vec<u32>) { for x in words { b.push_u32_be(x) } }
+
+priv fn film_index(mut f: FilmFile, h: FilmHead) {
+    let count = f.sizes.len()
+    // Steps of a second, so that each frame lasts a whole number of them.
+    let rate = h.fps
+    while rate < 10000 { rate *= 2 }
+    let step = (rate / h.fps).to_u32()
+    let length = (count * (rate / h.fps)).to_u32()
+    let whole = box_open(mut f.waiting, "moov")
+    let straight: Vec<u32> = [65536u32, 0u32, 0u32, 0u32, 65536u32, 0u32, 0u32, 0u32, 1073741824u32]
+    let at = box_full(mut f.waiting, "mvhd", 0u32)
+    push_words(mut f.waiting, [0u32, 0u32, rate.to_u32(), length, 65536u32, 16777216u32, 0u32, 0u32])
+    push_words(mut f.waiting, straight)
+    push_words(mut f.waiting, [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 2u32])
+    box_close(mut f.waiting, at)
+    let track = box_open(mut f.waiting, "trak")
+    at = box_full(mut f.waiting, "tkhd", 3u32)
+    push_words(mut f.waiting, [0u32, 0u32, 1u32, 0u32, length, 0u32, 0u32, 0u32, 0u32])
+    push_words(mut f.waiting, straight)
+    push_words(mut f.waiting, [h.width.to_u32() << 16u32, h.height.to_u32() << 16u32])
+    box_close(mut f.waiting, at)
+    // The film begins with the first frame shown and not with the head start the encoder needed.
+    let edits = box_open(mut f.waiting, "edts")
+    at = box_full(mut f.waiting, "elst", 0u32)
+    push_words(mut f.waiting, [1u32, length, f.delay.to_u32() * step, 65536u32])
+    box_close(mut f.waiting, at)
+    box_close(mut f.waiting, edits)
+    let media = box_open(mut f.waiting, "mdia")
+    at = box_full(mut f.waiting, "mdhd", 0u32)
+    // The language is not known.
+    push_words(mut f.waiting, [0u32, 0u32, rate.to_u32(), length, 0x55C4_0000u32])
+    box_close(mut f.waiting, at)
+    at = box_full(mut f.waiting, "hdlr", 0u32)
+    f.waiting.push_u32_be(0u32)
+    f.waiting.push_str("vide")
+    push_words(mut f.waiting, [0u32, 0u32, 0u32])
+    f.waiting.push_byte(0u8)
+    box_close(mut f.waiting, at)
+    let info = box_open(mut f.waiting, "minf")
+    at = box_full(mut f.waiting, "vmhd", 1u32)
+    push_words(mut f.waiting, [0u32, 0u32])
+    box_close(mut f.waiting, at)
+    let place = box_open(mut f.waiting, "dinf")
+    at = box_full(mut f.waiting, "dref", 0u32)
+    f.waiting.push_u32_be(1u32)
+    // The frames are in this file.
+    let here = box_full(mut f.waiting, "url ", 1u32)
+    box_close(mut f.waiting, here)
+    box_close(mut f.waiting, at)
+    box_close(mut f.waiting, place)
+    let tables = box_open(mut f.waiting, "stbl")
+    at = box_full(mut f.waiting, "stsd", 0u32)
+    f.waiting.push_u32_be(1u32)
+    film_kind(mut f.waiting, f.coded, h)
+    box_close(mut f.waiting, at)
+    at = box_full(mut f.waiting, "stts", 0u32)
+    push_words(mut f.waiting, [1u32, count.to_u32(), step])
+    box_close(mut f.waiting, at)
+    at = box_full(mut f.waiting, "stss", 0u32)
+    f.waiting.push_u32_be(f.keys.len().to_u32())
+    push_words(mut f.waiting, f.keys)
+    box_close(mut f.waiting, at)
+    if f.delay > 0 {
+        at = box_full(mut f.waiting, "ctts", 0u32)
+        f.waiting.push_u32_be(count.to_u32())
+        for s in f.shifts { f.waiting.push_u32_be(1u32); f.waiting.push_u32_be(s * step) }
+        box_close(mut f.waiting, at)
+    }
+    at = box_full(mut f.waiting, "stsc", 0u32)
+    push_words(mut f.waiting, [1u32, 1u32, count.to_u32(), 1u32])
+    box_close(mut f.waiting, at)
+    at = box_full(mut f.waiting, "stsz", 0u32)
+    push_words(mut f.waiting, [0u32, count.to_u32()])
+    push_words(mut f.waiting, f.sizes)
+    box_close(mut f.waiting, at)
+    at = box_full(mut f.waiting, "stco", 0u32)
+    push_words(mut f.waiting, [1u32, FILM_FRAMES.to_u32()])
+    box_close(mut f.waiting, at)
+    for open in [tables, info, media, track, whole] { box_close(mut f.waiting, open) }
+}
+
+/// The box that says how the frames are encoded.
+priv fn film_kind(mut b: std.bytes.Bytes, coded: Coded, h: FilmHead) {
+    let whole = box_open(mut b, match coded { .H264 => "avc1", .H265 => "hvc1", .Av1 => "av01" })
+    push_words(mut b, [0u32, 1u32, 0u32, 0u32, 0u32, 0u32])
+    push_words(mut b, [(h.width << 16 | h.height).to_u32(), 0x48_0000u32, 0x48_0000u32, 0u32, 65536u32])
+    // No name, 24 bits a pixel.
+    for _ in 0..30 { b.push_byte(0u8) }
+    b.push_u32_be(0x18_FFFFu32)
+    let head = h.head.view_of()
+    match coded {
+        .H264 => h264_head(mut b, head),
+        .H265 => h265_head(mut b, head),
+        .Av1 => av1_head(mut b, head),
+    }
+    let colors = box_open(mut b, "colr")
+    b.push_str("nclx")
+    let hd = h.matrix is .Bt709
+    for x in [if hd { 1u16 } else { 2u16 }, if hd { 1u16 } else { 2u16 }, if hd { 1u16 } else { 6u16 }] { b.push_u16_be(x) }
+    b.push_byte(0u8)
+    box_close(mut b, colors)
+    box_close(mut b, whole)
+}
+
+/// From where to where the units of an H.264 or H.265 stream go, without the marks before them.
+priv fn nal_units(s: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let open = false
+    let i: u64 = 2
+    while i < s.len {
+        // Most bytes are larger than 1 and rule out a mark at three places at once.
+        if s[i] > 1u8 { i += 3; continue }
+        if s[i] == 1u8 && s[i - 1] == 0u8 && s[i - 2] == 0u8 {
+            if open { out.push((from, nal_end(s, from, i - 2))) }
+            from = i + 1
+            open = true
+            i += 3
+            continue
+        }
+        i += 1
+    }
+    if open { out.push((from, nal_end(s, from, s.len))) }
+    out
+}
+
+/// Zeros after a unit belong to the next mark.
+priv fn nal_end(s: [u8], from: u64, to: u64) -> u64 {
+    let end = to
+    while end > from && s[end - 1] == 0u8 { end -= 1 }
+    end
+}
+
+/// Whether an H.265 unit that begins with `first` is a parameter set.
+priv fn is_head(first: u8) -> bool { let kind = first >> 1u8 & 63u8; kind >= 32u8 && kind <= 34u8 }
+
+priv fn push_unit(mut b: std.bytes.Bytes, unit: [u8]) { b.push_u16_be(unit.len.to_u16()); b.push_bytes(unit) }
+
+priv fn h264_head(mut b: std.bytes.Bytes, head: [u8]) {
+    let at = box_open(mut b, "avcC")
+    let units = nal_units(head)
+    for (from, to) in units {
+        if head[from] & 31u8 != 7u8 || to - from < 4 { continue }
+        b.push_byte(1u8)
+        b.push_bytes(head[from + 1..from + 4])
+        // Lengths of four bytes, and one set of each kind.
+        b.push_byte(0xFFu8)
+        b.push_byte(0xE1u8)
+        push_unit(mut b, head[from..to])
+        break
+    }
+    for (from, to) in units { if head[from] & 31u8 == 8u8 { b.push_byte(1u8); push_unit(mut b, head[from..to]); break } }
+    // The High profile adds 4:2:0 and eight bits.
+    for x in [0xFDu8, 0xF8u8, 0xF8u8, 0u8] { b.push_byte(x) }
+    box_close(mut b, at)
+}
+
+priv fn h265_head(mut b: std.bytes.Bytes, head: [u8]) {
+    let at = box_open(mut b, "hvcC")
+    let units = nal_units(head)
+    for (from, to) in units {
+        if head[from] >> 1u8 & 63u8 != 33u8 { continue }
+        // Profile and level follow the first three bytes, once the 3s that keep marks out of the stream are gone.
+        let plain: Vec<u8> = []
+        let zeros: u64 = 0
+        for i in from..to {
+            if zeros >= 2 && head[i] == 3u8 { zeros = 0; continue }
+            zeros = if head[i] == 0u8 { zeros + 1 } else { 0 }
+            plain.push(head[i])
+        }
+        if plain.len() < 15 { break }
+        b.push_byte(1u8)
+        b.push_bytes(plain.view_of()[3..15])
+        for x in [0xF0u8, 0u8, 0xFCu8, 0xFDu8, 0xF8u8, 0xF8u8, 0u8, 0u8] { b.push_byte(x) }
+        let layers = (plain[2] >> 1u8 & 7u8) + 1u8
+        b.push_byte(layers << 3u8 | (plain[2] & 1u8) << 2u8 | 3u8)
+        break
+    }
+    b.push_byte(3u8)
+    for kind in [32u8, 33u8, 34u8] {
+        for (from, to) in units {
+            if head[from] >> 1u8 & 63u8 != kind { continue }
+            b.push_byte(0x80u8 | kind)
+            b.push_u16_be(1u16)
+            push_unit(mut b, head[from..to])
+            break
+        }
+    }
+    box_close(mut b, at)
+}
+
+/// From where to where the units of an AV1 stream go. Each says how long it is.
+priv fn av1_units(s: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from < s.len {
+        let i = from + (if s[from] & 4u8 != 0u8 { 2 } else { 1 })
+        let size: u64 = 0
+        if s[from] & 2u8 == 0u8 { size = s.len - std.num.min<u64>(i, s.len) } else {
+            let shift: u64 = 0
+            while i < s.len && shift < 56 {
+                size |= (s[i] & 127u8).to_u64() << shift
+                shift += 7
+                i += 1
+                if s[i - 1] < 128u8 { break }
+            }
+        }
+        let to = std.num.min<u64>(i + size, s.len)
+        out.push((from, to))
+        from = to
+    }
+    out
+}
+
+priv fn av1_head(mut b: std.bytes.Bytes, head: [u8]) {
+    let at = box_open(mut b, "av1C")
+    for (from, to) in av1_units(head) {
+        if head[from] >> 3u8 & 15u8 != 1u8 { continue }
+        // Its length takes one byte. Behind it: the profile in the first three bits, level and tier after 24.
+        let body = from + (if head[from] & 4u8 != 0u8 { 3 } else { 2 })
+        if to < body + 4 { break }
+        let level = head[body + 3] >> 3u8
+        let tier = if level > 7u8 { head[body + 3] >> 2u8 & 1u8 } else { 0u8 }
+        for x in [0x81u8, head[body] & 0xE0u8 | level, tier << 7u8 | 0x0Cu8, 0u8] { b.push_byte(x) }
+        b.push_bytes(head[from..to])
+        break
+    }
+    box_close(mut b, at)
+}

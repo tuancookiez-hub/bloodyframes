@@ -31,6 +31,9 @@ pub fn Media.forget(m: Media) needs { MediaSys, std.sys.Process } {
     m.pool.with { mut all => std.mem.replace(mut all, clip_pool()).close() }
 }
 
+/// Tells the shared decoders how many frames a second the film has, so that they leave out those of a clip that it never shows.
+pub fn Media.shown_at(m: Media, fps: u64) { m.pool.with { mut all => all.fps = fps } }
+
 /// Lets go of the shared decoders when nobody has used them since the last call, so that their files can be replaced.
 pub fn Media.rest(m: Media) needs { MediaSys, std.sys.Process } {
     m.pool.with { mut all =>

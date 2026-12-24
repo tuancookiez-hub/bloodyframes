@@ -20,12 +20,12 @@
     X(cuModuleLoadData, (void **, const void *)) X(cuModuleGetFunction, (void **, void *, const char *)) \
     X(cuMemAlloc_v2, (Dev *, size_t)) X(cuMemFree_v2, (Dev)) X(cuMemHostAlloc, (void **, size_t, unsigned)) X(cuMemFreeHost, (void *)) \
     X(cuStreamCreate, (void **, unsigned)) X(cuStreamSynchronize, (void *)) X(cuStreamDestroy_v2, (void *)) \
-    X(cuMemcpyHtoDAsync_v2, (Dev, const void *, size_t, void *)) X(cuMemcpyDtoHAsync_v2, (void *, Dev, size_t, void *)) \
+    X(cuMemcpyHtoD_v2, (Dev, const void *, size_t)) X(cuMemcpyHtoDAsync_v2, (Dev, const void *, size_t, void *)) X(cuMemcpyDtoHAsync_v2, (void *, Dev, size_t, void *)) \
     X(cuMemsetD32Async, (Dev, unsigned, size_t, void *)) \
     X(cuLaunchKernel, (void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **))
 #define DECL(n, a) static int(CALL *n) a;
 FNS(DECL)
-#define KERNELS(X) X(bf_draw) X(bf_matte) X(bf_blend) X(bf_part) X(bf_halve) X(bf_footage) X(bf_yuv)
+#define KERNELS(X) X(bf_draw) X(bf_matte) X(bf_blend) X(bf_part) X(bf_halve) X(bf_footage) X(bf_yuv) X(bf_nv12)
 #define KERNEL(n) static void *n;
 KERNELS(KERNEL)
 
@@ -33,17 +33,20 @@ KERNELS(KERNEL)
 static SRWLOCK lock = SRWLOCK_INIT;
 static void enter(void) { AcquireSRWLockExclusive(&lock); }
 static void leave(void) { ReleaseSRWLockExclusive(&lock); }
-static void *driver(void) { return (void *)LoadLibraryExA("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); }
-static void *symbol(void *lib, const char *name) { return (void *)GetProcAddress((HMODULE)lib, name); }
+void *gpu_library(const char *name) { return (void *)LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); }
+#define DRIVER "nvcuda.dll"
+void *gpu_symbol(void *lib, const char *name) { return (void *)GetProcAddress((HMODULE)lib, name); }
 #else
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static void enter(void) { pthread_mutex_lock(&lock); }
 static void leave(void) { pthread_mutex_unlock(&lock); }
-static void *driver(void) {
-    void *lib = dlopen("libcuda.so.1", RTLD_NOW);
-    return lib ? lib : dlopen("/usr/lib/wsl/lib/libcuda.so.1", RTLD_NOW);
+void *gpu_library(const char *name) {
+    char wsl[128] = "/usr/lib/wsl/lib/";
+    void *lib = dlopen(name, RTLD_NOW);
+    return lib ? lib : dlopen(strncat(wsl, name, sizeof wsl - strlen(wsl) - 1), RTLD_NOW);
 }
-static void *symbol(void *lib, const char *name) { return dlsym(lib, name); }
+#define DRIVER "libcuda.so.1"
+void *gpu_symbol(void *lib, const char *name) { return dlsym(lib, name); }
 #endif
 
 // Left for the encoder and for other programs.
@@ -86,11 +89,15 @@ static uint64_t ticks, missed, crowded;
 static struct { const char *ptx; void *module; } modules[8];
 
 static int start(void) {
-    void *lib = driver(), *mod;
+    void *lib = gpu_library(DRIVER), *mod;
     if (!lib) return 0;
-#define LOAD(n, a) if (!(n = (int(CALL *) a)symbol(lib, #n))) return 0;
+#define LOAD(n, a) if (!(n = (int(CALL *) a)gpu_symbol(lib, #n))) return 0;
     FNS(LOAD)
-    if (cuInit(0) || cuDevicePrimaryCtxRetain(&ctx, 0) || cuCtxSetCurrent(ctx) || cuModuleLoadData(&mod, bf_ptx)) return 0;
+    // Threads that wait for the card sleep meanwhile, instead of keeping a processor core busy each. Old drivers cannot do that.
+    int(CALL *flags)(int, unsigned) = (int(CALL *)(int, unsigned))gpu_symbol(lib, "cuDevicePrimaryCtxSetFlags_v2");
+    if (cuInit(0)) return 0;
+    if (flags) flags(0, 4);
+    if (cuDevicePrimaryCtxRetain(&ctx, 0) || cuCtxSetCurrent(ctx) || cuModuleLoadData(&mod, bf_ptx)) return 0;
 #define FIND(n) if (cuModuleGetFunction(&n, mod, #n)) return 0;
     KERNELS(FIND)
     size_t left, total;
@@ -191,6 +198,18 @@ static char *stage(Gpu *g, size_t n, Dev *at) {
     *at = g->lists + from;
     return g->staging + from;
 }
+
+void gpu_lock(void) { enter(); }
+void gpu_unlock(void) { leave(); }
+void *gpu_context(void) { return ready() && !cuCtxSetCurrent(ctx) ? ctx : NULL; }
+Dev gpu_memory(size_t n) {
+    enter();
+    Dev at = take(n);
+    leave();
+    return at;
+}
+void gpu_memory_free(Dev at) { cuMemFree_v2(at); }
+int gpu_write(Dev to, const void *from, size_t n) { return cuMemcpyHtoD_v2(to, from, n); }
 
 Gpu *gpu_of(uint64_t id) { return id && !cuCtxSetCurrent(ctx) ? (Gpu *)(uintptr_t)id : NULL; }
 
@@ -510,6 +529,14 @@ int32_t bf_gpu_yuv(uint64_t id, int32_t slot, uint32_t hd, uint8_t *out, size_t 
     size_t want = (size_t)w * h * 3 / 2;
     int to = n < want ? -1 : gpu_sheet_raw(g, (uint32_t)((want + 3) / 4), 1);
     return to < 0 || LATER(g, bf_yuv, w, h, g->slots[slot].at, g->slots[to].at, w, h, hd) || fetch(g, g->slots[to].at, out, want);
+}
+int gpu_nv12(Gpu *g, int slot, Dev to, uint32_t w, uint32_t h, uint32_t pitch, uint32_t hd) {
+    Slot *s = slot_of(g, slot);
+    if (!s || s->w != w || s->h != h || LATER(g, bf_nv12, w, h, s->at, to, w, h, pitch, hd) || commit(g) || cuStreamSynchronize(g->stream)) return 1;
+    // What was fetched last is older than this frame.
+    g->bytes_out = 0;
+    end_frame(g);
+    return 0;
 }
 // The frame fetched last once more.
 int32_t bf_gpu_again(uint64_t id, uint8_t *out, size_t n) {

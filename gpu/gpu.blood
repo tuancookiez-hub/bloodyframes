@@ -32,6 +32,20 @@ pub shareable extern service GpuSys {
     priv fn pixels(id: u64, slot: i32, mut out: [u8]) -> i32 = "bf_gpu_pixels";
     priv fn yuv(id: u64, slot: i32, hd: u32, mut out: [u8]) -> i32 = "bf_gpu_yuv";
     priv fn again(id: u64, mut out: [u8]) -> i32 = "bf_gpu_again";
+    /// The encoder on the card, see gpu_encode.c. Tickets stand for frames that lie there; 0 is none.
+    priv fn encoder_open(codec: u32, w: u32, h: u32, fps: u32, bitrate: u32, gop: u32, hd: u32, hands: u32) -> u64 = "bf_gpu_encoder_open";
+    priv fn encoder_close(id: u64) = "bf_gpu_encoder_close";
+    priv fn encoder_places(id: u64) -> u32 = "bf_gpu_encoder_places";
+    priv fn encoder_delay(id: u64) -> u32 = "bf_gpu_encoder_delay";
+    priv fn encoder_head(id: u64, mut out: [u8]) -> u32 = "bf_gpu_encoder_head";
+    priv fn encoder_fill(id: u64, gpu: u64, slot: i32) -> u64 = "bf_gpu_encoder_fill";
+    priv fn encoder_lift(id: u64, yuv: [u8]) -> u64 = "bf_gpu_encoder_lift";
+    priv fn encoder_again(id: u64, ticket: u64) -> i32 = "bf_gpu_encoder_again";
+    priv fn encoder_add(id: u64, ticket: u64) -> i32 = "bf_gpu_encoder_add";
+    priv fn encoder_end(id: u64) -> i32 = "bf_gpu_encoder_end";
+    priv fn encoder_ready(id: u64) -> u32 = "bf_gpu_encoder_ready";
+    priv fn encoder_wait(id: u64, mut about: [u64]) -> i32 = "bf_gpu_encoder_wait";
+    priv fn encoder_take(id: u64, mut out: [u8]) -> i32 = "bf_gpu_encoder_take";
 }
 
 @derive(Copy, Eq, Show)
@@ -63,6 +77,19 @@ pub fn gpu_frame(id: u64, mut p: Painter, mut out: [u8], matrix: YuvMatrix = .Bt
     } catch { _ => { give_up(id, mut p); fail .Failed } }
     card_next(mut p.card)
     forget(mut p)
+}
+
+/// The same into a buffer of the encoder on the card. Gives its ticket.
+priv fn gpu_to_encoder(id: u64, mut p: Painter, encoder: u64) -> u64 needs { GpuSys } fails { GpuError } {
+    let ticket: u64 = 0
+    try {
+        let slot = gpu_draw(id, mut p)?
+        ticket = GpuSys.encoder_fill(encoder, id, slot)
+        if ticket == 0 { fail GpuError.Failed }
+    } catch { _ => { give_up(id, mut p); fail .Failed } }
+    card_next(mut p.card)
+    forget(mut p)
+    ticket
 }
 
 /// The same as premultiplied RGBA.

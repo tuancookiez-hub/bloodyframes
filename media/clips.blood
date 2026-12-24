@@ -11,6 +11,8 @@ priv const NEAR: u64 = 24
 priv const MOST: u64 = 6
 /// Frames a decoder keeps when several workers share it: they ask slightly out of order.
 priv const SHARED: u64 = 40
+/// The most pixels of a clip that two threads decode fast enough.
+priv const TWO_THREADS: u64 = 1920 * 1200
 /// Bytes of frames kept while a clip plays backwards.
 priv const KEEP: u64 = 256 << 20
 
@@ -24,7 +26,8 @@ priv linear struct Reader {
     height: u64,
     /// Set when the pipe carries 4:2:0 instead of RGBA.
     plain: Option<YuvMatrix>,
-    /// The frame that comes out of the pipe next, and the one last asked for.
+    /// The frame that comes out of the pipe next, and the one last asked for. Only every `step`-th frame comes out.
+    step: u64,
     next: u64,
     last: u64,
     kept: Vec<Kept>,
@@ -33,13 +36,13 @@ priv linear struct Reader {
     used: u64,
 }
 
-pub linear struct Clips { priv files: Vec<(str, ClipIndex)>, priv readers: Vec<Reader>, priv clock: u64, priv spare: Vec<Vec<u8>>, priv raw: Vec<u8>, priv mode: Sharing, priv rested: u64 }
+pub linear struct Clips { priv files: Vec<(str, ClipIndex)>, priv readers: Vec<Reader>, priv clock: u64, priv spare: Vec<Vec<u8>>, priv raw: Vec<u8>, priv mode: Sharing, priv rested: u64, priv fps: u64, priv every: Vec<str> }
 
 /// Whose decoders these are: this worker's own, those of all workers, or a stand-in that asks the ones in `Media`.
 @derive(Copy, Eq, Show)
 priv enum Sharing { Own, Pool, Asks }
 
-pub fn Clips.new() -> Clips { Clips { files: [], readers: Vec.new_linear<Reader>(), clock: 0, spare: [], raw: [], mode: .Own, rested: 0 } }
+pub fn Clips.new() -> Clips { Clips { files: [], readers: Vec.new_linear<Reader>(), clock: 0, spare: [], raw: [], mode: .Own, rested: 0, fps: 0, every: [] } }
 
 /// Uses the decoders kept in `Media`, so that workers who draw neighbouring frames of a clip decode it once.
 pub fn Clips.shared() -> Clips { let c = Clips.new(); c.mode = .Asks; c }
@@ -50,7 +53,7 @@ priv fn clip_pool() -> Clips { let c = Clips.new(); c.mode = .Pool; c }
 pub fn Clips.reuse(mut c: Clips, move pixels: Vec<u8>) { if c.spare.len() < 4 { c.spare.push(move pixels) } }
 
 pub fn Clips.close(move c: Clips) needs { MediaSys, std.sys.Process } {
-    let Clips { files: _, readers, clock: _, spare: _, raw: _, mode: _, rested: _ } = move c
+    let Clips { files: _, readers, clock: _, spare: _, raw: _, mode: _, rested: _, fps: _, every: _ } = move c
     while readers.len() > 0 {
         let r = Vec.pop_linear<Reader>(mut readers) catch { _ => { break } }
         stop_reader(move r)
@@ -59,7 +62,7 @@ pub fn Clips.close(move c: Clips) needs { MediaSys, std.sys.Process } {
 }
 
 priv fn stop_reader(move r: Reader) needs { MediaSys, std.sys.Process } {
-    let Reader { child, file: _, width: _, height: _, plain: _, next: _, last: _, kept: _, hold: _, used: _ } = move r
+    let Reader { child, file: _, width: _, height: _, plain: _, step: _, next: _, last: _, kept: _, hold: _, used: _ } = move r
     child.abort()
 }
 
@@ -139,6 +142,15 @@ priv fn Clips.find(mut c: Clips, m: Media, want: ClipName) -> Option<(u64, u64, 
     .Some((at, frame, c.files[file].1.opaque))
 }
 
+/// How many frames of a clip go by for each of the film: 2 for a clip of 60 a second in a film of 30. 1 when it is no whole number, or
+/// when frames in between were asked for before, because the clip is slowed down or starts elsewhere.
+priv fn Clips.step_of(c: Clips, i: ClipIndex) -> u64 {
+    if c.fps == 0 || c.every.contains(i.path) { return 1 }
+    let ratio = i.fps() / c.fps.to_f64()
+    let whole = std.f64.round(ratio)
+    if whole >= 2.0 && whole <= 8.0 && std.f64.abs(ratio - whole) < 0.01 { whole.to_u64() } else { 1 }
+}
+
 /// The decoder to ask for `frame`: one that has it or is about to, else a new one.
 priv fn Clips.reader_for(mut c: Clips, m: Media, file: u64, width: u64, height: u64, frame: u64) -> u64 needs { MediaSys, std.sys.Process } fails { std.sys.IoError } {
     let (oldest, back): (u64, bool) = (0, false)
@@ -147,15 +159,19 @@ priv fn Clips.reader_for(mut c: Clips, m: Media, file: u64, width: u64, height: 
         if r.used < c.readers[oldest].used { oldest = i }
         if r.file != file || r.width != width || r.height != height { continue }
         for k in r.kept { if k.frame == frame { return i } }
-        if frame >= r.next && frame - r.next <= NEAR { return i }
+        if frame >= r.next && frame - r.next <= NEAR && (frame - r.next) % r.step == 0 { return i }
+        // Asked for a frame it leaves out: from now on none of this file is.
+        if r.step > 1 && (if frame > r.next { frame - r.next } else { r.next - frame }) % r.step != 0 && !c.every.contains(c.files[file].1.path) { c.every.push(c.files[file].1.path.clone()) }
         // One that was just ahead is playing backwards: start it early and keep what passes.
         if frame < r.last && r.last - frame <= NEAR { oldest = i; back = true; break }
     }
     let room = std.num.clamp<u64>(KEEP / (width * height * 4), 1, NEAR + 1)
     // Workers who share it do not start in order: somebody will want the frames just before this one.
     let hold = if c.mode is .Pool { std.num.clamp<u64>(KEEP / 2 / (if width == c.files[file].1.width && c.files[file].1.plain.is_some() { yuv420_len(width, height) } else { width * height * 4 }), 2, SHARED) } else { 0 }
-    let early = std.num.min<u64>(if back { room - 1 } else { hold / 2 }, frame)
-    let fresh = start_reader(m, c.files[file].1, file, width, height, frame - early)?
+    let step = if back { 1 } else { c.step_of(c.files[file].1) }
+    hold = std.num.max<u64>(std.num.min(hold, SHARED / step), std.num.min(hold, 2))
+    let early = std.num.min<u64>(if back { room - 1 } else { hold / 2 }, frame / step) * step
+    let fresh = start_reader(m, c.files[file].1, file, width, height, frame - early, step)?
     if early > 0 { fresh.last = frame }
     fresh.hold = hold
     if !back && c.readers.len() < MOST {
@@ -166,9 +182,9 @@ priv fn Clips.reader_for(mut c: Clips, m: Media, file: u64, width: u64, height: 
     oldest
 }
 
-priv fn start_reader(m: Media, i: ClipIndex, file: u64, width: u64, height: u64, frame: u64) -> Reader needs { MediaSys, std.sys.Process } fails { std.sys.IoError } {
+priv fn start_reader(m: Media, i: ClipIndex, file: u64, width: u64, height: u64, frame: u64, step: u64) -> Reader needs { MediaSys, std.sys.Process } fails { std.sys.IoError } {
     let args: Vec<str> = []
-    for a in ["-nostdin", "-loglevel", "error", "-threads", "4"] { args.push(a.clone()) }
+    for a in ["-nostdin", "-loglevel", "error", "-threads", if i.width * i.height <= TWO_THREADS { "2" } else { "4" }] { args.push(a.clone()) }
     if i.decoder != "" { args.push("-c:v"); args.push(i.decoder.clone()) }
     let seek = i.seekable && frame > 0
     if seek { args.push("-ss"); args.push("${cut_before(i, frame)}") }
@@ -176,10 +192,11 @@ priv fn start_reader(m: Media, i: ClipIndex, file: u64, width: u64, height: u64,
     args.push(i.path.clone())
     let plain = if width == i.width && height == i.height { i.plain } else { Option<YuvMatrix>.None }
     let filter = if plain is .Some(_) { "format=yuv420p" } else { "scale=$width:$height:flags=bicubic+accurate_rnd+full_chroma_int${i.matrix},format=rgba" }
+    if step > 1 { filter = "select=not(mod(n\\,$step)),$filter" }
     if !seek && frame > 0 { filter = "trim=start_frame=$frame,$filter" }
     for a in ["-map", "0:V:0", "-vf", filter, "-fps_mode", "passthrough", "-f", "rawvideo", "-"] { args.push(a.clone()) }
     let child = Tool.start(m.ffmpeg, args, false)?
-    Reader { child: move child, file, width, height, plain, next: frame, last: frame, kept: [], hold: 0, used: 0 }
+    Reader { child: move child, file, width, height, plain, step, next: frame, last: frame, kept: [], hold: 0, used: 0 }
 }
 
 /// Makes `v` a copy of `from`, in the memory it has when that is enough.
@@ -218,7 +235,7 @@ priv fn reach_frame(mut r: Reader, frame: u64) -> u64 needs { MediaSys, std.sys.
         if raw.len() != size { raw.clear(); raw.resize_u8(size, 0u8) }
         if r.child.read(mut raw.slice_mut(0, size)) < size { fail std.sys.io(.Invalid, "ffmpeg") }
         let now = r.next
-        r.next += 1
+        r.next += r.step
         if now == frame || backwards || r.hold > 0 { r.kept.push(Kept { frame: now, pixels: move raw }) } else { old = move raw }
         if now == frame {
             r.last = frame

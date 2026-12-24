@@ -11,7 +11,7 @@
 sound and saves an MP4.
 
 It is a rewrite of [fframes](https://github.com/dmtrKovalenko/fframes) in the [Blood](https://blood-lang.org) language: there the engine and
-the scenes are Rust, here both are Blood. **On our test film it exports 2.4 times as fast with an NVIDIA card and 1.4 times without one.**
+the scenes are Rust, here both are Blood. **On our test film it exports 2.5 times as fast with an NVIDIA card and 1.4 times without one.**
 fframes still [does some things this cannot](#bloodyframes-or-fframes).
 
 Early work, made and tested on Windows. An independent project, not affiliated with the Blood or fframes teams.
@@ -40,10 +40,10 @@ This film, the banner and the other pictures on this page are made with bloodyfr
 
 | The same film | bloodyframes, card | fframes, card | bloodyframes, x264 | fframes, x264 |
 |---|---|---|---|---|
-| Seconds to export | **3.3** | 8.0 | **9.8** | 13.3 |
-| Seconds of processor time | 16.4 | **14.8** | **65.3** | 90.0 |
-| Most memory | **1.4 GB** | 1.7 GB | **2.3 GB** | 3.1 GB |
-| Most memory of the card | **0.9 GB** | 1.7 GB | - | - |
+| Seconds to export | **2.9** | 7.2 | **8.4** | 11.3 |
+| Seconds of processor time | **9.1** | 13.1 | **65.0** | 90.3 |
+| Most memory | **0.9 GB** | 1.7 GB | **2.3 GB** | 3.1 GB |
+| Most memory of the card | **0.7 GB** | 1.7 GB | - | - |
 | Size of the file | 15.4 MB | **12.5 MB** | **5.2 MB** | 6.2 MB |
 | Quality after encoding (PSNR, higher is better) | **58.2 dB** | 53.3 dB | **52.8 dB** | 51.4 dB |
 
@@ -281,9 +281,11 @@ Then make the film and tell me where it is:
 - **Your scene becomes a small library,** which `bf.exe` loads. After a change only the scene is compiled, not the renderer.
 - **It runs on a thread of its own.** A scene that never ends is given up after 10 seconds or 2 GB, and the preview goes on with your next save.
 - **SVG is what passes between a scene and the renderer,** so you can write what you already know.
-- **With an NVIDIA card, whole frames are drawn there,** filters included. A frame the card cannot draw is drawn by the processor, and
-  `--draw processor` keeps everything off the card. `preview`, `still` and `strip` use the processor.
-- **Workers draw frames at the same time, and one FFmpeg encodes them in order.** Clips are opened before the film reaches them.
+- **With an NVIDIA card, finished frames never leave it.** The card draws them, filters included, and encodes them. FFmpeg reads clips and joins
+  picture and sound. A frame the card cannot draw is drawn by the processor, and `--draw processor` keeps all drawing off the card. When its
+  encoder is busy, or the driver is older than October 2022, FFmpeg encodes. `preview`, `still` and `strip` use the processor.
+- **Workers draw frames at the same time, and one encoder takes them in order.** Clips are opened before the film reaches them, and frames of a
+  clip that the film never shows are left out.
 
 ## Limits
 

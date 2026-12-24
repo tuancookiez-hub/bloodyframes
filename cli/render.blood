@@ -57,7 +57,7 @@ priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio
     let k = a.number("scale", if a.has("draft") { 0.5 } else { 1.0 })?
     let (w, h) = (even(info.width, k), even(info.height, k))
     if encoder == "nvenc" && on_card == "" { fail SceneError { message: "The card cannot encode this kind of file. Leave out --encoder." } }
-    let nvenc = encoder == "nvenc" || (encoder == "auto" && on_card != "" && can_nvenc(ffmpeg, on_card))
+    let nvenc = encoder == "nvenc" || (encoder == "auto" && on_card != "" && (card_encodes(on_card, w, h) || can_nvenc(ffmpeg, on_card)))
     // Films encoded on the card are drawn there too, unless asked otherwise.
     if draw == "card" && !gpu_there() { fail SceneError { message: "There is no NVIDIA card to draw on. Leave out --draw." } }
     let card = draw == "card" || (draw == "auto" && nvenc && gpu_there())

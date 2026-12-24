@@ -161,7 +161,8 @@ priv fn encoder_args(e: Export, r: Recipe) -> Vec<str> {
 /// Everything a worker holds on to between segments.
 /// `last` is the markup of the frame drawn last. `card` is 0 for a worker that draws on the processor, and `by_card` tells
 /// who drew the last frame.
-priv linear struct Worker { film: Film, fonts: Fonts, clips: Clips, painter: Painter, last: str, card: u64, by_card: bool }
+/// `ticket` is where the last frame lies in a buffer of the encoder on the card.
+priv linear struct Worker { film: Film, fonts: Fonts, clips: Clips, painter: Painter, last: str, card: u64, by_card: bool, ticket: u64 }
 
 /// Draws what is recorded, or with `fresh` false gives the frame before once more, in `out` as the encoder takes it.
 priv fn finish_frame(e: Export, r: Recipe, mut w: Worker, fresh: bool, mut out: Vec<u8>) needs { GpuSys } {
@@ -221,10 +222,13 @@ priv fn export_segment(e: Export, r: Recipe, n: u64, path: str, mut w: Worker, m
     if ended != "" { fail std.sys.io(.Invalid, "$path: $ended") }
 }
 
+/// A finished frame: a picture, or the ticket of one that stays on the card. Neither means that its worker failed.
+priv struct Drawn { picture: Vec<u8>, ticket: u64 }
+
 /// The way from the workers to the one encoder.
 priv linear struct Belt {
-    /// Frame `n` waits in place `n % places`. An empty picture means that its worker failed.
-    places: Vec<std.sync.Channel<Vec<u8>>>,
+    /// Frame `n` waits in place `n % places`.
+    places: Vec<std.sync.Channel<Drawn>>,
     /// Memory of written frames, for the next ones.
     used: std.sync.Channel<Vec<u8>>,
     /// One for every frame that may be begun. A place is always empty by the time its next frame is begun.
@@ -234,8 +238,8 @@ priv linear struct Belt {
 }
 
 priv fn Belt.new(places: u64) -> Belt {
-    let b = Belt { places: Vec.new_linear<std.sync.Channel<Vec<u8>>>(), used: std.sync.Channel.unbounded<Vec<u8>>(), free: std.sync.Semaphore.new(places), begun: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
-    for _ in 0..places { Vec.push_linear<std.sync.Channel<Vec<u8>>>(mut b.places, std.sync.Channel.new<Vec<u8>>(1)) }
+    let b = Belt { places: Vec.new_linear<std.sync.Channel<Drawn>>(), used: std.sync.Channel.unbounded<Vec<u8>>(), free: std.sync.Semaphore.new(places), begun: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
+    for _ in 0..places { Vec.push_linear<std.sync.Channel<Drawn>>(mut b.places, std.sync.Channel.new<Drawn>(1)) }
     b
 }
 
@@ -257,7 +261,7 @@ priv fn encoder_lane(e: Export, r: Recipe, path: str, b: Belt, done: std.sync.At
     args.push(path.clone())
     let child = Tool.start(e.ffmpeg, args, true) catch { _ => { b.halt(); return "Could not write or encode $path" } }
     for n in 0..e.frames {
-        let frame = b.places[n % b.places.len()].recv() catch { _ => [] }
+        let Drawn { picture: frame, ticket: _ } = b.places[n % b.places.len()].recv() catch { _ => Drawn { picture: [], ticket: 0 } }
         // The worker that failed says why.
         if frame.len() == 0 { break }
         if !child.write(frame.view_of()) { break }
@@ -270,19 +274,131 @@ priv fn encoder_lane(e: Export, r: Recipe, path: str, b: Belt, done: std.sync.At
     if ended == "" { "" } else { "Could not write or encode $path: $ended" }
 }
 
-/// Draws whichever frame is next until none is left. Returns what went wrong, or nothing.
-priv fn drawing_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, b: Belt) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, SceneSys } {
+/// What a lane says when the encoder on the card fails. The film is then begun again with FFmpeg's.
+priv const CARD_LOST: str = "The encoder on the graphics card failed"
+
+/// The encoder on the card for this film, or 0 when FFmpeg has to encode it: for other settings than the usual ones,
+/// without such a card, with an old driver, or when the card has no room.
+priv fn film_encoder(e: Export, r: Recipe, hands: u64) -> u64 needs { GpuSys } {
+    let rate = bits_of(e.bitrate)
+    let kind = match r.codec { "h264_nvenc" => 0u32, "hevc_nvenc" => 1u32, "av1_nvenc" => 2u32, _ => { return 0 } }
+    if !planar(r) || e.alpha || e.options.len() > 0 || rate == 0 { return 0 }
+    GpuSys.encoder_open(kind, e.width.to_u32(), e.height.to_u32(), e.fps.to_u32(), rate, e.segment.to_u32(), if e.matrix is .Bt709 { 1u32 } else { 0u32 }, hands.to_u32())
+}
+
+/// Whether the card can encode a film like this without FFmpeg.
+pub fn card_encodes(codec: str, w: u64, h: u64) -> bool needs { GpuSys } {
+    let e = Export { width: w, height: h, fps: 30, first: 0, frames: 1 }
+    let id = film_encoder(e, Recipe { codec: codec.clone(), format: "yuv420p", part: "mp4", bitrate: true, again: [], audio: "" }, 1)
+    if id == 0 { return false }
+    GpuSys.encoder_close(id)
+    true
+}
+
+/// `8M`, `800k` or a plain number as bits in a second. 0 for anything else.
+priv fn bits_of(rate: str) -> u32 {
+    if rate == "" { return 0u32 }
+    let times = if rate.ends_with("M") { 1000000.0 } else if rate.ends_with("k") || rate.ends_with("K") { 1000.0 } else { 1.0 }
+    let digits = if times > 1.0 { rate[0..rate.len() - 1] } else { rate[0..rate.len()] }
+    let bits = (std.num.parse_f64(digits) ?? 0.0) * times
+    if bits >= 1.0 && bits < 2000000000.0 { bits.to_u32() } else { 0u32 }
+}
+
+/// Lets the card encode what lies in its buffers and writes it into the file at `path`. Returns what went wrong, or nothing.
+priv fn card_lane(e: Export, r: Recipe, encoder: u64, path: str, b: Belt, done: std.sync.Atomic<u64>) -> str needs { GpuSys, std.sys.Fs } {
+    let wrong = ""
+    try {
+        let coded = match r.codec { "hevc_nvenc" => Coded.H265, "av1_nvenc" => Coded.Av1, _ => Coded.H264 }
+        // AV1 hides frames that are shown later inside others, so that they leave in order.
+        let film = FilmFile.create(path, coded, if coded is .Av1 { 0 } else { GpuSys.encoder_delay(encoder).to_u64() })?
+        let good = card_frames(e, encoder, mut film, b, done) catch { std.sys.IoError { .. } => false }
+        let about: Option<FilmHead> = .None
+        if good {
+            let head = Vec.filled<u8>(1024, 0u8)
+            let size = GpuSys.encoder_head(encoder, mut head.slice_mut(0, 1024)).to_u64()
+            head.truncate(size)
+            if size > 0 { about = .Some(FilmHead { width: e.width, height: e.height, fps: e.fps, matrix: e.matrix, head }) }
+        }
+        if about is .None { wrong = CARD_LOST.clone() }
+        film.finish(about)?
+    } catch { std.sys.IoError { .. } => { wrong = CARD_LOST.clone() } }
+    b.halt()
+    wrong
+}
+
+/// False when the encoder or a worker failed.
+priv fn card_frames(e: Export, encoder: u64, mut film: FilmFile, b: Belt, done: std.sync.Atomic<u64>) -> bool needs { GpuSys, std.sys.Fs } fails { std.sys.IoError } {
+    let added: u64 = 0
+    let got: u64 = 0
+    let packet: Vec<u8> = []
+    let about = Vec.filled<u64>(3, 0)
+    while got < e.frames {
+        let ready = GpuSys.encoder_ready(encoder) > 0u32
+        if added < e.frames {
+            // New frames go first, so that the card always has work. Encoded ones are collected in between.
+            let place = b.places[added % b.places.len()]
+            let next: Option<Drawn> = if ready { place.try_recv().ok() } else { try { place.recv()? } }
+            if next is .Some(d) {
+                if d.ticket == 0 || GpuSys.encoder_add(encoder, d.ticket) != 0i32 { return false }
+                added += 1
+                if added == e.frames && GpuSys.encoder_end(encoder) != 0i32 { return false }
+                continue
+            }
+            if !ready { return false }
+        }
+        if GpuSys.encoder_wait(encoder, mut about.slice_mut(0, 3)) != 0i32 { return false }
+        let size = about[0]
+        if packet.len() < size { packet.resize_u8(size, 0u8) }
+        if GpuSys.encoder_take(encoder, mut packet.slice_mut(0, size)) != 0i32 { return false }
+        film.add(packet.view_of()[0..size], about[1], about[2] == 1)?
+        b.free.release(1)
+        let _ = done.fetch_add(1, .Relaxed)
+        got += 1
+    }
+    true
+}
+
+/// Brings what is recorded into a buffer of the encoder and gives its ticket, 0 when that fails. A frame that the card
+/// cannot draw is drawn by the processor, in `yuv`.
+priv fn frame_on_card(e: Export, mut w: Worker, encoder: u64, mut yuv: Vec<u8>) -> u64 needs { GpuSys } {
+    if w.card != 0 {
+        let ticket = gpu_to_encoder(w.card, mut w.painter, encoder) catch { _ => 0 }
+        if ticket != 0 { return ticket }
+    } else if e.gpu { GpuSys.drop(0) }
+    w.painter.flush()
+    let size = yuv420_len(e.width, e.height)
+    if yuv.len() != size { yuv.clear(); yuv.resize_u8(size, 0u8) }
+    rgba_to_yuv(w.painter.canvas.pixels.view_of(), e.width, e.height, e.matrix, mut yuv.slice_mut(0, size))
+    GpuSys.encoder_lift(encoder, yuv.view_of())
+}
+
+/// Draws whichever frame is next until none is left. Returns what went wrong, or nothing. With an `encoder` the frames stay
+/// on the card.
+priv fn drawing_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, b: Belt, encoder: u64) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, SceneSys } {
     let w = open_worker(e, scene, fonts, m, Clips.shared()) catch { SceneError { message } => { fail_belt(b); return message } }
     let problem = ""
+    let yuv: Vec<u8> = []
     while true {
         b.free.acquire(1)
         if b.stop.load(.Acquire) { break }
         let n = b.begun.fetch_add(1, .AcqRel)
         if n >= e.frames { b.free.release(1); break }
         let fresh = draw_film(mut w, m, e.first + n) catch { SceneError { message } => { problem = if message.starts_with("The graphics card") || message.starts_with("Frame ") { message.clone() } else { "Frame ${e.first + n}: $message" }; false } }
-        let out: Vec<u8> = b.used.try_recv().ok() ?? []
-        if problem != "" { out = [] } else {
-            finish_frame(e, r, mut w, fresh, mut out)
+        let out = Drawn { picture: [], ticket: 0 }
+        if problem == "" && encoder != 0 {
+            // A picture that did not change is encoded once more from where it lies. Drawn over since, it has to be made again.
+            if fresh || GpuSys.encoder_again(encoder, w.ticket) != 1i32 {
+                if !fresh {
+                    w.last = ""
+                    let _ = draw_film(mut w, m, e.first + n) catch { SceneError { message } => { problem = "Frame ${e.first + n}: $message"; false } }
+                }
+                w.ticket = if problem == "" { frame_on_card(e, mut w, encoder, mut yuv) } else { 0 }
+                if problem == "" && w.ticket == 0 { problem = CARD_LOST.clone() }
+            }
+            out.ticket = w.ticket
+        } else if problem == "" {
+            out.picture = b.used.try_recv().ok() ?? []
+            finish_frame(e, r, mut w, fresh, mut out.picture)
         }
         let _ = b.places[n % b.places.len()].send(move out)
         if problem != "" { break }
@@ -335,7 +451,7 @@ priv fn fail_belt(b: Belt) {
     b.free.acquire(1)
     if b.stop.load(.Acquire) { return }
     let n = b.begun.fetch_add(1, .AcqRel)
-    let _ = b.places[n % b.places.len()].send([])
+    let _ = b.places[n % b.places.len()].send(Drawn { picture: [], ticket: 0 })
 }
 
 /// Joins `parts`, which lie in `dir`, into `out` with the mixed sound, copying the encoded frames.
@@ -344,7 +460,7 @@ priv fn join_segments(e: Export, r: Recipe, parts: Vec<str>, dir: str, out: str)
     for i in 0..parts.len() {
         list.push("file '${parts[i]}'\n")
         // Matroska rounds to a millisecond; the exact length keeps the segments from drifting.
-        if r.part == "mkv" { list.push("duration ${std.num.min<u64>(e.segment, e.frames - i * e.segment).to_f64() / e.fps.to_f64()}\n") }
+        if parts[i].ends_with(".mkv") { list.push("duration ${std.num.min<u64>(e.segment, e.frames - i * e.segment).to_f64() / e.fps.to_f64()}\n") }
     }
     std.sys.write_text("$dir/parts.txt", list)?
     let c = std.sys.command(e.ffmpeg)
@@ -424,20 +540,34 @@ pub fn export_film_counting(e: Export, scene: str, fonts: Fonts, dir: str, out: 
 @derive(Copy)
 priv enum Lane { Encode, Sound, Scout, Draw }
 
-/// One encoder, and workers that draw for it.
+/// One encoder, and workers that draw for it. The one on the card is tried first where it can do the same as FFmpeg's.
 priv fn export_in_order(e: Export, r: Recipe, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
     let hands = std.num.clamp<u64>(e.jobs, 1, std.num.max<u64>(std.tasks.Tasks.width(), 2) - 1)
+    let encoder = film_encoder(e, r, hands)
+    if encoder != 0 {
+        let whole = export_with(e, r, scene, fonts, dir, out, done, hands, encoder) catch { SceneError { message } => { GpuSys.encoder_close(encoder); fail SceneError { message } }, std.sys.IoError { path, kind } => { GpuSys.encoder_close(encoder); fail std.sys.io(kind, path) } }
+        GpuSys.encoder_close(encoder)
+        if whole { return }
+        done.store(0, .Relaxed)
+    }
+    let _ = export_with(e, r, scene, fonts, dir, out, done, hands, 0)?
+}
+
+/// Makes the film with the `encoder` on the card, or with FFmpeg's when that is 0. False when the one on the card failed and
+/// the film has to be begun again.
+priv fn export_with(e: Export, r: Recipe, scene: str, fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>, hands: u64, encoder: u64) -> bool needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
     let lanes: Vec<Lane> = [.Encode]
     if e.sound != "" { lanes.push(.Sound) }
     if scene != "" && hands > 2 { lanes.push(.Scout) }
     for _ in 0..hands { lanes.push(.Draw) }
     let media = Media.open(if e.media != "" { e.media } else { "." }, e.ffmpeg)
     defer media.close()
-    let belt = Belt.new(hands * 2)
-    let part = "film.${r.part}"
+    media.shown_at(e.fps)
+    let belt = Belt.new(if encoder != 0 { GpuSys.encoder_places(encoder).to_u64() } else { hands * 2 })
+    let part = if encoder != 0 { "film.mp4" } else { "film.${r.part}" }
     let problems = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane =>
         match lane {
-            .Encode => encoder_lane(e, r, "$dir/$part", belt, done),
+            .Encode => if encoder != 0 { card_lane(e, r, encoder, "$dir/$part", belt, done) } else { encoder_lane(e, r, "$dir/$part", belt, done) },
             .Sound => {
                 let wrong = sound_lane(e, r, media, "$dir/sound.${r.part}")
                 // Not worth drawing the rest for.
@@ -445,14 +575,16 @@ priv fn export_in_order(e: Export, r: Recipe, scene: str, fonts: Fonts, dir: str
                 wrong
             },
             .Scout => { scout_lane(e, scene, fonts, media, belt); "" },
-            .Draw => drawing_lane(e, r, scene, fonts, media, belt),
+            .Draw => drawing_lane(e, r, scene, fonts, media, belt, encoder),
         }
     }
     belt.close()
     // A broken scene also stops the encoder; the scene's own message comes from a worker.
-    for i in 1..problems.len() { if problems[i] != "" { fail SceneError { message: problems[i].clone() } } }
+    for i in 1..problems.len() { if problems[i] != "" && problems[i] != CARD_LOST { fail SceneError { message: problems[i].clone() } } }
+    if encoder != 0 { for p in problems { if p != "" { return false } } }
     if problems[0] != "" { fail SceneError { message: problems[0].clone() } }
     join_segments(Export { segment: e.frames, ..e.clone() }, r, [part], dir, out)?
+    true
 }
 
 priv fn sound_lane(e: Export, r: Recipe, m: Media, path: str) -> str needs { MediaSys, std.sys.Process, std.sys.Fs } {
@@ -492,11 +624,11 @@ priv fn open_worker(e: Export, scene: str, fonts: Fonts, m: Media, move clips: C
     // Without room on the card this worker draws on the processor.
     let card: u64 = if e.gpu { gpu_open(e.width, e.height) catch { _ => 0 } } else { 0 }
     painter.card.used = card != 0
-    Worker { film: move film, fonts: move own, clips: move clips, painter: move painter, last: "", card, by_card: false }
+    Worker { film: move film, fonts: move own, clips: move clips, painter: move painter, last: "", card, by_card: false, ticket: 0 }
 }
 
 priv fn close_worker(move w: Worker) needs { MediaSys, std.sys.Process, GpuSys, SceneSys } {
-    let Worker { film, fonts: _, clips, painter: _, last: _, card, by_card: _ } = move w
+    let Worker { film, fonts: _, clips, painter: _, last: _, card, by_card: _, ticket: _ } = move w
     if card != 0 { gpu_close(card) }
     clips.close()
     if film is .Scene { scene_id, .. } { scene_close(scene_id) }

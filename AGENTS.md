@@ -45,7 +45,8 @@ Never edit the written files by hand.
 1. `scene/build.blood` compiles the scene with the files of `kit/` into a small library. `scene/scene_run.c` loads it and asks it for frame `n`.
 2. The scene answers with SVG. `paint/tree.blood` reads it, and `paint/svg_draw.blood` records shapes on a `Painter`.
 3. `Painter.flush` draws them on the processor, `gpu/gpu.blood` on an NVIDIA card. Shaders, 3D and Lottie come in as pictures or SVG.
-4. `export/export.blood` lets several workers draw and feeds one FFmpeg in order. `preview/` and `web/` show frames instead.
+4. `export/export.blood` lets several workers draw and feeds one encoder in order. That is `gpu/gpu_encode.c` when the card can encode: frames
+   then stay on it, and `export/mp4.blood` writes what comes out. Otherwise it is an FFmpeg. `preview/` and `web/` show frames instead.
 
 A command starts in `main.blood` and lives in `cli/`. The table under [Developing](README.md#developing) says what each folder holds.
 

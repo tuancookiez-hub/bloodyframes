@@ -32,4 +32,20 @@ int gpu_launch(Gpu *g, void *kernel, uint32_t w, uint32_t h, void **args);
 // Copies `n` bytes to the card, in order with the kernels. `from` may be reused as soon as this returns.
 int gpu_put(Gpu *g, Dev to, const void *from, size_t n);
 
+// For the encoder. The context, made current for this thread, or NULL without a card.
+void *gpu_context(void);
+// A library of the driver, and a function in it.
+void *gpu_library(const char *name);
+void *gpu_symbol(void *lib, const char *name);
+// The lock that guards what workers share. Not to be held while calling anything else here.
+void gpu_lock(void);
+void gpu_unlock(void);
+// Memory of the card that belongs to no worker. 0 when there is too little left.
+Dev gpu_memory(size_t n);
+void gpu_memory_free(Dev at);
+// Copies `n` bytes to the card and waits for it.
+int gpu_write(Dev to, const void *from, size_t n);
+// Ends a frame: writes sheet `slot` to `to` as NV12 and waits until it is there.
+int gpu_nv12(Gpu *g, int slot, Dev to, uint32_t w, uint32_t h, uint32_t pitch, uint32_t hd);
+
 #endif
