@@ -65,6 +65,8 @@ pub struct Frame {
     pub height: u64,
     /// The scenes that are on screen, the later ones on top.
     priv parts: Vec<Part> = [],
+    /// The sound of the film, for `spectrum`.
+    priv audio: Vec<Track> = [],
 }
 
 /// The whole frames in `seconds`. Times a rounding error away from the next frame are that frame.

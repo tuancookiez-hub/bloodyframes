@@ -33,7 +33,7 @@ pub fn begin(film: Film, index: u64) -> Frame {
     on.retain { p => index >= p.start && index < p.end }
     // A film without scenes is one without a name.
     if film.scenes.len() == 0 { on.push(Part { name: "", start: 0, end: length(film), shared: 0, enter: .None }) }
-    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, fps: film.fps, width: film.width, height: film.height, parts: on }
+    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, fps: film.fps, width: film.width, height: film.height, parts: on, audio: film.audio.clone() }
     if f.parts.len() > 0 { turn_to(mut f, f.parts.len() - 1) }
     f
 }
@@ -73,7 +73,11 @@ priv fn mistake_in(text: str) -> str {
     while at < text.len() {
         let part = text[text[0..at].rfind("<") ?? 0..at + 3]
         // Words may say NaN; the value of an attribute may not.
-        if !part.contains(">") { return "A number in the picture is not a number: $part" }
+        if !part.contains(">") {
+            let next = if at + 3 < text.len() { text.byte(at + 3) } else { 0u8 }
+            let quote = if next == 39u8 { "'" } else if next == 34u8 { "\"" } else { "" }
+            return "A number in the picture is not a number: $part$quote"
+        }
         at = text.find_from("NaN", at + 3) ?? text.len()
     }
     ""

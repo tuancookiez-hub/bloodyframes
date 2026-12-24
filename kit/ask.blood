@@ -69,10 +69,33 @@ pub fn seconds_of(file: str) -> f64 needs { Renderer } {
     facts.seconds
 }
 
-/// How loud each pitch of a sound file is in this frame, the lowest first: `size` / 2 numbers. `size` is a power of two. The
-/// numbers are averaged over `smooth` frames before this one and after it.
+/// Past the end of every sound.
+priv const SILENT: u64 = 1000000000
+
+/// Which frame of a sound file is heard now, counted as in the film.
+priv fn Frame.heard(f: Frame, file: str) -> u64 needs { Renderer } {
+    let fps = f.fps.to_f64()
+    let now = f.film_index.to_f64() / fps
+    let known = false
+    for t in f.audio {
+        if t.file != file { continue }
+        known = true
+        if now < t.at || (t.until >= 0.0 && now >= t.until) { continue }
+        let since = (now - t.at) * t.speed
+        if t.loops {
+            let once = seconds_of(file) - t.offset
+            if once > 0.0 { since -= once * (since / once).floor() }
+        }
+        return ((t.offset + since) * fps).round().to_u64()
+    }
+    if known { SILENT } else { f.film_index }
+}
+
+/// How loud each pitch of a sound file is now, the lowest first: `size` / 2 numbers. `size` is a power of two. The numbers are
+/// averaged over `smooth` frames before this one and after it. They follow the file's track in the film's `audio`, and are 0
+/// while it does not play. A file without a track runs from the start of the film.
 pub fn Frame.spectrum(f: Frame, file: str, size: u64 = 256, smooth: u64 = 4) -> Vec<f64> needs { Renderer } {
-    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${f.index},\"fps\":${f.fps},\"size\":$size,\"smooth\":$smooth,\"window\":\"hann\"}")
+    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${f.heard(file)},\"fps\":${f.fps},\"size\":$size,\"smooth\":$smooth,\"window\":\"hann\"}")
     std.json.decode<Vec<f64>>(answer) ?? []
 }
 

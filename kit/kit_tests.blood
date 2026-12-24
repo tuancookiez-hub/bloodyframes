@@ -19,6 +19,9 @@ layer Known: Renderer {
         if question == "read data.json" { return "{\"names\":[\"a\",\"b\"],\"size\":4.5}" }
         if question == "media {\"about\":\"voice.mp3\"}" { return "{\"seconds\":2.5,\"width\":0,\"height\":0,\"fps\":0,\"sampleRate\":48000,\"channels\":2}" }
         if question.contains("\"spectrum\":\"music.mp3\"") { return "[0.5,0.25]" }
+        // Any other sound tells which of its frames was asked for.
+        let at = question.find("\"frame\":") ?? question.len()
+        if at < question.len() { return "[${question[at + 8..question.find_from(",", at) ?? question.len()]}]" }
         ""
     }
 }
@@ -114,6 +117,25 @@ test "the renderer's answers arrive as numbers, lines and values" {
     }
 }
 
+test "the bars of a sound are those that are heard, in every scene" {
+    let film = Film {
+        scenes: [Scene { name: "One", seconds: 2.0 }, Scene { name: "Two", seconds: 3.0 }],
+        audio: [
+            Track { file: "late.mp3", at: 1.0, until: 4.0, offset: 0.5, speed: 2.0 },
+            Track { file: "voice.mp3", offset: 0.5, loops: true },
+            Track { file: "hit.wav", until: 1.0 }, Track { file: "hit.wav", at: 2.0 },
+        ],
+    }
+    provide { Known } {
+        assert frame_of(film, 70).index == 10 && frame_of(film, 70).spectrum("no track.mp3") == [70.0]
+        assert frame_of(film, 75).spectrum("late.mp3") == [105.0]
+        assert frame_of(film, 10).spectrum("late.mp3") == [1000000000.0] && frame_of(film, 130).spectrum("late.mp3") == [1000000000.0]
+        // It is 2.5 seconds long, so the part that loops is 2.
+        assert frame_of(film, 75).spectrum("voice.mp3") == [30.0]
+        assert frame_of(film, 15).spectrum("hit.wav") == [15.0] && frame_of(film, 45).spectrum("hit.wav") == [1000000000.0] && frame_of(film, 75).spectrum("hit.wav") == [15.0]
+    }
+}
+
 test "sound is told in seconds of the film, and what cannot be in words" {
     let film = Film { seconds: 4.0, audio: [Track { file: "a.mp3", volume: 0.5, until: 9.0, lufs: -16.0 }, Track { file: "late.wav", at: 5.0 }, Track { file: "b.wav", at: 1.0 }] }
     provide { Known } {
@@ -125,6 +147,6 @@ test "sound is told in seconds of the film, and what cannot be in words" {
     assert trouble(Film { width: 1921 }).starts_with("The size is 1921x1080")
     assert trouble(Film { fps: 0 }).starts_with("fps is 0")
     assert mistake_in("<g x='1'/>") == "" && mistake_in("<text>NaN</text>") == ""
-    assert mistake_in("<g/><circle r='NaN'/>") == "A number in the picture is not a number: <circle r='NaN"
+    assert mistake_in("<g/><circle r='NaN'/>") == "A number in the picture is not a number: <circle r='NaN'"
     assert random(7) == random(7) && random(7) != random(8) && random(7) >= 0.0 && random(7) < 1.0
 }

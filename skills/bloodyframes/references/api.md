@@ -83,7 +83,8 @@ On the film, or on a scene, where `at` counts from the start of the scene. Field
 Effects: `normalizeLufs`, `highpass`, `lowpass`, `lowShelf`, `highShelf`, `peak`, `compress`, `width`.
 
 For a picture that follows the sound: `frame.visualizeAudioFrame({ file, sampleSize: 256, smoothLevel: 4, window: 'hann' })`
-gives 128 numbers, low notes first; `frame.audioSamples(file, 512)` gives a waveform.
+gives 128 numbers, low notes first; `frame.audioSamples(file, 512)` gives a waveform. Both count from the start of the scene, as
+the scene's own sound does. For sound of the film, ask `frame.intoGlobal()` instead of `frame`.
 
 ## Captions
 
@@ -194,7 +195,7 @@ fn title(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
   `bf.seconds_of("voice.mp3")`. `film` can use them too, so that a voice sets the length of its film.
 - **Footage:** `bf.Clip { file, at, from, to, speed, loops, width }` and `clip.href(f)` for `<image href>`; `bf.still(file, second)`.
 - **Sound:** `bf.Track { file, at, until, offset, speed, volume, pan, fade_in, fade_out, loops, voice, duck, lufs }` in `audio`.
-  `f.spectrum("music.mp3")` gives 128 numbers for a picture that follows it, low notes first.
+  `f.spectrum("music.mp3")` gives 128 numbers for what is heard of it now, low notes first.
 - **Shaders:** `bf.Shader { file: "silk.glsl" }.number("speed", 2.0).color("warm", bf.hex("#ff5b3a"))`, then `${silk.image(f)}`.
   `source` in place of `file` takes the code itself. `.input("iChannel0", "photo.jpg")` takes a picture, a clip or another shader.
 - **Colours:** `bf.hex("#dc1f3a")`, and `.mix(other, 0.5)` between two. `bf.random(seed)` is the same number for the same seed.

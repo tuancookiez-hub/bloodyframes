@@ -74,10 +74,33 @@ pub fn seconds_of(file: str) -> f64 needs { Renderer } {
     facts.seconds
 }
 
-/// How loud each pitch of a sound file is in this frame, the lowest first: `size` / 2 numbers. `size` is a power of two. The
-/// numbers are averaged over `smooth` frames before this one and after it.
+/// Past the end of every sound.
+priv const SILENT: u64 = 1000000000
+
+/// Which frame of a sound file is heard now, counted as in the film.
+priv fn Frame.heard(f: Frame, file: str) -> u64 needs { Renderer } {
+    let fps = f.fps.to_f64()
+    let now = f.film_index.to_f64() / fps
+    let known = false
+    for t in f.audio {
+        if t.file != file { continue }
+        known = true
+        if now < t.at || (t.until >= 0.0 && now >= t.until) { continue }
+        let since = (now - t.at) * t.speed
+        if t.loops {
+            let once = seconds_of(file) - t.offset
+            if once > 0.0 { since -= once * (since / once).floor() }
+        }
+        return ((t.offset + since) * fps).round().to_u64()
+    }
+    if known { SILENT } else { f.film_index }
+}
+
+/// How loud each pitch of a sound file is now, the lowest first: `size` / 2 numbers. `size` is a power of two. The numbers are
+/// averaged over `smooth` frames before this one and after it. They follow the file's track in the film's `audio`, and are 0
+/// while it does not play. A file without a track runs from the start of the film.
 pub fn Frame.spectrum(f: Frame, file: str, size: u64 = 256, smooth: u64 = 4) -> Vec<f64> needs { Renderer } {
-    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${f.index},\"fps\":${f.fps},\"size\":$size,\"smooth\":$smooth,\"window\":\"hann\"}")
+    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${f.heard(file)},\"fps\":${f.fps},\"size\":$size,\"smooth\":$smooth,\"window\":\"hann\"}")
     std.json.decode<Vec<f64>>(answer) ?? []
 }
 
@@ -204,6 +227,8 @@ pub struct Frame {
     pub height: u64,
     /// The scenes that are on screen, the later ones on top.
     priv parts: Vec<Part> = [],
+    /// The sound of the film, for `spectrum`.
+    priv audio: Vec<Track> = [],
 }
 
 /// The whole frames in `seconds`. Times a rounding error away from the next frame are that frame.
@@ -275,7 +300,7 @@ pub fn begin(film: Film, index: u64) -> Frame {
     on.retain { p => index >= p.start && index < p.end }
     // A film without scenes is one without a name.
     if film.scenes.len() == 0 { on.push(Part { name: "", start: 0, end: length(film), shared: 0, enter: .None }) }
-    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, fps: film.fps, width: film.width, height: film.height, parts: on }
+    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, fps: film.fps, width: film.width, height: film.height, parts: on, audio: film.audio.clone() }
     if f.parts.len() > 0 { turn_to(mut f, f.parts.len() - 1) }
     f
 }
@@ -315,7 +340,11 @@ priv fn mistake_in(text: str) -> str {
     while at < text.len() {
         let part = text[text[0..at].rfind("<") ?? 0..at + 3]
         // Words may say NaN; the value of an attribute may not.
-        if !part.contains(">") { return "A number in the picture is not a number: $part" }
+        if !part.contains(">") {
+            let next = if at + 3 < text.len() { text.byte(at + 3) } else { 0u8 }
+            let quote = if next == 39u8 { "'" } else if next == 34u8 { "\"" } else { "" }
+            return "A number in the picture is not a number: $part$quote"
+        }
         at = text.find_from("NaN", at + 3) ?? text.len()
     }
     ""
