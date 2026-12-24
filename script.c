@@ -71,7 +71,7 @@ struct Script {
     HANDLE runner, go, back; HMODULE lib; DWORD64 lib_end;
 #else
     ucontext_t here, there; void *stack;
-    pthread_t runner; int ends[2]; char *low, *code, *code_end; volatile int still;
+    pthread_t runner; int ends[2]; char *low, *top, *code, *code_end; volatile int still;
 #endif
 };
 
@@ -116,8 +116,13 @@ static void forget(Script *s);
 static uint64_t lib_asks(const uint8_t *question, size_t n, uint8_t *answer, size_t room);
 static _Thread_local Script *mine;
 #ifdef _WIN32
-// Where a runner without stack ends. It gets here by a return or a jump, so the stack may not be aligned.
+// Where a runner without stack ends. It gets here by a return or a jump, so the stack may not be aligned. It never leaves, so all
+// of its stack goes back to Windows but the part it stands on.
 __attribute__((force_align_arg_pointer)) static void landing(void) {
+    ULONG_PTR low, high, here = (ULONG_PTR)&low & ~(ULONG_PTR)(GUARD - 1);
+    GetCurrentThreadStackLimits(&low, &high);
+    if (here > low + GUARD) VirtualFree((void *)low, here - GUARD - low, MEM_DECOMMIT);
+    if (here + 2 * GUARD < high) VirtualFree((void *)(here + 2 * GUARD), high - here - 2 * GUARD, MEM_DECOMMIT);
     mine->deep = 1;
     SetEvent(mine->back);
     Sleep(INFINITE);
@@ -188,6 +193,11 @@ static int heard(int end) {
     while ((n = read(end, &c, 1)) < 0 && errno == EINTR) {}
     return n == 1;
 }
+// A runner that sleeps for good does so on the handler's stack. So its own stack and its two files can go.
+static void runner_left(Script *s) {
+    close(s->ends[0]); close(s->ends[1]);
+    madvise(s->low + GUARD, (size_t)(s->top - s->low - GUARD), MADV_DONTNEED);
+}
 static int runner_waits(Script *s) { return heard(s->ends[1]) && !s->quit; }
 static void runner_done(Script *s) { while (write(s->ends[1], "", 1) < 0 && errno == EINTR) {} }
 static void runner_go(Script *s) { while (write(s->ends[0], "", 1) < 0 && errno == EINTR) {} }
@@ -195,7 +205,9 @@ static int runner_back(Script *s, int64_t most) {
     struct pollfd p = { .fd = s->ends[0], .events = POLLIN };
     int n;
     while ((n = poll(&p, 1, (int)most)) < 0 && errno == EINTR) {}
-    return n > 0 && heard(s->ends[0]);
+    if (n < 1 || !heard(s->ends[0])) return 0;
+    if (s->deep) runner_left(s);
+    return 1;
 }
 // The memory of the whole program that is its own. Only Linux tells it here.
 static int64_t taken(void) {
@@ -213,7 +225,7 @@ static void runner_drop(Script *s) {
     for (int64_t end = ticks() + 2000; s->code && ticks() < end;) {
         pthread_kill(s->runner, SIGURG);
         nanosleep(&(struct timespec){ 0, 1000000 }, NULL);
-        if (s->still == 2) return;
+        if (s->still == 2) { runner_left(s); return; }
     }
 #ifdef SCHED_IDLE
     pthread_setschedparam(s->runner, SCHED_IDLE, &(struct sched_param){ 0 });
@@ -278,6 +290,8 @@ static void *runner(void *given) {
     // The handler needs a stack too, which lies above the runner's own.
     stack_t spare = { .ss_sp = s->low + LIB_STACK, .ss_size = GUARD };
     sigaltstack(&spare, NULL);
+    // What the system keeps for the thread lies above this.
+    s->top = (char *)((uintptr_t)&spare & ~(uintptr_t)(GUARD - 1));
     lib_work(s);
     return NULL;
 }
