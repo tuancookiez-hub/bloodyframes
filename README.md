@@ -112,13 +112,13 @@ Linux and macOS are not a priority here. If something does not work there, a pul
 These commands are for a Bash window such as Git Bash. In PowerShell, write `.\bf.exe`.
 
 ```sh
-./bf.exe new my-film                     # a folder with a small scene to change
-./bf.exe preview my-film                 # a window that follows every save; --web for the browser
-./bf.exe render my-film film.mp4         # the film
+./bf.exe new ../my-film                  # a folder with a small scene to change
+./bf.exe preview ../my-film              # a window that follows every save; --web for the browser
+./bf.exe render ../my-film ../film.mp4  # the film
 ```
 
-Change `my-film/scene.blood` and save. The new picture is there after one to two seconds, and a mistake is shown with its line. Fonts, pictures,
-footage and sound go in `my-film/media`.
+Change `../my-film/scene.blood` and save. The new picture is there after one to two seconds, and a mistake is shown with its line. Fonts, pictures,
+footage and sound go in `../my-film/media`. Keep films outside the `bloodyframes` folder: building the program compiles every scene in it.
 
 `render` uses the graphics card when it can and the processor otherwise. For a quick look, add `--draft --range 1s..2s`. The ending of the file
 decides what it becomes: `.mp4`, `.mov`, `.webm`, `.gif` and more. `./bf.exe help render` has all options.
@@ -252,19 +252,19 @@ What it should show: YOUR IDEA. Length: SECONDS.
 
 Read skills/bloodyframes/SKILL.md and the
 reference beside it first.
-Write the scene in films/NAME/scene.blood. Its fonts,
-pictures and sounds go in films/NAME/media.
+Write the scene in ../films/NAME/scene.blood. Its fonts,
+pictures and sounds go in ../films/NAME/media.
 Use only what the table "What works" lists.
 Each frame may depend only on its frame number.
 
 Check your work:
-./bf.exe inspect films/NAME
-./bf.exe strip films/NAME --out films/sheet.png
+./bf.exe inspect ../films/NAME
+./bf.exe strip ../films/NAME --out ../films/sheet.png
 Look at the sheet and fix what looks wrong.
-./bf.exe inspect films/NAME --pops
-./bf.exe audio films/NAME
+./bf.exe inspect ../films/NAME --pops
+./bf.exe audio ../films/NAME
 Then make the film and tell me where it is:
-./bf.exe render films/NAME films/NAME.mp4
+./bf.exe render ../films/NAME ../films/NAME.mp4
 ```
 
 </details>

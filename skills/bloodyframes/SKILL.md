@@ -26,7 +26,8 @@ README's [Install](https://github.com/tuancookiez-hub/bloodyframes#install) says
 
 1. **Settle** the length, the size and the times things happen. With a voice or music, those times come from the sound.
 2. **Start:** `bf new my-film` makes a folder with a small scene that runs. Put fonts, pictures, sounds and clips in `my-film/media`.
-   Scenes name them without the folder: `href='logo.png'`. In a copy of the bloodyframes repository use `films/my-film`: git ignores `films`.
+   Scenes name them without the folder: `href='logo.png'`. Keep films outside a copy of the bloodyframes
+   repository: building the program compiles every scene in it.
    The folder `.bloodyframes` that appears is what `bf` compiled. It can be deleted at any time.
 3. **Read [the reference](references/api.md),** first "The language in two minutes", then the parts you need. Do not guess names.
 4. **Write one scene, look at it, fix it,** then write the next. Compiling after a change takes a few seconds; looking again at the same scene takes none.
