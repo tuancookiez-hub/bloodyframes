@@ -20,11 +20,6 @@ pub struct Painter {
     priv texts: Vec<svg.PathBuf>,
     priv covered: Vec<bool>,
     priv keep: Vec<bool>,
-    // For the card: first list entry of each tile, (disc, next entry) pairs front to back, and the visible discs.
-    priv heads: Vec<u32>,
-    priv tails: Vec<u32>,
-    priv nodes: Vec<u32>,
-    priv placed: Vec<f32>,
     priv cols: u64,
     priv rows: u64,
     // Bodies of layers, mattes and tiles, and what runs refer to by number.
@@ -63,8 +58,6 @@ priv struct Run {
     crisp: bool = false,
 }
 
-priv const NONE: u32 = 0xFFFF_FFFFu32
-
 priv const TILE: u64 = 16
 
 pub fn Painter.new(w: u64, h: u64) -> Painter fails { svg.Error } {
@@ -72,7 +65,6 @@ pub fn Painter.new(w: u64, h: u64) -> Painter fails { svg.Error } {
         canvas: svg.canvas_try_new(w, h)?, canvas_w: w, canvas_h: h, view: svg.tf_identity(), cull: true,
         path: svg.path_buf_new(256), scratch: svg.raster_scratch_new(w, h),
         back: 0u32, runs: [], waiting: [], texts: [], covered: [], keep: [],
-        heads: [], tails: [], nodes: [], placed: [],
         cols: (w + TILE - 1) / TILE, rows: (h + TILE - 1) / TILE,
         nested: [], layers: [], mattes: [], effects: [], shades: [], luts: [], album: Album.new(),
         floor: 0, spare: [], row: [], kept: [], clock: 0, card: card_side(),
@@ -148,15 +140,14 @@ priv fn tile_of(v: f64, n: u64) -> u64 {
 }
 
 /// Walks discs front to back, marking tiles that end up fully covered. `keep` ends up true for
-/// discs that touch a tile nothing in front of them covers. With `lists`, also records which discs
-/// each tile needs, front to back.
-priv fn Painter.find_visible(mut p: Painter, run: Run, lists: bool) {
+/// discs that touch a tile nothing in front of them covers.
+priv fn Painter.find_visible(mut p: Painter, run: Run) {
     let (cols, rows) = (p.cols, p.rows)
     p.covered.clear()
     for _i in 0..cols * rows { p.covered.push(false) }
     p.keep.clear()
     for _i in 0..run.to - run.from { p.keep.push(true) }
-    if !p.cull && !lists { return }
+    if !p.cull { return }
     for back in 0..run.to - run.from {
         let i = run.to - 1 - back
         let d = p.waiting[i]
@@ -169,7 +160,6 @@ priv fn Painter.find_visible(mut p: Painter, run: Run, lists: bool) {
         // Pulled in by 1.5 pixels so edge pixels and curve flattening never count as covered.
         let (kx, ky): (f64, f64) = if solid { (1.0 / (rx - 1.5), 1.0 / (ry - 1.5)) } else { (0.0, 0.0) }
         let seen = false
-        let id = (p.placed.len() / 12).to_u32()
         for ty in y0..y1 + 1 {
             let (top, bottom) = (((ty * TILE).to_f64() - y) * ky, (((ty + 1) * TILE).to_f64() - y) * ky)
             let far_y = if mag(top) > mag(bottom) { mag(top) } else { mag(bottom) }
@@ -177,13 +167,6 @@ priv fn Painter.find_visible(mut p: Painter, run: Run, lists: bool) {
                 let at = ty * cols + tx
                 if p.covered[at] { continue }
                 seen = true
-                if lists {
-                    let entry = (p.nodes.len() / 2).to_u32()
-                    p.nodes.push(id)
-                    p.nodes.push(NONE)
-                    if p.heads[at] == NONE { p.heads[at] = entry } else { p.nodes[p.tails[at].to_u64() * 2 + 1] = entry }
-                    p.tails[at] = entry
-                }
                 if !solid { continue }
                 let (left, right) = (((tx * TILE).to_f64() - x) * kx, (((tx + 1) * TILE).to_f64() - x) * kx)
                 let far_x = if mag(left) > mag(right) { mag(left) } else { mag(right) }
@@ -191,30 +174,7 @@ priv fn Painter.find_visible(mut p: Painter, run: Run, lists: bool) {
             }
         }
         p.keep[i - run.from] = seen
-        if lists && seen { p.place(d, x, y) }
     }
-}
-
-/// Appends `d` in the layout of `Disc` in gpu_kernel.c.
-priv fn Painter.place(mut p: Painter, d: Disc, x: f64, y: f64) {
-    let v = d.view
-    let det = (v.a * v.d - v.b * v.c) * d.r
-    let k = if det == 0.0 { 0.0 } else { 1.0 / det }
-    for f in [v.d * k, -v.b * k, -v.c * k, v.a * k, x, y] { p.placed.push(f.to_f32()) }
-    for shift in [0u32, 8u32, 16u32] { p.placed.push(((d.color >> shift) & 255u32).to_f64().to_f32()) }
-    p.placed.push(((d.color >> 24u32).to_f64() / 255.0).to_f32())
-    p.placed.push(0.0f32)
-    p.placed.push(0.0f32)
-}
-
-/// Fills `heads`, `nodes` and `placed` for the card.
-priv fn sort_discs(mut p: Painter, run: Run) {
-    p.heads.clear()
-    p.tails.clear()
-    p.nodes.clear()
-    p.placed.clear()
-    for _i in 0..p.cols * p.rows { p.heads.push(NONE); p.tails.push(NONE) }
-    p.find_visible(run, true)
 }
 
 priv fn paint_discs(mut p: Painter, run: Run, mut s: Sheet) {
@@ -223,7 +183,7 @@ priv fn paint_discs(mut p: Painter, run: Run, mut s: Sheet) {
     let cull = p.cull
     let frame = Area { x0: 0, y0: 0, x1: p.canvas_w.to_i64(), y1: p.canvas_h.to_i64() }
     p.cull = cull && here.meet(frame) == here
-    p.find_visible(run, false)
+    p.find_visible(run)
     p.cull = cull
     for i in run.from..run.to {
         if !p.keep[i - run.from] { continue }
@@ -250,25 +210,6 @@ priv fn paint_run(mut p: Painter, run: Run, mut s: Sheet) {
 /// The painter's own canvas as a sheet. Give it back by assigning `canvas`.
 priv fn lift_canvas(mut p: Painter) -> Sheet {
     Sheet { canvas: std.mem.replace(mut p.canvas, svg.Canvas { width: 0, height: 0, pixels: [] }), x: 0, y: 0 }
-}
-
-/// Draws one run alone on clear rows of `canvas` and returns those rows. The rest of `canvas` is stale.
-/// A run that blends with what is behind it can't be drawn alone: it comes with everything before it.
-priv fn text_layer(mut p: Painter, run: Run) -> (u64, u64) {
-    let blends = run.ink is .Layer && !(p.layers[run.at].blend is .Normal)
-    let s = lift_canvas(mut p)
-    let rows = if blends { s.area() } else { run_area(p, run).meet(s.area()) }
-    let (y0, y1): (u64, u64) = if rows.is_empty() { (0, 0) } else { (rows.y0.to_u64(), rows.y1.to_u64()) }
-    let stride = s.canvas.width * 4
-    fill_pixels(mut s.canvas.pixels.slice_mut(y0 * stride, y1 * stride), if blends { p.back } else { 0u32 })
-    if blends {
-        for i in 0..p.runs.len() {
-            paint_run(mut p, p.runs[i], mut s)
-            if p.runs[i].ink is .Layer && p.runs[i].at == run.at { break }
-        }
-    } else if y1 > y0 { paint_run(mut p, run, mut s) }
-    p.canvas = move s.canvas
-    (y0, y1)
 }
 
 /// Draws everything recorded onto `canvas`, on the processor.

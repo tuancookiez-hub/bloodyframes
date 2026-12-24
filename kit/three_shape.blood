@@ -146,7 +146,7 @@ priv fn on_curve(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 { 0.5 * (2.0 * b
 /// The shape of a mesh, around 0, 0, 0. It is only a description: the renderer builds it once and remembers it, so making the
 /// same one again in every frame costs little.
 pub struct Geometry {
-    /// The words that three_file.blood reads.
+    /// The words that three/file.blood reads.
     priv text: str = "",
     /// What is wrong with it, told when the picture is made.
     priv wrong: str = "",

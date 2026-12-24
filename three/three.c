@@ -1,7 +1,7 @@
 // Draws 3D scenes with OpenGL. three.blood writes the messages; three_store.c keeps shapes and textures for all workers; each thread
 // has them on the graphics card once more, because its context is its own.
 #include "three.h"
-#include "gl.h"
+#include "opengl/gl.h"
 #include "three_shaders.h"
 #include <math.h>
 #include <stdio.h>

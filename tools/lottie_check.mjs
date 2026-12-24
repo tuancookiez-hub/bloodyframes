@@ -1,4 +1,4 @@
-// Compares the Lottie player with lottie-web, in Node 20 or later. Its other rules are in lottie_tests.blood.
+// Compares the Lottie player with lottie-web, in Node 20 or later. Its other rules are in lottie/tests.blood.
 //   node tools/lottie_check.mjs --bf bf.exe --out FOLDER
 //       draws every animation of lottie_cases.mjs and looks for broken ids and numbers.
 //   node tools/lottie_check.mjs --bf bf.exe --out FOLDER --against lottie.min.js --chrome chrome.exe [--only NAME] [FILE.json ...]

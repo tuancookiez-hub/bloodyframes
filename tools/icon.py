@@ -1,4 +1,4 @@
-"""Draws the icon again from examples/brand/icon.blood: icon.res, docs/assets/icon.png and the one in web/index.html.
+"""Draws the icon again from examples/brand/icon.blood: preview/icon.res, docs/assets/icon.png and the one in web/index.html.
 Run tools/embed.py afterwards.
 
 uv run --no-project --with pillow tools/icon.py bf.exe
@@ -45,7 +45,7 @@ def main():
     for n, (size, data) in enumerate(images.items(), 1):
         out += resource(3, n, data)
         listed += struct.pack("<4B2HIH", size % 256, size % 256, 0, 0, 1, 32, len(data), n)
-    Path("icon.res").write_bytes(out + resource(14, 1, listed))
+    Path("preview/icon.res").write_bytes(out + resource(14, 1, listed))
 
 
 def resource(kind, number, data, language=1033):

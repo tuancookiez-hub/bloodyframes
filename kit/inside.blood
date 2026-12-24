@@ -1,4 +1,4 @@
-/// What the renderer calls, through the file that scene_build.blood writes, and what it gets: SVG, and the JSON of scene files.
+/// What the renderer calls, through the file that scene/build.blood writes, and what it gets: SVG, and the JSON of scene files.
 namespace bf
 
 /// Hands a result to the renderer.

@@ -1,5 +1,5 @@
 /// 3D models as the drawing needs them: parts inside parts, the shapes on them, skins, morph targets, lights and clips.
-/// three_gltf.blood reads them from files; three.c keeps their shapes and textures, and the rest as words.
+/// gltf.blood reads them from files; three.c keeps their shapes and textures, and the rest as words.
 namespace bloodyframes
 
 @derive(Copy)

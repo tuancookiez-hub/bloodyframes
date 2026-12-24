@@ -16,7 +16,7 @@ fframes still [does some things this cannot](#bloodyframes-or-fframes).
 
 Early work, made and tested on Windows. An independent project, not affiliated with the Blood or fframes teams.
 
-[The idea](#the-idea-in-30-seconds) · [Compared with fframes](#bloodyframes-or-fframes) · [Install](#install) · [First film](#your-first-film) · [A scene](#a-scene) · [What works](#what-works) · [Check a film](#check-a-film) · [For your agent](#paste-this-into-your-coding-agent) · [How it works](#how-it-works) · [Limits](#limits) · [Credits](#credits)
+[The idea](#the-idea-in-30-seconds) · [Compared with fframes](#bloodyframes-or-fframes) · [Install](#install) · [First film](#your-first-film) · [A scene](#a-scene) · [What works](#what-works) · [Check a film](#check-a-film) · [For your agent](#for-your-coding-agent) · [How it works](#how-it-works) · [Limits](#limits) · [Credits](#credits)
 
 ## The idea in 30 seconds
 
@@ -226,9 +226,21 @@ Open it with `./bf.exe preview examples/brand/ball.blood`, change `5.0 * light` 
 ./bf.exe audio my-film --waveform wave.png                         # how loud it is, with advice
 ```
 
-## Paste this into your coding agent
+## For your coding agent
 
-It needs a built `bf.exe`, so [install](#install) first. Replace the words in capitals.
+Claude Code, Codex, Hermes and others can do all of it for you. Paste this, with your own words for the ones in capitals:
+
+```text
+Clone https://github.com/tuancookiez-hub/bloodyframes and read its AGENTS.md.
+Install what it needs, and ask me before you do.
+Then make a video with it: YOUR IDEA, SECONDS long.
+```
+
+[AGENTS.md](AGENTS.md) shows the agent the way, and the [skill](skills/bloodyframes/SKILL.md) teaches it to write scenes and to check them. To have
+the skill in every project, copy the folder `skills/bloodyframes` to where your agent keeps its skills.
+
+<details>
+<summary><b>A longer message, when bf.exe is built already</b></summary>
 
 ```text
 Make a video with bloodyframes in this repository.
@@ -250,6 +262,8 @@ Look at the sheet and fix what looks wrong.
 Then make the film and tell me where it is:
 ./bf.exe render scenes/NAME film.mp4
 ```
+
+</details>
 
 ## How it works
 
@@ -278,6 +292,17 @@ Then make the film and tell me where it is:
 - When a clip starts in the middle of a long recording, the preview can stand still for a moment.
 
 ## Developing
+
+| Folder | What is in it |
+|---|---|
+| `cli`, `preview`, `web` | The commands, the preview window, the preview in the browser |
+| `scene`, `kit` | Compiling and running scenes, and what a scene can use |
+| `paint`, `text` | From SVG to drawing, fonts and text |
+| `gpu`, `opengl` | Drawing on the NVIDIA card, and OpenGL for shaders and 3D |
+| `captions`, `lottie`, `shader`, `three` | One for each kind of content |
+| `media`, `audio`, `export` | Pictures and clips, sound, encoding the film |
+
+[AGENTS.md](AGENTS.md) has the rules and the way of a frame, for people and coding agents. Tests are beside what they test, in files that end in `tests.blood`. `blood test` runs them.
 
 - After changing `kit/` or `web/`, run `python tools/embed.py`. After changing `gpu_kernel.c` or `gpu_filter_kernel.c`, run `python tools/kernel.py`.
 - To draw the pictures on this page again, see [`examples/brand`](examples/brand/README.md). `tools/icon.py` makes the program's icon.

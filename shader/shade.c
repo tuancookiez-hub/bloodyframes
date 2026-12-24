@@ -6,7 +6,7 @@
 //   u NAME NUMBERS...        a value; `c` instead of `u` for colours, which are always 4 numbers
 //   i NAME FILTER WRAP FILE  a picture; these are in the order of the pixels above
 // and after an empty line, the shader's file or nothing, its first and last line there, and the GLSL.
-#include "gl.h"
+#include "opengl/gl.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

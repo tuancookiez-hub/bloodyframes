@@ -1,4 +1,4 @@
-/// The kinds of mistakes in a scene that need more than one sentence, for `told_plainly` in scene_told.blood. Each gives the
+/// The kinds of mistakes in a scene that need more than one sentence, for `told_plainly` in told.blood. Each gives the
 /// compiler's own words, or an empty text, when it does not know better.
 namespace bloodyframes
 

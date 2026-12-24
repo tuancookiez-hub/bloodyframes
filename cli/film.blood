@@ -87,15 +87,7 @@ priv fn open_reel(path: str, mut fonts: Fonts, m: Media) -> Reel needs { SceneSy
 /// The scene's markup as a document `w` pixels wide and `h` high.
 priv fn sized(doc: str, info: SceneInfo, w: u64, h: u64) -> str {
     if w == info.width && h == info.height { return doc.clone() }
-    let open = (doc.find(">") ?? 0) + 1
-    let close = doc.rfind("</svg>") ?? 0
-    if close < open { return doc.clone() }
-    // A frame inside a frame, so that a width of 100% is still that of the film.
-    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" preserveAspectRatio=\"none\" viewBox=\"0 0 ${info.width} ${info.height}\" width=\"$w\" height=\"$h\">"
-    out.push("<svg overflow=\"visible\" viewBox=\"0 0 ${info.width} ${info.height}\" x=\"0\" y=\"0\" width=\"${info.width}\" height=\"${info.height}\">")
-    out.push(doc[open..close])
-    out.push("</svg></svg>")
-    out
+    close_doc(doc, info, svg.BBox { min_x: 0.0, min_y: 0.0, max_x: info.width.to_f64(), max_y: info.height.to_f64(), valid: true }, SceneInfo { width: w, height: h, ..info.clone() })
 }
 
 /// Draws frame `index` onto all of `p`, whatever its size.

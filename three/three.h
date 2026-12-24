@@ -1,7 +1,7 @@
-// Shared by the files that draw 3D. The messages come from three_store.blood and three.blood.
+// Shared by the files that draw 3D. The messages come from store.blood and three.blood.
 #ifndef BF_THREE_H
 #define BF_THREE_H
-#include "made.h"
+#include "opengl/made.h"
 
 // Something that was made once: `kind` says what `words` are.
 enum { THREE_MESH = 1, THREE_TEXTURE, THREE_PANORAMA, THREE_WORDS };

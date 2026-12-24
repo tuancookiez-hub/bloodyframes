@@ -1,5 +1,5 @@
 // One scene per worker, which turns a frame number into SVG text. It is a library made from the film's Blood code
-// (scene_build.blood). This file runs it, passes on its questions, and gives it up when it never ends.
+// (build.blood). This file runs it, passes on its questions, and gives it up when it never ends.
 #ifndef _WIN32
 #define _GNU_SOURCE
 #define _XOPEN_SOURCE 700

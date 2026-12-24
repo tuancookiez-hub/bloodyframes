@@ -1,10 +1,10 @@
-"""Rebuilds gpu_ptx.h from gpu_kernel.c, and gpu_NAME_ptx.h from each gpu_NAME_kernel.c.
+"""Rebuilds gpu/gpu_ptx.h from gpu_kernel.c, and gpu_NAME_ptx.h from each gpu_NAME_kernel.c.
 Needs a Clang with the NVPTX target: python tools/kernel.py [path/to/clang]"""
 import pathlib
 import subprocess
 import sys
 
-root = pathlib.Path(__file__).resolve().parent.parent
+root = pathlib.Path(__file__).resolve().parent.parent / "gpu"
 clang = sys.argv[1] if len(sys.argv) > 1 else "clang"
 for source in sorted(root.glob("gpu*_kernel.c")):
     name = source.stem[:-len("_kernel")]

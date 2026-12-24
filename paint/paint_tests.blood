@@ -68,21 +68,6 @@ test "things that refer to themselves end" {
     assert shows(drawn(40, 20, loops)?, 15, 5, 0x000000u32)
 }
 
-test "a run drawn alone and laid over the rest is what drawing in order gives" {
-    let body = "<rect width=\"40\" height=\"20\" fill=\"tan\"/><g opacity=\".5\"><circle cx=\"20\" cy=\"10\" r=\"9\"/><rect width=\"20\" height=\"9\" fill=\"red\"/></g><rect width=\"9\" height=\"20\" fill=\"#0af\" style=\"mix-blend-mode:multiply\"/>"
-    let p = Painter.new(40, 40)?
-    p.clear(0xFFFF_FFFFu32)
-    draw_tree(mut p, Tree.parse("<svg viewBox=\"0 0 40 40\">$body</svg>")?, Fonts { list: [] })
-    let sum = Vec.filled<u8>(40 * 40 * 4, 255u8)
-    for i in 0..p.runs.len() {
-        let run = p.runs[i]
-        let (y0, y1) = text_layer(mut p, run)
-        lay_row(mut sum.slice_mut(y0 * 160, y1 * 160), p.canvas.pixels.view_of()[y0 * 160..y1 * 160], 255u32)
-    }
-    p.flush()
-    for i in 0..sum.len() { assert sum[i] == p.canvas.pixels[i] }
-}
-
 test "numbers, lengths and colours are read as CSS writes them" {
     assert numbers_of("1.5.5-3e1,+.25") == [1.5, 0.5, -30.0, 0.25]
     assert length_of("2em", 100.0, 10.0) == .Some(20.0) && length_of("25%", 80.0, 10.0) == .Some(20.0) && length_of("x", 1.0, 1.0) is .None

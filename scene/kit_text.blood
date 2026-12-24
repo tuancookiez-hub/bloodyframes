@@ -747,7 +747,7 @@ priv fn trouble(film: Film) -> str {
     ""
 }
 "#),
-        ("bf_kit_inside.blood", r#"/// What the renderer calls, through the file that scene_build.blood writes, and what it gets: SVG, and the JSON of scene files.
+        ("bf_kit_inside.blood", r#"/// What the renderer calls, through the file that scene/build.blood writes, and what it gets: SVG, and the JSON of scene files.
 namespace bf
 
 /// Hands a result to the renderer.
@@ -1593,7 +1593,7 @@ namespace bf3
 
 /// A picture on a surface.
 pub struct Texture {
-    /// The words that three_file.blood reads, or nothing for no picture.
+    /// The words that three/file.blood reads, or nothing for no picture.
     priv source: str = "",
     /// How often it repeats across and down.
     pub repeat: Vec2 = Vec2 { x: 1.0, y: 1.0 },
@@ -2075,7 +2075,7 @@ priv fn on_curve(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 { 0.5 * (2.0 * b
 /// The shape of a mesh, around 0, 0, 0. It is only a description: the renderer builds it once and remembers it, so making the
 /// same one again in every frame costs little.
 pub struct Geometry {
-    /// The words that three_file.blood reads.
+    /// The words that three/file.blood reads.
     priv text: str = "",
     /// What is wrong with it, told when the picture is made.
     priv wrong: str = "",

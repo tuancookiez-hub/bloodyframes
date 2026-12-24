@@ -82,7 +82,7 @@ More to copy from is in [`examples`](../../examples): `hello`, `dots` (a spring,
   `bf.random_of("star $n")`.
 - **Put the font in `media`** and use its family name. Another computer may not have a system font.
 - **Text does not wrap.** Break it with `font.paragraph`, shorten it with `font.fit`, or measure it with `font.width`.
-- **Close every tag.** `<rect .../>` without its slash hides what comes after it, and nothing says so.
+- **Close every tag:** `<rect .../>`, with its slash.
 - **An `id` must be the only one in the picture.** Use `bf.unique_id("name")` in anything drawn twice, and different names in two scenes that
   meet in a transition.
 - **Time from the sound.** Get word times from the voice file, and use the same numbers for the picture and the sound effects.

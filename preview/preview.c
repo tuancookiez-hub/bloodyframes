@@ -31,7 +31,7 @@ void bf_preview_no_sound(const uint8_t *t, size_t n) { (void)t; (void)n; }
 #pragma comment(lib, "gdi32")
 #pragma comment(lib, "dwmapi")
 #pragma comment(lib, "winmm")
-#pragma comment(linker, "/defaultlib:icon.res")  // the program's icon, made by tools/icon.py
+#pragma comment(linker, "/defaultlib:preview/icon.res")  // the program's icon, made by tools/icon.py
 
 enum { GROUND = 0x0a0a0a, BAR = 0x121212, EDGE = 0x262626, RAIL = 0x383838, TEXT = 0xe3e1dd, QUIET = 0xa8a195, RED = 0xdc1f3a, LIGHT_RED = 0xff4258 };
 enum { PAUSED = 1, ONCE = 2, MUTED = 4, NO_FOCUS = 8 };                    // flags of bf_preview_open

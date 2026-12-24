@@ -1,4 +1,4 @@
-/// Scenes while they run: libraries made from Blood (scene_build.blood), called by scene_run.c. One belongs to one worker.
+/// Scenes while they run: libraries made from Blood (build.blood), called by scene_run.c. One belongs to one worker.
 namespace bloodyframes
 
 pub shareable extern service SceneSys {

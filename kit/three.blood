@@ -11,7 +11,7 @@ namespace bf3
 
 /// A picture on a surface.
 pub struct Texture {
-    /// The words that three_file.blood reads, or nothing for no picture.
+    /// The words that three/file.blood reads, or nothing for no picture.
     priv source: str = "",
     /// How often it repeats across and down.
     pub repeat: Vec2 = Vec2 { x: 1.0, y: 1.0 },
