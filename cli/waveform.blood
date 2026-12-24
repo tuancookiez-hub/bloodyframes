@@ -53,7 +53,7 @@ priv fn wave_step(seconds: f64, most: f64) -> f64 {
 
 /// `0.5s`, `12s` or `1:05`, as times are written for every command.
 priv fn wave_time(t: f64, step: f64) -> str {
-    if step < 1.0 { return "${std.text.fmt_f64_fixed(t, 1)}s" }
+    if step < 1.0 { return "${std.text.fmt_f64_fixed(t + 0.0, 1)}s" } // no minus before a zero
     let s = std.f64.round(t).to_u64()
     if s < 60 { "${s}s" } else { "${s / 60}:${s % 60 / 10}${s % 10}" }
 }

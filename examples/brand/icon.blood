@@ -1,0 +1,19 @@
+/// The icon: the runner of the banner, pressed out of a red tile. Frame 0 is wet, for large sizes. Frames 1 and 2 are flat, and the
+/// runner gets stronger, because halftone and thin legs are lost in small ones.
+namespace icon
+
+pub fn film() -> bf.Film { bf.Film { width: 1024, height: 1024, fps: 1, seconds: 3.0, background: "transparent" } }
+
+pub fn draw(f: bf.Frame) -> bf.Svg {
+    // Laid out on 256 by 256, the size the wet look is made for.
+    let tile = brand.pool(-4.0, -4.0, 264.0, 264.0, 1.0)
+    tile.box(6.0, 6.0, 244.0, 244.0, 54.0, 1.0)
+    let runner = brand.pool(-4.0, -4.0, 264.0, 264.0, 1.0)
+    runner.runner(127.0, 232.0, 218.0, 0.02)
+    let stronger: f64 = match f.index { 0 => 0.0, 1 => 1.5, _ => 5.0 }
+    for i in 0..runner.depth.len() { runner.depth[i] += stronger.to_f32() }
+    tile.carve(runner)
+    let ground = bf.svg"<rect x='10' y='10' width='236' height='236' rx='50' fill='${brand.GROUND}'/>"
+    let red = if f.index == 0 { tile.wet(soft: 11.0, dots: 5.0) } else { tile.flat() }
+    bf.svg"<g transform='scale(4)'>$ground$red</g>"
+}

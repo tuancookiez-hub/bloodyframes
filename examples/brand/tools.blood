@@ -1,0 +1,35 @@
+/// What bf's tools show of check.blood. make_assets.py runs them first and puts their pictures in media.
+namespace tools
+
+struct Shown { file: str, command: str, says: str }
+
+const ALL: [Shown; 3] = [
+    Shown { file: "tool-ids.png", command: "still --ids", says: "what is called what" },
+    Shown { file: "tool-onion.png", command: "onion", says: "a movement in one picture" },
+    Shown { file: "tool-wave.png", command: "audio --waveform", says: "how loud, and when" },
+]
+
+/// Side by side or one below the other: the first picture at `x` and `y`, the next one `step` further on, each `across` wide.
+pub struct Sheet { pub width: u64, pub height: u64, pub x: f64, pub y: f64, pub step: (f64, f64), pub across: f64, pub text: f64 }
+
+pub fn film() -> bf.Film { wide().film() }
+pub fn draw(f: bf.Frame) -> bf.Svg { wide().draw() }
+
+fn wide() -> Sheet { Sheet { width: 1280, height: 330, x: 40.0, y: 24.0, step: (408.0, 0.0), across: 384.0, text: 23.0 } }
+
+pub fn Sheet.film(s: Sheet) -> bf.Film { bf.Film { width: s.width, height: s.height, fps: 1, seconds: 1.0, background: brand.GROUND } }
+
+pub fn Sheet.draw(s: Sheet) -> bf.Svg {
+    let all: Vec<bf.Svg> = []
+    for n in 0..ALL.len {
+        let (a, high) = (ALL[n], s.across * 9.0 / 16.0)
+        let (x, y) = (s.x + n.to_f64() * s.step.0, s.y + n.to_f64() * s.step.1)
+        all.push(bf.svg"""
+            <image href="${a.file}" x="$x" y="$y" width="${s.across}" height="$high"/>
+            <rect x="$x" y="$y" width="${s.across}" height="$high" fill="none" stroke="${brand.LINE}" stroke-width="2"/>
+            ${brand.mono(a.command, x, y + high + s.text * 1.5, size: s.text, fill: brand.LIGHT)}
+            ${brand.mono(a.says, x, y + high + s.text * 2.8, size: s.text)}
+            """)
+    }
+    bf.svg"$all"
+}

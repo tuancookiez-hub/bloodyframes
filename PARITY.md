@@ -33,8 +33,6 @@ Compared with fframes 1.5.0 (`71b9259`). A box is ticked when it works and has a
 - [x] Live preview window on Windows, which compiles the scene again after each save
 - [x] Preview in the browser, for every system (tried in Chrome on Windows)
 - [x] Project starter, stills, strips, timeline, inspection
-- [ ] Loudness report, and the sound of one moment or alone in a file (`audio`)
-- [ ] Close-ups with names of elements, a movement in one picture (`onion`), a search for sudden changes (`inspect --pops`)
 - [ ] Comments in the preview, and the editor in the browser
 - [x] Agent skill (`skills/bloodyframes`)
 

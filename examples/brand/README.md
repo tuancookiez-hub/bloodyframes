@@ -13,6 +13,8 @@ The scenes behind the pictures in the main README, and the parts they are made o
 | `speed.blood`, `how.blood` | The chart and the diagram |
 | `numbers.blood` | Every measured number the pictures show |
 | `ball.blood` | The code sample |
+| `tools.blood`, `check.blood` | What the checking tools show, and the small film they look at |
+| `icon.blood` | The program's icon. `tools/icon.py` puts it where it belongs |
 
 The files that end in `-mobile` are the same pictures for narrow screens.
 

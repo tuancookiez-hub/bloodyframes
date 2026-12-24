@@ -31,6 +31,7 @@ void bf_preview_no_sound(const uint8_t *t, size_t n) { (void)t; (void)n; }
 #pragma comment(lib, "gdi32")
 #pragma comment(lib, "dwmapi")
 #pragma comment(lib, "winmm")
+#pragma comment(linker, "/defaultlib:icon.res")  // the program's icon, made by tools/icon.py
 
 enum { GROUND = 0x0a0a0a, BAR = 0x121212, EDGE = 0x262626, RAIL = 0x383838, TEXT = 0xe3e1dd, QUIET = 0xa8a195, RED = 0xdc1f3a, LIGHT_RED = 0xff4258 };
 enum { PAUSED = 1, ONCE = 2, MUTED = 4, NO_FOCUS = 8 };                    // flags of bf_preview_open
@@ -905,11 +906,18 @@ static LRESULT CALLBACK on(HWND w, UINT m, WPARAM a, LPARAM b) {
     return DefWindowProcW(w, m, a, b);
 }
 
+// The program's icon as large as this screen needs it.
+static HICON own_icon(int metric) {
+    int size = GetSystemMetricsForDpi(metric, GetDpiForSystem());
+    HICON own = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, LR_SHARED);
+    return own ? own : LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+}
+
 static DWORD WINAPI run(void *arg) {
     uint32_t flags = (uint32_t)(uintptr_t)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    WNDCLASSW c = {.style = CS_DBLCLKS, .lpfnWndProc = on, .hInstance = GetModuleHandleW(NULL), .hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION), .lpszClassName = L"bloodyframes"};
+    WNDCLASSW c = {.style = CS_DBLCLKS, .lpfnWndProc = on, .hInstance = GetModuleHandleW(NULL), .hIcon = own_icon(SM_CXICON), .lpszClassName = L"bloodyframes"};
     RegisterClassW(&c);
     // The monitor the mouse is on, three quarters of its width and 16:9 with the bar below.
     POINT mouse;
@@ -919,6 +927,7 @@ static DWORD WINAPI run(void *arg) {
     int sw = m.rcWork.right - m.rcWork.left, sh = m.rcWork.bottom - m.rcWork.top;
     window = CreateWindowExW(0, L"bloodyframes", title, WS_OVERLAPPEDWINDOW, m.rcWork.left + sw / 8, m.rcWork.top + sh / 8, sw / 2, sh / 2, NULL, NULL, c.hInstance, NULL);
     if (!window) { SetEvent(ended); return 1; }
+    SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)own_icon(SM_CXSMICON));
     dpi = (int)GetDpiForWindow(window);
     make_fonts();
     BOOL dark = TRUE;

@@ -321,6 +321,9 @@ fn mixed(field: Vec<f32>, across: u64, i: u64, a: f64, b: f64) -> f64 {
     (field[i].to_f64() * (1.0 - a) + field[i + 1].to_f64() * a) * (1.0 - b) + (field[i + across].to_f64() * (1.0 - a) + field[i + across + 1].to_f64() * a) * b
 }
 
+/// Draws only the shape of a pool, in one colour.
+pub fn Pool.flat(p: Pool, fill: str = BLOOD) -> bf.Svg { bf.svg"<path d='${outline(p, p.depth)}' fill='$fill'/>" }
+
 /// Draws a pool: a flat red shape, dark and light halftone dots whose size follows the light, and hard glints.
 /// `soft` is how far in the edge keeps curving, `dots` how far the dots are apart.
 pub fn Pool.wet(p: Pool, how: Wetness = Wetness {}) -> bf.Svg { p.wet_rippled(how.soft, how.dots) { _, _ => 0.0 } }

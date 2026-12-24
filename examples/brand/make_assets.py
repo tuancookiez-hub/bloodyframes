@@ -17,8 +17,10 @@ HERE, OUT = Path("examples/brand"), Path("docs/assets")
 SCENES = {
     "banner": (160, 118), "banner-mobile": (160, 118), "explainer": (600, 65), "explainer-mobile": (600, 65), "ball": (60, 8),
     "features": (80, 42), "features-mobile": (80, 42), "speed": (1, 0), "speed-mobile": (1, 0), "how": (60, 8), "how-mobile": (60, 8),
+    "tools": (1, 0), "tools-mobile": (1, 0),
 }
-SHADED = {"features", "features-mobile"}  # smooth gradients need all colours
+SHADED = {"features", "features-mobile", "tools", "tools-mobile"}  # these need all colours
+TOOLS = {"tools", "tools-mobile"}
 
 
 def palette():
@@ -55,7 +57,12 @@ def draw(bf, scene, frame, folder):
 def main():
     bf, names = str(Path(sys.argv[1]).resolve()), sys.argv[2:] or list(SCENES)
     OUT.mkdir(parents=True, exist_ok=True)
-    if SHADED & set(names):
+    if TOOLS & set(names):
+        film, media = "examples/brand/check.blood", "examples/brand/media/"
+        for made in (["still", film, "1s", media + "tool-ids.png", "--ids"], ["onion", film, "0s..2s", "--count", "9", "--out", media + "tool-onion.png"],
+                     ["audio", film, "--waveform", media + "tool-wave.png", "--width", "800"]):
+            subprocess.run([bf, *made], check=True)
+    if (SHADED - TOOLS) & set(names):
         made = ["examples/brand/runner.blood", "examples/brand/media/runner.mp4", "--encoder", "x264", "--draw", "processor", "--crf", "14"]
         subprocess.run([bf, "render", *made], check=True)
     for name in names:

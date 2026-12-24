@@ -1,0 +1,17 @@
+/// A drop that hops to the right, with a heartbeat. The film that tools.blood looks at with bf's own tools.
+namespace check
+
+pub fn film() -> bf.Film {
+    bf.Film { width: 640, height: 360, fps: 24, seconds: 3.0, background: brand.GROUND, audio: [bf.Track { file: "heartbeat.wav", loops: true }] }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg {
+    let k = brand.clamp(f.seconds / 2.0)
+    // Two hops, the second one lower.
+    let hop = if k < 0.6 { 150.0 * (std.f64.PI * k / 0.6).sin() } else { 60.0 * (std.f64.PI * (k - 0.6) / 0.4).sin() }
+    bf.svg"""
+    <g id="title">${brand.mono("one drop", 40.0, 74.0, size: 40.0)}</g>
+    <g id="floor">${brand.rough(40.0, 304.0, 560.0, thick: 6.0)}</g>
+    <circle id="drop" cx="${80.0 + 470.0 * k}" cy="${276.0 - hop}" r="26" fill="${brand.BLOOD}"/>
+    """
+}
