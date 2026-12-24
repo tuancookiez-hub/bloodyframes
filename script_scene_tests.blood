@@ -47,6 +47,18 @@ test "frames are the same in any order and on any worker" {
     }
 }
 
+test "a component can pass on what stands between its tags" {
+    provide { std.sys.Host, ScriptSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = scene_file(dir, "box.jsx", "const Box = (props) => <g {...props} />\nconst Own = (props) => <g {...props}><b/></g>\nconst Two = (props) => <Box {...props} />\nexport default { render: () => <><Box fill='red'><i/>{1}</Box><Own><i/></Own><Two><i/><i/></Two><Box r='4'/></> }")?
+        let id = script_open()?
+        script_load(id, path)?
+        assert script_frame(id, 0)?.contains("<g fill=\"red\"><i/>1</g><g><b/></g><g><i/><i/></g><g r=\"4\"/>")
+        script_close(id)
+    }
+}
+
 test "data files, missing ones included, are read and listed" {
     provide { std.sys.Host, ScriptSys } {
         let dir = std.r#test.TempDir.new()?

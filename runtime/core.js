@@ -82,12 +82,14 @@ const attribute = (key) => {
 }
 
 export const h = globalThis.h = globalThis.__h = (tag, props, ...children) => {
+  // As in React, `<g {...props} />` in a component draws what stood between the component's tags.
+  if (!children.length && props?.children != null) children = [].concat(props.children)
   if (typeof tag === 'function') return tag({ ...props, children })
   if (typeof tag !== 'string') throw new TypeError(`A tag in the markup is ${tag}, not a component. Is it imported, and is the name right?`)
   let out = ''
   for (const key in props) {
     let v = props[key]
-    if (v == null || v === false || key === 'key') continue
+    if (v == null || v === false || key === 'key' || key === 'children') continue
     if (key === 'style' && typeof v === 'object') v = Object.entries(v).map(([k, x]) => `${k.startsWith('--') ? k : kebab(k)}:${x}`).join(';')
     if (typeof v === 'number' ? !Number.isFinite(v) : v === 'NaN') throw new RangeError(`${key} of <${tag}> is ${v}`)
     if (typeof v === 'function') throw new TypeError(`${key} of <${tag}> is a function. Call it`)
