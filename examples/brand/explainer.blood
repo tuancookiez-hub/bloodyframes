@@ -61,7 +61,7 @@ fn wide() -> Layout {
         pieces: Pieces { text: 22.0, x: 48.0, left: 190.0, wide: 728.0, top: 130.0, down: 66.0, high: 52.0 },
         race: Race {
             small: 22.0, names: 48.0, x: 222.0, second: 34.0, high: 38.0, gap: 8.0,
-            notes: [("seconds to export. middle of seven runs, busy PC, RTX 3070", 128.0)],
+            notes: [("seconds to export. middle of seven runs, desktop PC, RTX 3070", 128.0)],
             heats: [
                 Heat { words: "a real film, encoded on the graphics card", y: 188.0, times: numbers.GPU, from: 0.7, long: 1.2 },
                 Heat { words: "the same film, encoded with x264", y: 332.0, times: numbers.PROCESSOR, from: 2.3, long: 1.6 },

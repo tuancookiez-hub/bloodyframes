@@ -16,7 +16,7 @@ fn tall() -> explainer.Layout {
         pieces: explainer.Pieces { text: 24.0, x: 28.0, left: 148.0, wide: 540.0, top: 236.0, down: 88.0, high: 68.0 },
         race: explainer.Race {
             small: 26.0, names: 28.0, x: 226.0, second: 19.0, high: 52.0, gap: 10.0,
-            notes: [("middle of seven runs, busy PC, RTX 3070", 232.0)],
+            notes: [("middle of seven runs, desktop PC, RTX 3070", 232.0)],
             heats: [
                 explainer.Heat { words: "encoded on the graphics card", y: 318.0, times: numbers.GPU, from: 0.7, long: 1.2 },
                 explainer.Heat { words: "encoded with x264", y: 530.0, times: numbers.PROCESSOR, from: 2.3, long: 1.6 },
