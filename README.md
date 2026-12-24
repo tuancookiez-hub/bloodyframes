@@ -236,8 +236,12 @@ Install what it needs, and ask me before you do.
 Then make a video with it: YOUR IDEA, SECONDS long.
 ```
 
-[AGENTS.md](AGENTS.md) shows the agent the way, and the [skill](skills/bloodyframes/SKILL.md) teaches it to write scenes and to check them. To have
-the skill in every project, copy the folder `skills/bloodyframes` to where your agent keeps its skills.
+[AGENTS.md](AGENTS.md) shows the agent the way. The [skill](skills/bloodyframes/SKILL.md) teaches it to write scenes and to check them. To install the
+skill alone:
+
+```sh
+npx skills add tuancookiez-hub/bloodyframes
+```
 
 <details>
 <summary><b>A longer message, when bf.exe is built already</b></summary>
@@ -248,19 +252,19 @@ What it should show: YOUR IDEA. Length: SECONDS.
 
 Read skills/bloodyframes/SKILL.md and the
 reference beside it first.
-Write the scene in scenes/NAME/scene.blood. Its fonts,
-pictures and sounds go in scenes/NAME/media.
+Write the scene in films/NAME/scene.blood. Its fonts,
+pictures and sounds go in films/NAME/media.
 Use only what the table "What works" lists.
 Each frame may depend only on its frame number.
 
 Check your work:
-./bf.exe inspect scenes/NAME
-./bf.exe strip scenes/NAME --out sheet.png
+./bf.exe inspect films/NAME
+./bf.exe strip films/NAME --out films/sheet.png
 Look at the sheet and fix what looks wrong.
-./bf.exe inspect scenes/NAME --pops
-./bf.exe audio scenes/NAME
+./bf.exe inspect films/NAME --pops
+./bf.exe audio films/NAME
 Then make the film and tell me where it is:
-./bf.exe render scenes/NAME film.mp4
+./bf.exe render films/NAME films/NAME.mp4
 ```
 
 </details>

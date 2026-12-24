@@ -16,7 +16,12 @@ priv fn run(args: Vec<str>) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std
     if args.len() == 0 { std.sys.Stdio.write_out(help_text(""))?; return 0u8 }
     let rest = args.slice(1, args.len())
     match args[0] {
-        "help" | "--help" | "-h" => { std.sys.Stdio.write_out(help_text(if rest.len() > 0 { rest[0].clone() } else { "" }))?; return 0u8 }
+        "help" | "--help" | "-h" => { 
+            let about = if rest.len() > 0 { rest[0].clone() } else { "" }
+            if about != "" && help_text(about) == help_text("") { fail SceneError { message: "There is no command $about. `help` lists them." } }
+            std.sys.Stdio.write_out(help_text(about))?
+            return 0u8
+        }
         "bench" => { bench(rest)?; return 0u8 }
         // The speed tests' spelling before they moved under `bench`.
         "frame" | "time" | "gputime" | "check" | "export" => { bench(args)?; return 0u8 }

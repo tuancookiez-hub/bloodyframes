@@ -110,7 +110,7 @@ priv fn inspect(a: Args) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std.sy
         }
     }
     if a.has("json") { out.push(if out == "" { "[]\n" } else { "]\n" }) }
-    else { out.push("Checked $checked of ${to - from} frames: $errors errors, ${list.len() - errors} warnings\n") }
+    else { out.push("Checked $checked of ${to - from} frames${if a.has("pops") && !ended { ", and all of them for jumps" } else { "" }}: $errors errors, ${list.len() - errors} warnings\n") }
     std.sys.Stdio.write_out(out)?
     if errors > 0 { 2u8 } else { 0u8 }
 }

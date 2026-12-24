@@ -70,7 +70,9 @@ bf.svg"$rows<rect y='400' width='${size * 4.0}' height='8' fill='#fff'/>"
 - **Text and structs move.** After `let b = [a]` or `bf.Clip { file: a }`, `a` is gone. Use `a.clone()` to keep it. Calling a function with `a` is fine.
 - **`if` and `match` give values:** `let x = if on { 1.0 } else { 2.0 }`. The last line of a function is its result.
 - **A value that may be missing** is `.Some(v)` or `.None`: `if w.start is .Some(s) { ... }`, or `text.find("x") ?? 0`.
-- **Maths:** `x.sin()`, `x.cos()`, `x.sqrt()`, `x.abs()`, `x.floor()`, `x.hypot(y)`, `std.f64.min(a, b)`, `std.f64.max(a, b)`, `std.f64.clamp(x, 0.0, 1.0)`, `std.f64.PI`.
+- **Maths:** `x.abs()`, `.sqrt()`, `.pow(2.0)`, `.exp()`, `.ln()`, `.sin()`, `.cos()`, `.tan()`, `.asin()`, `.acos()`, `.atan()`, `y.atan2(x)`, `.hypot(y)`,
+  `.floor()`, `.ceil()`, `.round()`, `.fract()`, `.min(b)`, `.max(b)`, `.clamp(0.0, 1.0)`; `a % b`, `-x` and `std.f64.PI`. Angles are in radians.
+  A bare number has no methods: write `let a: f64 = 0.86`, then `a.asin()`.
 - **Nothing is kept from one frame to the next.** A `const` holds fixed values; everything else is worked out again in each frame.
 - `blood guide language` prints the rest.
 
@@ -529,7 +531,7 @@ A mistake in a scene is told with its file, line and what to write instead. A fr
 | You see | Do |
 |---|---|
 | `This number needs a point` | `5.0`, not `5`; `.to_f64()` after a count |
-| `It is open what kind of number this is` | `let x: f64 = 1.0` |
+| `It is open what kind of number this is` | `let x: f64 = 1.0`, also in place of `(1.0).asin()` |
 | `It is open of what kind this is` | `let dots: Vec<bf.Svg> = [...]` |
 | `This asks the renderer` | `needs { bf.Renderer }` after what the function returns |
 | `was handed over in line 4, and is gone after that` | `name.clone()` in that line |
@@ -537,7 +539,7 @@ A mistake in a scene is told with its file, line and what to write instead. A fr
 | `a top-level value is a const` | there are no globals; pass values to functions |
 | a syntax error at `while bf.Font { ... }` | put the struct in brackets: `while (bf.Font { size }).width(words) < 300.0 { ... }` |
 | `is not closed before </svg>` | end the tag with `/>`, or write its closing tag |
-| the wrong font, and no message | the family is not in `media`, or is spelled in another way |
+| the wrong font | `bf inspect` names it: the family is neither in `media` nor on this computer, or is spelled in another way. `still` and `strip` say nothing |
 | a function cannot be put into a `let` or a struct | functions are only written where they are used, as in `draw_with(f) { w, drawn => ... }` |
 
 ## Commands

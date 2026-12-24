@@ -51,6 +51,7 @@ test "what the compiler says about names and moved values is told plainly" {
         ("[check] rejected argument_arity_mismatch: expected 2 arguments, got 3 (scene.draw) at scene.blood:3:9 (expr 1)", "The number of values does not fit this function. It is written move_to(f: Frame, at: f64), where"),
         ("[check] rejected argument_arity_mismatch: expected 2 arguments, got 3 (scene.draw) at scene.blood:4:9 (expr 1)", "The number of values does not fit this function. They go in its order"),
         ("[access] rejected use_after_move: use of moved value `a` (moved at expr 4) — `.clone()` `a` before moving it (scene:scene.draw) at scene.blood:4:1 (expr 8)\n at scene.blood:3:5 (expr 4): `a` moved here", "`a` was handed over in line 3, and is gone after that. Write a.clone() there"),
+        ("[check] rejected dot_call: no method `.powf` on `f64` (scene.draw) at scene.blood:3:1 (expr 1)", "Numbers have no `.powf`. Write .pow(2.0). They have abs,"),
         // Nothing better is known: the compiler's words stay.
         ("[check] rejected odd_thing: this is new (scene.draw) at scene.blood:3:1 (expr 1)", "odd thing: this is new"),
     ] { assert compile_told(said, "", parts).starts_with(told) }

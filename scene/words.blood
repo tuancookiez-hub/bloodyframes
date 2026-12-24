@@ -158,11 +158,17 @@ priv fn told_missing(code: str, what: str, before: str, after: str, parts: Vec<(
     if what.contains("no `length` field") || what.contains("no method `.length`") || what.contains("no method `.size`") { return "How many there are is told by .len()" }
     let name = told_between(what, if code == "dot call" { "no method `." } else { "no trait impl providing `" }, "`")
     if name == "" { return "" }
+    if kind == "f64" {
+        let near = match name { "powf" | "powi" => ".pow(2.0)", "log" => ".ln(), .log2()", "sign" => ".signum()", "mod" | "rem" => "the sign: a % b", _ => "" }
+        return "Numbers have no `.$name`. ${if near == "" { "" } else { "Write $near. " }}They have $NUMBER_METHODS"
+    }
     let all = told_methods(kind, parts)
     if all.len() == 0 { return "" }
     let near = told_near(name, all)
     "$kind has no `$name`. ${if near == "" { "" } else { "Did you mean `$near`? " }}It has ${std.text.join(all, ", ")}"
 }
+
+priv const NUMBER_METHODS: str = "abs, sqrt, pow, exp, ln, sin, cos, tan, asin, acos, atan, atan2, hypot, floor, ceil, round, fract, min, max, clamp"
 
 /// What to write when the text cannot be read as Blood at all.
 priv fn told_syntax(code: str, what: str, before: str, after: str) -> str {

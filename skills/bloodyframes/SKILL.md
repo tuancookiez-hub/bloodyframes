@@ -19,14 +19,15 @@ blood --version     # the compiler, which bf runs for each changed scene
 ffmpeg -version     # reads and writes sound and video
 ```
 
-All three have to be on the PATH, or give FFmpeg's place in `FFMPEG`. When `bf` is missing, build it as the README's
-[Install](../../README.md#install) says, and use the path to it, such as `./bf.exe`, in place of `bf`.
+`bf` stands for the program. When it is not on the PATH, write the path to it instead, such as `./bf.exe`. When there is none yet, build it as the
+README's [Install](https://github.com/tuancookiez-hub/bloodyframes#install) says. The other two have to be on the PATH, or give FFmpeg's place in `FFMPEG`.
 
 ## Order of work
 
 1. **Settle** the length, the size and the times things happen. With a voice or music, those times come from the sound.
 2. **Start:** `bf new my-film` makes a folder with a small scene that runs. Put fonts, pictures, sounds and clips in `my-film/media`.
-   Scenes name them without the folder: `href='logo.png'`.
+   Scenes name them without the folder: `href='logo.png'`. In a copy of the bloodyframes repository use `films/my-film`: git ignores `films`.
+   The folder `.bloodyframes` that appears is what `bf` compiled. It can be deleted at any time.
 3. **Read [the reference](references/api.md),** first "The language in two minutes", then the parts you need. Do not guess names.
 4. **Write one scene, look at it, fix it,** then write the next. Compiling after a change takes a few seconds; looking again at the same scene takes none.
 5. **Tell the user to run** `bf preview my-film`. It follows every save.
@@ -73,14 +74,16 @@ fn dot(f: bf.Frame, n: u64) -> bf.Svg {
 }
 ```
 
-More to copy from is in [`examples`](../../examples): `hello`, `dots` (a spring, measured text), `scenes` (transitions), `text`, `media` (sound and clips), `captions`, `lottie`,
+More to copy from is in [`examples`](https://github.com/tuancookiez-hub/bloodyframes/tree/main/examples): `hello`, `dots` (a spring, measured text), `scenes` (transitions), `text`, `media` (sound and clips), `captions`, `lottie`,
 `shaders` and `three` (3D).
 
 ## Rules
 
 - **Only the frame counts.** Frames are drawn at the same time and out of order. Nothing stays from one to the next, and chance comes from
   `bf.random_of("star $n")`.
-- **Put the font in `media`** and use its family name. Another computer may not have a system font.
+- **Fonts:** put the file in `media` and use its family name; Google Fonts has free ones. A font of this computer works too, and is fine when only the
+  finished film is passed on. `bf inspect` warns when a font is missing.
+- **Sound:** when the user said nothing about it, a silent film is fine. Tell them that it is silent.
 - **Text does not wrap.** Break it with `font.paragraph`, shorten it with `font.fit`, or measure it with `font.width`.
 - **Close every tag:** `<rect .../>`, with its slash.
 - **An `id` must be the only one in the picture.** Use `bf.unique_id("name")` in anything drawn twice, and different names in two scenes that
@@ -101,10 +104,10 @@ right edge. It says nothing about things on top of each other. `bf still NAME TI
 
 - [ ] `bf inspect` reports 0 errors, and you know why for each warning.
 - [ ] `bf inspect my-film --pops`: nothing jumps that should not. Words that switch on purpose are reported too.
-- [ ] `bf audio my-film`: about -14 LUFS for the web, true peak -1 or less, silence only where it is meant.
+- [ ] With sound, `bf audio my-film`: about -14 LUFS for the web, true peak -1 or less, silence only where it is meant.
 - [ ] `bf timeline` shows the scenes and the length you meant.
-- [ ] A strip of the whole film, and one of each scene: nothing jumps, nothing is empty that should not be.
-- [ ] Stills of the first and last frame of each scene, and of the middle of each transition.
+- [ ] A strip of the whole film, and one of each scene, or in one long shot of each change: nothing jumps, nothing is empty that should not be.
+- [ ] Stills of the first and last frame of each scene or part, and of the middle of each change.
 - [ ] Every line of text at full size: the right font, not cut, not covered, readable, and on screen long enough to read aloud.
 - [ ] After `render`: the file is there and as long as it should be. You cannot hear it, so ask the user to listen.
 

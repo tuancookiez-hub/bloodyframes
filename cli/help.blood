@@ -112,7 +112,7 @@ priv fn help_text(command: str) -> str {
               --pops            also what appears, vanishes or jumps from one frame to the next
               --json
 
-            The exit status is 2 when there is an error.
+            The exit status is 2 when it found errors, and 1 when the scene does not compile or run at all.
 
             """,
         "new" => """

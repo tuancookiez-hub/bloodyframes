@@ -3,10 +3,11 @@
 **Your user wants a video:** read [skills/bloodyframes/SKILL.md](skills/bloodyframes/SKILL.md) and follow it. The short version:
 
 1. Is there a `bf.exe` (Windows) or `bf` (Linux) here? If not, build it as [Install](README.md#install) says. Ask before you install programs.
-2. `./bf.exe new my-film` makes a small film that runs. Write the scene in `my-film/scene.blood`, with
+2. `./bf.exe new films/my-film` makes a small film that runs; git ignores `films`. Write the scene in `films/my-film/scene.blood`, with
    [the reference](skills/bloodyframes/references/api.md) open. Do not guess names.
-3. Look at what you made: `./bf.exe strip my-film --out sheet.png`, then open the picture. `./bf.exe inspect my-film` finds mistakes.
-4. `./bf.exe render my-film film.mp4`, and tell your user where the file is.
+3. Look at what you made: `./bf.exe strip films/my-film --out films/sheet.png`, then open the picture. `./bf.exe inspect films/my-film` finds mistakes.
+4. Go through "Before calling it done" in the skill. This list does not replace it.
+5. `./bf.exe render films/my-film films/my-film.mp4`, and tell your user where the file is.
 
 `./bf.exe help` lists all commands. `inspect`, `audio`, `onion` and `still` with `--ids` also answer in JSON with `--json`.
 
@@ -21,7 +22,7 @@ It is a rewrite of [fframes](https://github.com/dmtrKovalenko/fframes); [PARITY.
 
 ```sh
 blood check              # names and types, in seconds: after every edit
-blood test               # all tests, about a minute
+blood test               # all tests, up to a minute
 blood test 'NAME'        # one of them
 blood build -o bf.exe    # the program (-o bf on Linux)
 ```
