@@ -1,0 +1,209 @@
+/// Sudden changes: elements that appear, vanish, jump or change their size from one frame to the next, while they stand still
+/// before and after. Something that moves or fades does so in several frames in a row, and is not found.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+priv enum PopKind { Appears, Vanishes, Shows, Hides, Jumps, Resizes }
+
+/// A change from the frame before `frame` to that one. `more` elements of the same group, `around`, change in the same way.
+priv struct Pop { kind: PopKind, frame: u64, scene: str, name: str, title: str, named: bool, kin: str, tag: str, from: svg.BBox, to: svg.BBox, far: f64, around: u64, more: u64 = 0 }
+
+/// A change of opacity smaller than this is not sudden.
+priv const POP_SEEN: f64 = 0.3
+/// Things without an id that are smaller than this part of the width of the film, or than 10 pixels, are not told.
+priv const POP_DUST: f64 = 0.008
+/// The frames around a sudden change may hold this part of it.
+priv const POP_STILL: f64 = 0.25
+
+/// Two frames next to each other. `back` leads from an element of the second to the same one in the first, `forth` the other
+/// way. `cut`: a scene starts or ends between them.
+priv struct PopStep { back: Vec<u64>, forth: Vec<u64>, cut: bool }
+
+/// Looks at every frame of `from..to` and adds what it finds to `list`.
+priv fn find_pops(r: Reel, mut fonts: Fonts, m: Media, from: u64, to: u64, mut list: Vec<Finding>) needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let p = new_painter(16, 16)?
+    let shots: Vec<LookShot> = []
+    let steps: Vec<PopStep> = []
+    let found: Vec<Pop> = []
+    // One frame more on both sides tells whether things stand still there.
+    let first = if from > 0 { from - 1 } else { 0 }
+    let last = std.num.min(to + 1, r.info.frames)
+    for f in first..last {
+        // The other checks tell what is wrong with a frame that cannot be read.
+        let doc = scene_markup(r.id, f, mut fonts, m) catch { _ => { break } }
+        let shot = look_at(doc, f, r.info, fonts, mut p) catch { _ => { break } }
+        if shots.len() > 0 {
+            let before = shots[shots.len() - 1]
+            let cut = r.times.scenes.any { s => s.start == f || s.end == f }
+            let back = if cut { [] } else { look_pairs(before, shot) }
+            steps.push(PopStep { forth: look_forth(back, before.items.len()), back, cut })
+        }
+        shots.push(shot)
+        if shots.len() > 4 { let _ = (try shots.remove(0)).ok(); let _ = (try steps.remove(0)).ok() }
+        // The step before the last one is judged with a frame on either side.
+        let n = shots.len()
+        if n >= 3 { pops_between(shots, steps, n - 2, r, from, to, mut found) }
+    }
+    let n = shots.len()
+    if n >= 2 { pops_between(shots, steps, n - 1, r, from, to, mut found) }
+    pops_told(found, mut list)
+}
+
+/// Where element `i` of shot `at` is in the shot before or after, or NOWHERE. `known` is false when there is no such frame of the
+/// same scene.
+priv fn pop_beside(shots: Vec<LookShot>, steps: Vec<PopStep>, at: u64, i: u64, later: bool) -> (bool, u64) {
+    if i == NOWHERE { return (true, NOWHERE) }
+    if later {
+        if at + 1 >= shots.len() || steps[at].cut { return (false, NOWHERE) }
+        return (true, steps[at].forth[i])
+    }
+    if at == 0 || steps[at - 1].cut { return (false, NOWHERE) }
+    (true, steps[at - 1].back[i])
+}
+
+priv fn pop_seen(shot: LookShot, i: u64) -> f64 { if i == NOWHERE { 0.0 } else { shot.items[i].seen } }
+
+/// Judges what changes between shot `at - 1` and shot `at`.
+priv fn pops_between(shots: Vec<LookShot>, steps: Vec<PopStep>, at: u64, r: Reel, from: u64, to: u64, mut found: Vec<Pop>) {
+    let frame = shots[at].frame
+    if frame <= from || frame >= to || steps[at - 1].cut || shots[at].items.len() == 0 || shots[at - 1].items.len() == 0 { return }
+    let scene = ""
+    for s in r.times.scenes { if frame >= s.start && frame < s.end { scene = s.name.clone() } }
+    let least = std.f64.hypot(r.info.width.to_f64(), r.info.height.to_f64()) * 0.005
+    // Pairs of the same element before and after, from the whole picture down to single shapes.
+    let open: Vec<(u64, u64, u64)> = [(0, 0, 0)]
+    let next: u64 = 0
+    while next < open.len() {
+        let (a, b, around) = open[next]
+        next += 1
+        if pop_judged(shots, steps, at, a, b, around, least, scene, mut found) { continue }
+        if a == NOWHERE || b == NOWHERE { continue }
+        for k in shots[at].items[b].kids {
+            let mate = steps[at - 1].back[k]
+            open.push((mate, k, b))
+        }
+        for k in shots[at - 1].items[a].kids { if steps[at - 1].forth[k] == NOWHERE { open.push((k, NOWHERE, b)) } }
+    }
+}
+
+/// Notes the change of one element, if it is sudden. True when what is inside of it needs no look of its own.
+priv fn pop_judged(shots: Vec<LookShot>, steps: Vec<PopStep>, at: u64, a: u64, b: u64, around: u64, least: f64, scene: str, mut found: Vec<Pop>) -> bool {
+    if a == 0 && b == 0 { return false }
+    let group = if b == NOWHERE { shots[at - 1].items[a].group } else { shots[at].items[b].group }
+    let (s1, s2) = (pop_seen(shots[at - 1], a), pop_seen(shots[at], b))
+    // What comes over the edge of the picture is seen all of a sudden when it is fast.
+    let came = a != NOWHERE && b != NOWHERE && !group && pop_way(shots[at - 1], a, shots[at], b).0 >= 1.0
+    if came && std.f64.abs(shots[at - 1].items[a].ink - shots[at].items[b].ink) < POP_SEEN { s2 = s1 }
+    // Something that is there in both frames changed by itself only when its own opacity did; otherwise it is what is in it.
+    let whole = !group || a == NOWHERE || b == NOWHERE || std.f64.abs(shots[at - 1].items[a].fade - shots[at].items[b].fade) >= POP_SEEN
+    let change = std.f64.abs(s2 - s1)
+    if whole && change >= POP_SEEN {
+        let (known0, a0) = pop_beside(shots, steps, at - 1, a, false)
+        let (known3, b3) = pop_beside(shots, steps, at, b, true)
+        let s0 = if a == NOWHERE || !known0 { s1 } else { pop_seen(shots[at - 2], a0) }
+        let s3 = if b == NOWHERE || !known3 { s2 } else { pop_seen(shots[at + 1], b3) }
+        let slack = change * POP_STILL
+        let flash = std.f64.abs(s3 - s1) <= slack && std.f64.abs(s3 - s2) > slack
+        let still = std.f64.abs(s1 - s0) <= slack && (std.f64.abs(s3 - s2) <= slack || flash)
+        // Growing out of nothing, or shrinking to it, is a way to come and go.
+        let grows = s2 > s1 && known3 && b != NOWHERE && b3 != NOWHERE && look_size(shots[at + 1].items[b3].box) > 1.2 * look_size(shots[at].items[b].box)
+        let shrinks = s2 < s1 && known0 && a != NOWHERE && a0 != NOWHERE && look_size(shots[at - 2].items[a0].box) > 1.2 * look_size(shots[at - 1].items[a].box)
+        if still && !grows && !shrinks {
+            let kind: PopKind = if s2 > s1 { if flash { .Shows } else { .Appears } } else if flash { .Hides } else { .Vanishes }
+            // As it is while it can be seen.
+            let (n, i): (u64, u64) = if s2 > s1 { (at, b) } else { (at - 1, a) }
+            let box = shots[n].items[i].box
+            pop_note(shots[n], i, shots[at].frame, kind, scene, box, box, 0.0, around, mut found)
+        }
+        return true
+    }
+    if a == NOWHERE || b == NOWHERE { return true }
+    if s1 < 0.15 || pop_seen(shots[at], b) < 0.15 { return false }
+    let (known0, a0) = pop_beside(shots, steps, at - 1, a, false)
+    let (known3, b3) = pop_beside(shots, steps, at, b, true)
+    let now = pop_way(shots[at - 1], a, shots[at], b)
+    let before: (f64, f64) = if known0 && a0 != NOWHERE { pop_way(shots[at - 2], a0, shots[at - 1], a) } else { (0.0, 0.0) }
+    let after: (f64, f64) = if known3 && b3 != NOWHERE { pop_way(shots[at], b, shots[at + 1], b3) } else { (0.0, 0.0) }
+    let (old, new) = (shots[at - 1].items[a].box, shots[at].items[b].box)
+    if now.0 >= least && before.0 <= now.0 * POP_STILL && after.0 <= now.0 * POP_STILL {
+        pop_note(shots[at], b, shots[at].frame, .Jumps, scene, old, new, now.0, around, mut found)
+        return true
+    }
+    if now.1 >= least && before.1 <= now.1 * POP_STILL && after.1 <= now.1 * POP_STILL {
+        pop_note(shots[at], b, shots[at].frame, .Resizes, scene, old, new, now.1, around, mut found)
+        return true
+    }
+    false
+}
+
+/// How far an element goes from one shot to another, and by how much its size changes.
+priv fn pop_way(from: LookShot, a: u64, to: LookShot, b: u64) -> (f64, f64) {
+    let x = from.items[a]
+    let y = to.items[b]
+    if !x.box.valid || !y.box.valid { return (0.0, 0.0) }
+    if x.group {
+        // Its box changes with what is in it, so only its own place counts.
+        if same_view(x.view, y.view) { return (0.0, 0.0) }
+        let .Some(back) = x.view.invert() else { return (0.0, 0.0) }
+        let (cx, cy) = ((x.box.min_x + x.box.max_x) * 0.5, (x.box.min_y + x.box.max_y) * 0.5)
+        let q = svg.tf_mul(y.view, back).apply(cx, cy)
+        return (std.f64.hypot(q.x - cx, q.y - cy), 0.0)
+    }
+    // A bar that grows and a line of text that gets longer stay where one of their sides stays.
+    let across = pop_least(x.box.min_x, x.box.max_x, y.box.min_x, y.box.max_x)
+    let down = pop_least(x.box.min_y, x.box.max_y, y.box.min_y, y.box.max_y)
+    let size = if x.words != y.words { 0.0 } else { std.f64.max(std.f64.abs(look_wide(x.box) - look_wide(y.box)), std.f64.abs(look_high(x.box) - look_high(y.box))) }
+    (std.f64.hypot(across, down), size)
+}
+
+priv fn pop_least(a0: f64, a1: f64, b0: f64, b1: f64) -> f64 {
+    std.f64.min(std.f64.min(std.f64.abs(b0 - a0), std.f64.abs(b1 - a1)), std.f64.abs(b0 + b1 - a0 - a1) * 0.5)
+}
+
+priv fn pop_note(shot: LookShot, i: u64, frame: u64, kind: PopKind, scene: str, from: svg.BBox, to: svg.BBox, far: f64, around: u64, mut found: Vec<Pop>) {
+    let k = shot.items[i]
+    // Sparks and dust come and go all the time.
+    if k.id == "" && std.f64.max(std.f64.max(look_wide(to), look_high(to)), std.f64.max(look_wide(from), look_high(from))) < std.f64.max(POP_DUST * look_wide(shot.items[0].box), 10.0) { return }
+    let n = found.len()
+    if n > 0 && found[n - 1].frame == frame && found[n - 1].kind == kind && found[n - 1].around == around { found[n - 1].more += 1; return }
+    found.push(Pop { kind, frame, scene: scene.clone(), name: look_name(shot, i), title: look_title(shot, i, 40), named: k.id != "", kin: shot.tree.nodes[k.at].tag.clone(), tag: look_tag(shot, i), from, to, far, around })
+}
+
+/// Most changes of one frame that are told one by one.
+priv const POP_MOST: u64 = 8
+
+/// Turns changes into warnings. The same one again and again, such as a light that blinks, is told once.
+priv fn pops_told(found: Vec<Pop>, mut list: Vec<Finding>) {
+    // Kind, scene and element, where it was, and which finding that is.
+    let known: Vec<(str, svg.BBox, u64)> = []
+    let (frame, in_frame): (u64, u64) = (0, 0)
+    for i in 0..found.len() {
+        let x = found[i]
+        if x.frame != frame { frame = x.frame; in_frame = 0 }
+        let (what, key) = match x.kind {
+            .Appears => ("appears at once", "a"),
+            .Vanishes => ("vanishes at once", "v"),
+            .Shows => ("shows for a single frame", "f"),
+            .Hides => ("is gone for a single frame", "h"),
+            .Jumps => ("jumps ${look_px(x.far)} pixels, from ${look_px(x.from.min_x)},${look_px(x.from.min_y)} to ${look_px(x.to.min_x)},${look_px(x.to.min_y)}", "j"),
+            .Resizes => ("changes its size at once, from ${look_px(look_wide(x.from))}x${look_px(look_high(x.from))} to ${look_px(look_wide(x.to))}x${look_px(look_high(x.to))}", "s"),
+        }
+        // Elements without an id are the same when they are in the same place.
+        let name = "$key ${x.scene}/${if x.named { x.name.clone() } else { x.kin.clone() }}"
+        let before = NOWHERE
+        for (other, box, at) in known { if other == name && (x.named || look_meet(box, x.to).valid) { before = at; break } }
+        if before != NOWHERE { if list[before].last != x.frame { list[before].count += 1; list[before].last = x.frame }; continue }
+        in_frame += 1
+        if in_frame > POP_MOST {
+            if in_frame == POP_MOST + 1 {
+                let more: u64 = 0
+                for y in found { if y.frame == frame { more += 1 } }
+                list.push(Finding { error: false, text: "${more - POP_MOST} more elements change at once in this frame", first: frame, count: 1, scene: x.scene.clone() })
+            }
+            continue
+        }
+        known.push((name, x.to, list.len()))
+        let place = if x.kind is .Jumps { "" } else { " at ${look_where(x.to)}" }
+        list.push(Finding { error: false, text: "${x.title}$place $what${if x.more > 0 { ", and so ${if x.more == 1 { "does" } else { "do" }} ${x.more} more beside it" } else { "" }}", first: x.frame, last: x.frame, count: 1, scene: x.scene.clone(), tag: x.tag.clone(), element: x.name.clone(), far: x.far, box: x.to })
+    }
+}

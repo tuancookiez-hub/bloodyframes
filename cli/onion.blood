@@ -1,0 +1,222 @@
+/// A movement in one picture: several moments over each other, earlier ones fainter, and the way that each element goes.
+namespace bloodyframes
+
+/// One element through the frames it is in: which shot, and which of its items.
+priv struct OnionTrack {
+    spots: Vec<(u64, u64)>,
+    /// Goes somewhere or changes its size, so every moment of it is drawn.
+    moves: bool = false,
+    /// Where it stands still: the moment that shows it best.
+    best: u64 = NOWHERE,
+}
+
+/// The way of the middle of an element, in the film.
+priv struct OnionWay { title: str, points: Vec<svg.Pt>, dots: Vec<svg.Pt>, far: f64 }
+
+/// More frames than this between the first and the last moment are not needed for a smooth way.
+priv const ONION_FRAMES: u64 = 240
+/// More ways than this cannot be told apart.
+priv const ONION_WAYS: u64 = 40
+
+/// `onion SCENE RANGE`.
+priv fn onion(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
+    let path = scene_path(a, "onion SCENE RANGE")?
+    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(true))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let (from, to) = r.times.frames_in(if a.words.len() > 1 { a.words[1].clone() } else { a.get("range", "all") })?
+    let frames = frames_across(from, to, a.whole("count", 6)?)
+    let shots: Vec<LookShot> = []
+    let backs: Vec<Vec<u64>> = []
+    // Which shot each of the moments is.
+    let moments: Vec<u64> = []
+    let scratch = new_painter(16, 16)?
+    let step = (to - from) / ONION_FRAMES + 1
+    for f in from..to {
+        if frames.contains(f) { moments.push(shots.len()) } else if (f - from) % step != 0 { continue }
+        let shot = onion_shot(r, f, mut fonts, m, mut scratch) catch { SceneError { message } => { fail SceneError { message: "Frame $f: ${told(explain(message, r.files, path))}" } } }
+        if shots.len() > 0 { backs.push(look_pairs(shots[shots.len() - 1], shot)) }
+        shots.push(shot)
+    }
+    let tracks = onion_tracks(shots, backs)
+    onion_sort(mut tracks, shots, moments)
+    let k = a.number("scale", 1.0)?
+    let p = new_painter((r.info.width.to_f64() * k + 0.5).to_u64(), (r.info.height.to_f64() * k + 0.5).to_u64())?
+    let clips = Clips.new()
+    defer clips.close()
+    for at in moments { lend_pictures(shots[at].tree, mut clips, m, mut p) catch { SceneError { message } => { fail SceneError { message: "Frame ${shots[at].frame}: ${told(explain(message, r.files, path))}" } } } }
+    p.view = svg.tf_identity()
+    let ground = if r.info.background.trim() == "none" { "transparent" } else { r.info.background.clone() }
+    p.clear(svg.pack_premul(color_of(ground) ?? svg.rgba_black(), 1.0))
+    onion_layers(shots, tracks, moments, fonts, mut p)
+    let ways = onion_ways(shots, tracks, moments)
+    look_overlay(onion_drawn(ways, k, p.canvas.width.to_f64()), mut fonts, mut p)?
+    p.flush()
+    scene_close(r.id)
+    let out = a.get("out", if a.words.len() > 2 { a.words[2].clone() } else { "${name_of(path)}-onion.png" })
+    make_folder_for(out)?
+    save_png(move p, out)?
+    let fps = r.info.fps.to_f64()
+    if a.has("json") {
+        let list = [onion_json(w) for w in ways]
+        std.sys.Stdio.write_out("{\"out\":${std.json.encode(out)},\"frames\":[${std.text.join(["$f" for f in frames], ",")}],\"moving\":[${std.text.join(list, ",")}]}\n")?
+        return
+    }
+    let text = "$out: ${frames.len()} moments, ${seconds_text(frames[0].to_f64() / fps)} to ${seconds_text(frames[frames.len() - 1].to_f64() / fps)}, frames ${std.text.join(["$f" for f in frames], ", ")}\n"
+    for w in ways {
+        let last = w.points[w.points.len() - 1]
+        text.push("  ${w.title}: ${look_px(w.points[0].x)},${look_px(w.points[0].y)} to ${look_px(last.x)},${look_px(last.y)}, ${look_px(w.far)} pixels\n")
+    }
+    if ways.len() == 0 { text.push("  Nothing moves\n") }
+    if ways.len() == ONION_WAYS { text.push("  Only the $ONION_WAYS longest ways are shown\n") }
+    std.sys.Stdio.write_out(text)?
+}
+
+priv fn onion_shot(r: Reel, f: u64, mut fonts: Fonts, m: Media, mut p: Painter) -> LookShot needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let doc = scene_markup(r.id, f, mut fonts, m)?
+    look_at(doc, f, r.info, fonts, mut p)?
+}
+
+priv fn onion_json(w: OnionWay) -> str {
+    let dots = ["[${std.text.fmt_f64_fixed(q.x, 1)},${std.text.fmt_f64_fixed(q.y, 1)}]" for q in w.dots]
+    "{\"element\":${std.json.encode(w.title)},\"far\":${std.text.fmt_f64_fixed(w.far, 1)},\"middles\":[${std.text.join(dots, ",")}]}"
+}
+
+/// Follows every element from shot to shot.
+priv fn onion_tracks(shots: Vec<LookShot>, backs: Vec<Vec<u64>>) -> Vec<OnionTrack> {
+    let tracks: Vec<OnionTrack> = []
+    let before: Vec<u64> = []
+    for n in 0..shots.len() {
+        let now: Vec<u64> = []
+        for i in 0..shots[n].items.len() {
+            let old = if n == 0 { NOWHERE } else { backs[n - 1][i] }
+            let at = if old == NOWHERE { tracks.len() } else { before[old] }
+            if old == NOWHERE { tracks.push(OnionTrack { spots: [] }) }
+            tracks[at].spots.push((n, i))
+            now.push(at)
+        }
+        before = now
+    }
+    tracks
+}
+
+/// Finds out what moves, and when to draw what does not.
+priv fn onion_sort(mut tracks: Vec<OnionTrack>, shots: Vec<LookShot>, moments: Vec<u64>) {
+    for t in mut tracks {
+        let (n0, i0) = t.spots[0]
+        if shots[n0].items[i0].group { continue }
+        let all = shots[n0].items[0].box
+        // The smallest and the largest place of each side.
+        let (low, high, middle) = (svg.bbox_empty(), svg.bbox_empty(), svg.bbox_empty())
+        let counts = false
+        let (covers, most): (bool, f64) = (true, 0.0)
+        for (n, i) in t.spots {
+            let k = shots[n].items[i]
+            if !k.box.valid { continue }
+            svg.bbox_include(mut low, k.box.min_x, k.box.min_y)
+            svg.bbox_include(mut high, k.box.max_x, k.box.max_y)
+            svg.bbox_include(mut middle, (k.box.min_x + k.box.max_x) * 0.5, (k.box.min_y + k.box.max_y) * 0.5)
+            if k.words != shots[n0].items[i0].words { counts = true }
+            if look_size(look_meet(k.box, all)) < 0.9 * look_size(all) { covers = false }
+            if moments.contains(n) && k.seen >= most * 0.95 && k.seen > 0.0 { most = std.f64.max(most, k.seen); t.best = n }
+        }
+        // Something as large as the picture would hide the moments before it.
+        let (left, right) = (std.f64.max(look_wide(low), look_high(low)), std.f64.max(look_wide(high), look_high(high)))
+        // A number that counts up gets wider, but goes nowhere as long as one side or the middle of it stays.
+        let far = if counts { std.f64.min(std.f64.min(left, right), std.f64.max(look_wide(middle), look_high(middle))) } else { std.f64.max(left, right) }
+        t.moves = !covers && far >= 1.5
+        if covers && moments.len() > 0 && t.best != moments[moments.len() - 1] { t.best = NOWHERE }
+    }
+}
+
+/// Draws what stands still, then moment after moment of what moves, then what stands still in front of all that.
+priv fn onion_layers(shots: Vec<LookShot>, tracks: Vec<OnionTrack>, moments: Vec<u64>, fonts: Fonts, mut p: Painter) {
+    let last = moments[moments.len() - 1]
+    let front: u64 = 0
+    for t in tracks { if t.moves { for (n, i) in t.spots { if n == last { front = std.num.max(front, i) } } } }
+    onion_layer(shots[last], last, tracks, 1.0, fonts, mut p) { t, i => !t.moves && t.best == last && i < front }
+    for n in 0..moments.len() {
+        let at = moments[n]
+        // The last one is as strong as in the film.
+        let strength = if n + 1 == moments.len() { 1.0 } else { 0.18 + 0.42 * n.to_f64() / std.num.max(moments.len() - 1, 1).to_f64() }
+        onion_layer(shots[at], at, tracks, strength, fonts, mut p) { t, i => t.moves || (at != last && t.best == at) }
+    }
+    onion_layer(shots[last], last, tracks, 1.0, fonts, mut p) { t, i => !t.moves && t.best == last && i >= front }
+}
+
+/// Draws the elements of shot number `at` for which `wanted` says yes.
+priv fn onion_layer(shot: LookShot, at: u64, tracks: Vec<OnionTrack>, opacity: f64, fonts: Fonts, mut p: Painter, wanted: (OnionTrack, u64) -> bool) {
+    if shot.items.len() == 0 { return }
+    let shown = [shot.items[i].group for i in 0..shot.items.len()]
+    let any = false
+    for t in tracks {
+        for (_, i) in [s for s in t.spots if s.0 == at] { if !shot.items[i].group && wanted(t, i) { shown[i] = true; any = true } }
+    }
+    if !any { return }
+    let tree = shot.tree.clone()
+    for i in 0..shown.len() { if !shown[i] { tree.nodes[shot.items[i].at].attrs.push(Attr { name: "display", value: "none" }) } }
+    tree.nodes[0].attrs.push(Attr { name: "opacity", value: "$opacity" })
+    draw_tree(mut p, tree, fonts)
+}
+
+/// The attributes that say where an element is and how large.
+priv const ONION_PLACE: str = " transform x y width height cx cy r rx ry x1 y1 x2 y2 d points "
+
+priv fn onion_place(shot: LookShot, i: u64) -> str {
+    let out = ""
+    for a in shot.tree.nodes[shot.items[i].at].attrs { if ONION_PLACE.contains(" ${a.name} ") { out.push("${a.name}=${a.value} ") } }
+    out
+}
+
+/// The ways of all elements that move by themselves, the longest first. What only goes along with its group has none.
+priv fn onion_ways(shots: Vec<LookShot>, tracks: Vec<OnionTrack>, moments: Vec<u64>) -> Vec<OnionWay> {
+    let out: Vec<OnionWay> = []
+    for t in tracks {
+        if t.spots.len() < 2 { continue }
+        let (n0, i0) = t.spots[0]
+        let place = onion_place(shots[n0], i0)
+        if !(t.spots.any { s => onion_place(shots[s.0], s.1) != place }) { continue }
+        let (n1, i1) = t.spots[t.spots.len() - 1]
+        let end = shots[n1].items[i1]
+        let back = end.view.invert()
+        let way = OnionWay { title: look_title(shots[n1], i1, 24), points: [], dots: [], far: 0.0 }
+        let extent = svg.bbox_empty()
+        for (n, i) in t.spots {
+            let k = shots[n].items[i]
+            if !k.box.valid || !end.box.valid { continue }
+            let q = svg.Pt { x: (k.box.min_x + k.box.max_x) * 0.5, y: (k.box.min_y + k.box.max_y) * 0.5 }
+            // The box of a group changes with what is in it; its transform is what moves it.
+            if k.group {
+                let .Some(b) = back else { continue }
+                q = svg.tf_mul(k.view, b).apply((end.box.min_x + end.box.max_x) * 0.5, (end.box.min_y + end.box.max_y) * 0.5)
+            }
+            if way.points.len() > 0 { let e = way.points[way.points.len() - 1]; way.far += std.f64.hypot(q.x - e.x, q.y - e.y) }
+            way.points.push(q)
+            svg.bbox_include(mut extent, q.x, q.y)
+            if moments.contains(n) { way.dots.push(q) }
+        }
+        if std.f64.max(look_wide(extent), look_high(extent)) >= 4.0 { out.push(way) }
+    }
+    out.sort_by { x, y => if x.far > y.far { .Less } else if x.far < y.far { .Greater } else { .Equal } }
+    if out.len() > ONION_WAYS { out.truncate(ONION_WAYS) }
+    out
+}
+
+/// Each way as a line, with a dot for each moment. The moments are evenly apart in time, so dots close together are slow.
+priv fn onion_drawn(ways: Vec<OnionWay>, k: f64, wide: f64) -> str {
+    let (lines, dots) = ("", "")
+    let size = std.f64.max(wide / 1920.0, 0.5)
+    for n in 0..ways.len() {
+        let color = look_color(n + 1)
+        let points = ""
+        for q in ways[n].points { points.push("${std.text.fmt_f64_fixed(q.x * k, 2)},${std.text.fmt_f64_fixed(q.y * k, 2)} ") }
+        for (ink, w) in [("#000", 6.0f64), (color.clone(), 3.0f64)] { lines.push("<polyline points=\"$points\" fill=\"none\" stroke=\"$ink\" stroke-width=\"${w * size}\" stroke-linejoin=\"round\" stroke-linecap=\"round\" stroke-opacity=\"${if w > 4.0 { "0.5" } else { "1" }}\"/>") }
+        for i in 0..ways[n].dots.len() {
+            let q = ways[n].dots[i]
+            let r = if i + 1 == ways[n].dots.len() { 9.0 } else { 6.0 }
+            dots.push("<circle cx=\"${q.x * k}\" cy=\"${q.y * k}\" r=\"${r * size}\" fill=\"$color\" stroke=\"#000\" stroke-width=\"${2.0 * size}\"/>")
+        }
+    }
+    "$lines$dots"
+}

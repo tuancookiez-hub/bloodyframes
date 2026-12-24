@@ -1,0 +1,131 @@
+/// The picture that `audio --waveform` makes.
+namespace bloodyframes
+
+priv const WAVE_TOP: f64 = 30.0
+priv const WAVE_HIGH: f64 = 300.0
+/// Rows for the names of tracks under the wave.
+priv const WAVE_ROWS: u64 = 4
+priv const WAVE_ROW: f64 = 17.0
+
+priv const WAVE_INK: str = "#38bdf8"
+priv const LOUD_INK: str = "#ffd166"
+priv const SCENE_INK: str = "#ece6d8"
+priv const TRACK_INK: str = "#ff6b81"
+priv const QUIET_INK: str = "#a8a195"
+
+priv fn wave_safe(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+priv fn wave_at(x: f64) -> str { std.text.fmt_f64_fixed(x, 1) }
+
+/// The height at which the curve shows `lufs`: 0 at the top, -60 and less at the bottom.
+priv fn loud_height(lufs: f64) -> f64 { WAVE_TOP + WAVE_HIGH * (if lufs > -60.0 { std.f64.min(lufs, 0.0) / -60.0 } else { 1.0 }) }
+
+/// The outline of the wave: the highest sample of each column to the right, then the lowest ones back.
+priv fn wave_outline(mix: Sound, columns: u64) -> str {
+    let n = mix.left.len()
+    let (highs, lows): (Vec<f64>, Vec<f64>) = ([], [])
+    for x in 0..columns {
+        let from = x * n / columns
+        let (high, low): (f64, f64) = (0.0, 0.0)
+        for i in from..std.num.min(std.num.max((x + 1) * n / columns, from + 1), n) {
+            for v in [mix.left[i].to_f64(), mix.right[i].to_f64()] { high = std.f64.max(high, v); low = std.f64.min(low, v) }
+        }
+        highs.push(high)
+        lows.push(low)
+    }
+    let half = WAVE_HIGH / 2.0
+    let out = "M0 ${WAVE_TOP + half}"
+    for x in 0..columns { out.push("L$x ${wave_at(WAVE_TOP + half - std.f64.min(highs[x], 1.0) * half)}") }
+    for back in 0..columns {
+        let x = columns - 1 - back
+        // At least a thin line where it is silent.
+        out.push("L$x ${wave_at(WAVE_TOP + half + 1.0 - std.f64.max(lows[x], -1.0) * half)}")
+    }
+    out.push("Z")
+    out
+}
+
+/// Seconds between two marks of time, so that there are at most `most`.
+priv fn wave_step(seconds: f64, most: f64) -> f64 {
+    for step in [0.1f64, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0] { if seconds / step <= most { return step } }
+    3600.0
+}
+
+/// `0.5s`, `12s` or `1:05`, as times are written for every command.
+priv fn wave_time(t: f64, step: f64) -> str {
+    if step < 1.0 { return "${std.text.fmt_f64_fixed(t, 1)}s" }
+    let s = std.f64.round(t).to_u64()
+    if s < 60 { "${s}s" } else { "${s / 60}:${s % 60 / 10}${s % 10}" }
+}
+
+/// Draws the wave, its loudness, the scenes and the starts of the tracks.
+priv fn waveform(mix: Sound, r: SoundReport, tracks: Vec<AudioTrack>, mut fonts: Fonts, width: u64) -> Painter needs { std.sys.Fs } fails { svg.Error, SceneError } {
+    let wide = width.to_f64()
+    let seconds = r.to - r.from
+    let below = WAVE_TOP + WAVE_HIGH
+    let times = below + WAVE_ROWS.to_f64() * WAVE_ROW + 22.0
+    let height = (times + 34.0).to_u64()
+    let st = TextStyle { family: "sans-serif", size: 13.0 }
+    let doc = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$width\" height=\"$height\" font-family=\"sans-serif\" font-size=\"13\">"
+    doc.push("<path d=\"${wave_outline(mix, width)}\" fill=\"$WAVE_INK\" opacity=\"0.75\"/>")
+
+    let usual = wave_at(loud_height(WEB_LUFS))
+    doc.push("<path d=\"M0 ${usual}H$width\" stroke=\"$LOUD_INK\" stroke-dasharray=\"4 6\" opacity=\"0.6\"/>")
+    let loud = Loudness.measure(mix.left, mix.right, mix.rate).momentary()
+    let curve = ""
+    // Each value stands in the middle of its 0.4 seconds.
+    for i in 0..loud.len() { curve.push("${if i == 0 { "M" } else { "L" }}${wave_at((i.to_f64() * 0.1 + 0.2) / seconds * wide)} ${wave_at(loud_height(loud[i]))}") }
+    if curve != "" { doc.push("<path d=\"$curve\" stroke=\"$LOUD_INK\" stroke-width=\"2\" stroke-linejoin=\"round\" fill=\"none\"/>") }
+
+    for i in 0..r.sections.len() {
+        let s = r.sections[i]
+        let x = (s.from - r.from) / seconds * wide
+        let next = if i + 1 < r.sections.len() { (r.sections[i + 1].from - r.from) / seconds * wide } else { wide }
+        doc.push("<path d=\"M${wave_at(x + 0.5)} 8V$below\" stroke=\"$SCENE_INK\" opacity=\"0.7\"/>")
+        fonts.prepare_text(st, s.name)
+        let name = fonts.fit(st, s.name, std.f64.max(next - x - 12.0, 0.0), "…", false)
+        doc.push("<text x=\"${wave_at(x + 6.0)}\" y=\"20\" fill=\"$SCENE_INK\">${wave_safe(name)}</text>")
+    }
+
+    // From the last to the first: names of tracks that start close together go below each other, and a mark on its way down
+    // never crosses the name of a later track. Without room only the mark is left.
+    let marks: Vec<AudioTrack> = [t.clone() for t in tracks if t.start >= r.from && t.start < r.to]
+    marks.sort_by { (a: AudioTrack, b: AudioTrack) -> Ordering => if a.start > b.start { .Less } else if a.start < b.start { .Greater } else { .Equal } }
+    let free = Vec.filled<f64>(WAVE_ROWS, wide + 10.0)
+    for t in marks {
+        let x = (t.start - r.from) / seconds * wide
+        fonts.prepare_text(st, t.file)
+        let long = fonts.width(st, t.file)
+        // At the right edge the name stands before its mark.
+        let left = if x + 6.0 + long > wide { x - 6.0 - long } else { x + 6.0 }
+        let row: u64 = 0
+        while row < WAVE_ROWS && std.f64.max(x, left + long) + 10.0 > free[row] { row += 1 }
+        let end = below + 4.0 + (std.num.min(row, WAVE_ROWS - 1) + 1).to_f64() * WAVE_ROW
+        doc.push("<path d=\"M${wave_at(x + 1.0)} ${below}V${wave_at(end - 2.0)}\" stroke=\"$TRACK_INK\" stroke-width=\"2\"/>")
+        if row == WAVE_ROWS { continue }
+        free[row] = std.f64.min(x, left)
+        doc.push("<text x=\"${wave_at(left)}\" y=\"${wave_at(end - 4.0)}\" fill=\"$TRACK_INK\">${wave_safe(t.file)}</text>")
+    }
+
+    let step = wave_step(seconds, std.f64.max(wide / 90.0, 1.0))
+    let mark = std.f64.ceil(r.from / step - 0.001)
+    while mark * step < r.to - 0.001 {
+        let x = (mark * step - r.from) / seconds * wide
+        doc.push("<path d=\"M${wave_at(x + 0.5)} ${wave_at(times - 14.0)}v-5\" stroke=\"$QUIET_INK\"/><text x=\"${wave_at(x + 4.0)}\" y=\"${wave_at(times)}\" fill=\"$QUIET_INK\">${wave_time(mark * step, step)}</text>")
+        mark += 1.0
+    }
+
+    let x = 6.0
+    for (ink, words) in [(WAVE_INK, "wave"), (LOUD_INK, "loudness, 0 at the top and -60 LUFS at the bottom, dashed: -14, usual on the web"), (SCENE_INK, "scenes"), (TRACK_INK, "tracks start")] {
+        doc.push("<text x=\"${wave_at(x)}\" y=\"${wave_at(times + 24.0)}\" fill=\"$ink\">$words</text>")
+        x += fonts.width(st, words) + 22.0
+    }
+    doc.push("</svg>")
+
+    let p = Painter.new(width, height)?
+    p.clear(rgb(0x0a, 0x0a, 0x0a))
+    fonts.prepare(doc)
+    draw_tree(mut p, Tree.parse(doc) catch { _ => { fail SceneError { message: "The picture of the sound could not be drawn" } } }, fonts)
+    p.flush()
+    p
+}

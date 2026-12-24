@@ -27,7 +27,7 @@ priv const CAPTIONS_KEPT: u64 = 24
 priv fn captions_answer(mut fonts: Fonts, m: Media, question: str) -> str needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let q = std.json.decode<CaptionAsk>(question) catch { _ => { fail SceneError { message: "This question about captions cannot be read: $question" } } }
     let from = "${q.file}\n${q.made} ${std.json.encode(q.grouping)}\n${q.source}"
-    m.captions.with_try { mut shelf =>
+    m.captions.with { mut shelf =>
         let known: Option<u64> = .None
         for i in 0..shelf.tracks.len() { if shelf.tracks[i].0 == from { known = .Some(i) } }
         if known is .None {

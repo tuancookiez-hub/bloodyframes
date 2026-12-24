@@ -31,8 +31,10 @@ priv fn run(args: Vec<str>) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std
         "still" => still(a)?,
         "render" => render(a)?,
         "strip" => strip(a)?,
+        "onion" => onion(a)?,
         "svg" => print_svg(a)?,
         "timeline" => print_timeline(a)?,
+        "audio" => audio(a)?,
         "inspect" => { return inspect(a)? }
         _ => { fail SceneError { message: "There is no command ${args[0]}. `help` lists them." } }
     }

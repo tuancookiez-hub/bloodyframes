@@ -1,0 +1,379 @@
+/// What the elements of a frame are called, where they are, and which of them are the same in two frames.
+namespace bloodyframes
+
+/// An element that is drawn. Places are in the pixels of the film.
+priv struct LookItem {
+    /// Which node of the tree it is.
+    at: u64,
+    /// Its place among the elements with the same tag, from 1.
+    number: u64,
+    id: str,
+    /// The text in it.
+    words: str,
+    /// Holds other elements, `kids`, and draws nothing itself.
+    group: bool,
+    kids: Vec<u64> = [],
+    box: svg.BBox,
+    view: svg.Transform,
+    /// The opacity of everything around it and its own.
+    fade: f64,
+    /// How much of it can be seen, 0 to 1: its opacity times the part that is inside the picture and its clips.
+    seen: f64,
+    /// Its opacity alone, wherever it is.
+    ink: f64 = 0.0,
+}
+
+/// A frame and its elements, in the order they are drawn. The first is the picture itself.
+priv struct LookShot {
+    frame: u64,
+    doc: str,
+    tree: Tree,
+    items: Vec<LookItem>,
+    /// Which of `items` a node is.
+    places: Map<u64, u64>,
+}
+
+/// Reads the elements of a frame. `p` only holds outlines while they are measured.
+priv fn look_at(doc: str, frame: u64, info: SceneInfo, fonts: Fonts, mut p: Painter) -> LookShot fails { SceneError } {
+    let tree = Tree.of_frame(doc)?
+    let items: Vec<LookItem> = []
+    let counts: Map<str, u64> = Map.new()
+    p.clear(0u32)
+    if tree.nodes.len() > 0 {
+        let d = Doc { t: tree, fonts }
+        let (w, h) = (info.width.to_f64(), info.height.to_f64())
+        let (s, own) = styled(d, tree.nodes[0], first_style(w, h))
+        let all = look_box_of(0.0, 0.0, w, h)
+        items.push(LookItem { at: 0, number: 1, id: "", words: "", group: true, box: all, view: s.view, fade: own.opacity, seen: 1.0 })
+        let inner = in_viewport(tree.nodes[0], s, 0.0, 0.0, w, h)
+        for c in tree.nodes[0].children { look_into(mut p, d, c, inner, own.opacity, all, all, 0, mut items, mut counts) }
+    }
+    p.clear(0u32)
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..items.len() { places.insert(items[i].at, i) }
+    LookShot { frame, doc: doc.clone(), tree, items, places }
+}
+
+priv fn look_box_of(x: f64, y: f64, w: f64, h: f64) -> svg.BBox { svg.BBox { valid: true, min_x: x, min_y: y, max_x: x + w, max_y: y + h } }
+
+/// What two boxes share.
+priv fn look_meet(a: svg.BBox, b: svg.BBox) -> svg.BBox {
+    let m = svg.BBox { valid: a.valid && b.valid, min_x: std.f64.max(a.min_x, b.min_x), min_y: std.f64.max(a.min_y, b.min_y), max_x: std.f64.min(a.max_x, b.max_x), max_y: std.f64.min(a.max_y, b.max_y) }
+    if !m.valid || m.max_x < m.min_x || m.max_y < m.min_y { svg.bbox_empty() } else { m }
+}
+
+priv fn look_join(mut a: svg.BBox, b: svg.BBox) {
+    if !b.valid { return }
+    svg.bbox_include(mut a, b.min_x, b.min_y)
+    svg.bbox_include(mut a, b.max_x, b.max_y)
+}
+
+priv fn look_wide(b: svg.BBox) -> f64 { if b.valid { b.max_x - b.min_x } else { 0.0 } }
+priv fn look_high(b: svg.BBox) -> f64 { if b.valid { b.max_y - b.min_y } else { 0.0 } }
+
+/// A line without height counts as one pixel high.
+priv fn look_size(b: svg.BBox) -> f64 { if b.valid { std.f64.max(look_wide(b), 1.0) * std.f64.max(look_high(b), 1.0) } else { 0.0 } }
+
+/// Adds the element `at` and what is in it. It goes the way of `draw_node`. `cut` is what the clips around it leave of `all`,
+/// the picture.
+priv fn look_into(mut p: Painter, d: Doc, at: u64, from: Style, fade: f64, cut: svg.BBox, all: svg.BBox, parent: u64, mut items: Vec<LookItem>, mut counts: Map<str, u64>) {
+    let n = d.t.nodes[at]
+    let group = n.tag == "g" || n.tag == "a" || n.tag == "switch" || n.tag == "svg"
+    if !group && n.tag != "use" && n.tag != "text" && n.tag != "image" && !is_shape(n.tag) { return }
+    let number = (counts.lookup(n.tag) ?? 0) + 1
+    counts.insert(n.tag.clone(), number)
+    let (s, own) = styled(d, n, from)
+    if own.gone { return }
+    if own.transform != "" {
+        let about = look_box_of(0.0, 0.0, s.wide, s.high)
+        if own.origin != "" && own.box.ends_with("-box") && own.box != "view-box" { about = measure(mut p, d, at, s) }
+        s.view = svg.tf_mul(s.view, turned_about(own, about, s.look.size))
+    }
+    if !s.view.is_finite() { return }
+    let left = cut
+    // How much a mask hides depends on its pixels, so masks do not count.
+    if own.clip != "" {
+        let box = measure(mut p, d, at, s)
+        let look = Look {}
+        add_clip(mut p, d, own.clip, s, box, mut look)
+        if look.clip is .Some(c) { left = look_meet(left, look_area(c)) }
+        for k in look.mattes { left = look_meet(left, look_area(k.area)) }
+    }
+    let words = ""
+    text_in(d.t, at, mut words)
+    let me = items.len()
+    let faded = fade * own.opacity
+    items.push(LookItem { at, number, id: n.attr("id") ?? "", words: look_tidy(words), group, box: svg.bbox_empty(), view: s.view, fade: faded, seen: 0.0 })
+    items[parent].kids.push(me)
+    if group {
+        let inner = s.clone()
+        if n.tag == "svg" {
+            let (x, y, w, h) = (size_across(n, s, "x", 0.0), size_down(n, s, "y", 0.0), size_across(n, s, "width", s.wide), size_down(n, s, "height", s.high))
+            inner = in_viewport(n, Style { hops: s.hops + 1, ..s.clone() }, x, y, w, h)
+            if n.attr("overflow") != .Some("visible") { left = look_meet(left, placed(look_box_of(x, y, w, h), s.view)) }
+        }
+        for c in n.children {
+            if n.tag == "switch" && (d.t.nodes[c].tag == "" || !suits(d.t.nodes[c])) { continue }
+            look_into(mut p, d, c, inner, faded, left, all, me, mut items, mut counts)
+            if n.tag == "switch" { break }
+        }
+        // As large as what can be seen in it.
+        let (seen, shown, whole_box): (f64, svg.BBox, svg.BBox) = (0.0, svg.bbox_empty(), svg.bbox_empty())
+        for k in items[me].kids {
+            seen = std.f64.max(seen, items[k].seen)
+            look_join(mut whole_box, items[k].box)
+            if items[k].seen > 0.0 { look_join(mut shown, items[k].box) }
+        }
+        items[me].box = if shown.valid { shown } else { whole_box }
+        items[me].seen = seen
+        return
+    }
+    let box = look_measure(mut p, d, at, s)
+    items[me].box = box
+    items[me].ink = faded * look_ink(d, at, s, box)
+    let inside = look_meet(look_meet(box, left), all)
+    if !inside.valid || (look_wide(inside) < 1.5 && look_high(inside) < 1.5) { return }
+    items[me].seen = items[me].ink * std.f64.min(1.0, look_size(inside) / std.f64.min(look_size(box), look_size(all)))
+}
+
+priv fn look_area(a: Area) -> svg.BBox { if a.is_empty() { svg.bbox_empty() } else { look_box_of(a.x0.to_f64(), a.y0.to_f64(), a.width().to_f64(), a.height().to_f64()) } }
+
+/// The box of an element in the film, strokes aside.
+priv fn look_measure(mut p: Painter, d: Doc, at: u64, s: Style) -> svg.BBox {
+    let texts = p.texts.len()
+    let m = start_group(mut p)
+    draw_plain(mut p, d, at, Style { mode: .Measure, ..s.clone() }, false)
+    let out = svg.bbox_empty()
+    for i in m.at..p.runs.len() { look_join(mut out, tight_box(p.texts[p.runs[i].from], p.runs[i].view)) }
+    p.runs.truncate(m.at)
+    p.texts.truncate(texts)
+    p.floor = m.floor
+    out
+}
+
+priv fn look_paint(from: Source, opacity: f64) -> f64 {
+    match from { .Nothing => 0.0, .Color(c) => c.a.to_f64() / 255.0 * opacity, _ => opacity }
+}
+
+/// How strongly an element is painted by itself, 0 to 1.
+priv fn look_ink(d: Doc, at: u64, s: Style, box: svg.BBox) -> f64 {
+    let n = d.t.nodes[at]
+    if n.tag == "image" { return if s.hidden { 0.0 } else { 1.0 } }
+    if n.tag == "use" { return 1.0 }
+    let most = 0.0
+    for c in n.children {
+        let k = d.t.nodes[c]
+        if k.tag != "tspan" && k.tag != "textPath" && k.tag != "a" { continue }
+        let (inner, own) = styled(d, k, s)
+        if !own.gone { most = std.f64.max(most, own.opacity * look_ink(d, c, inner, box)) }
+    }
+    if s.hidden { return most }
+    let fill = if n.tag == "line" { 0.0 } else { look_paint(s.fill, s.fill_opacity) }
+    let stroke = if s.line.width > 0.0 { look_paint(s.stroke, s.stroke_opacity) * look_drawn(n, s, box) } else { 0.0 }
+    std.f64.max(most, std.f64.max(fill, stroke))
+}
+
+/// How much of a line is there that draws itself with one long dash.
+priv fn look_drawn(n: Node, s: Style, box: svg.BBox) -> f64 {
+    if s.dashes.len() == 0 || s.dashes.len() > 2 { return 1.0 }
+    let (dash, gap) = (s.dashes[0], if s.dashes.len() == 2 { s.dashes[1] } else { s.dashes[0] })
+    let says = n.number("pathLength", 0.0)
+    let long = if says > 0.0 { says * 0.9 } else { std.f64.max(look_wide(box), look_high(box)) / std.f64.max(s.view.max_scale(), 0.000001) }
+    if gap < long || gap <= 0.0 { return 1.0 }
+    if s.dash_shift == 0.0 { return std.f64.min(1.0, dash / gap) }
+    std.f64.clamp(1.0 - std.f64.abs(s.dash_shift) / std.f64.max(dash, 0.000001), 0.0, 1.0)
+}
+
+/// One line of text without double blanks.
+priv fn look_tidy(s: str) -> str { std.text.join([w.clone() for w in s.replace("\n", " ").replace("\t", " ").split(" ") if w.trim() != ""], " ") }
+
+/// The beginning of `s`, at most `most` bytes.
+priv fn look_short(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    "${s[0..s.floor_char_boundary(most)].trim()}..."
+}
+
+/// The id of an element, or its tag and number.
+priv fn look_name(shot: LookShot, i: u64) -> str {
+    let k = shot.items[i]
+    if k.id != "" { k.id.clone() } else { "${shot.tree.nodes[k.at].tag} ${k.number}" }
+}
+
+/// The name with the beginning of its text.
+priv fn look_title(shot: LookShot, i: u64, most: u64) -> str {
+    let k = shot.items[i]
+    if k.words == "" { look_name(shot, i) } else { "${look_name(shot, i)} \"${look_short(k.words, most)}\"" }
+}
+
+/// `title`, `#title`, `text 2` or `text2`.
+priv fn look_named(shot: LookShot, given: str) -> u64 fails { SceneError } {
+    let name = if given.starts_with("\x23") { given[1..given.len()].clone() } else { given.trim() }
+    let names: Vec<str> = []
+    for i in 1..shot.items.len() {
+        let own = look_name(shot, i)
+        if own == name || (shot.items[i].id == "" && own.replace(" ", "") == name) { return i }
+        if shot.items[i].id != "" { names.push(own) }
+    }
+    let near = place_near(name, names)
+    let there = if near != "" { "Did you mean $near?" } else if names.len() == 0 { "No element has an id; `--ids` shows what they are called" } else { "There are: ${look_short(std.text.join(names, ", "), 300)}" }
+    fail SceneError { message: "There is no element $name in frame ${shot.frame}. $there" }
+}
+
+/// The tag as the scene wrote it.
+priv fn look_tag(shot: LookShot, i: u64) -> str { tag_at(shot.doc, shot.tree.nodes[shot.items[i].at].at) }
+
+priv fn look_escape(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// A whole number of pixels, as text.
+priv fn look_px(v: f64) -> str { "${std.f64.round(v).to_i64()}" }
+
+/// `420,310 200x60`.
+priv fn look_where(b: svg.BBox) -> str { "${look_px(b.min_x)},${look_px(b.min_y)} ${look_px(look_wide(b))}x${look_px(look_high(b))}" }
+
+priv fn look_json(b: svg.BBox) -> str {
+    "\"x\":${std.text.fmt_f64_fixed(b.min_x, 1)},\"y\":${std.text.fmt_f64_fixed(b.min_y, 1)},\"width\":${std.text.fmt_f64_fixed(look_wide(b), 1)},\"height\":${std.text.fmt_f64_fixed(look_high(b), 1)}"
+}
+
+/// Colours that can be told apart on most pictures.
+priv fn look_color(n: u64) -> str { ["#ff4d6d", "#22d3ee", "#facc15", "#4ade80", "#c084fc", "#fb923c", "#60a5fa", "#f472b6"][n % 8].clone() }
+
+/// For each element of `b` the same one in `a`, or NOWHERE. An id decides. Without one it is the element with the same tag and
+/// text in the same group, and otherwise the next one with that tag.
+priv fn look_pairs(a: LookShot, b: LookShot) -> Vec<u64> {
+    let back = [NOWHERE for _i in 0..b.items.len()]
+    let taken = [false for _i in 0..a.items.len()]
+    if a.items.len() == 0 || b.items.len() == 0 { return back }
+    back[0] = 0
+    taken[0] = true
+    let open: Vec<(u64, u64)> = [(0, 0)]
+    for i in 1..b.items.len() {
+        if b.items[i].id == "" { continue }
+        let there = a.places.lookup(a.tree.ids.lookup(b.items[i].id) ?? NOWHERE) ?? NOWHERE
+        if there == NOWHERE || taken[there] { continue }
+        back[i] = there
+        taken[there] = true
+        open.push((there, i))
+    }
+    let next: u64 = 0
+    while next < open.len() {
+        let (ia, ib) = open[next]
+        next += 1
+        let left = [k for k in a.items[ia].kids if !taken[k] && a.items[k].id == ""]
+        let right = [k for k in b.items[ib].kids if back[k] == NOWHERE && b.items[k].id == ""]
+        if left.len() == 0 || right.len() == 0 { continue }
+        for (x, y) in look_match(a, b, left, right) {
+            back[y] = x
+            taken[x] = true
+            open.push((x, y))
+        }
+    }
+    back
+}
+
+/// Pairs the elements `left` of `a` with `right` of `b`.
+priv fn look_match(a: LookShot, b: LookShot, left: Vec<u64>, right: Vec<u64>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let free: Map<str, Vec<u64>> = Map.new()
+    let used: Set<u64> = Set.new()
+    // The same words first, so that a line that goes does not make the others look as if they had moved.
+    for k in left {
+        if a.items[k].words == "" { continue }
+        look_file(mut free, "${a.tree.nodes[a.items[k].at].tag} ${a.items[k].words}", k)
+    }
+    let rest: Vec<u64> = []
+    for k in right {
+        let same = if b.items[k].words == "" { NOWHERE } else { look_take(mut free, "${b.tree.nodes[b.items[k].at].tag} ${b.items[k].words}") }
+        if same == NOWHERE { rest.push(k) } else { out.push((same, k)); used.insert(same) }
+    }
+    let tags: Vec<str> = []
+    for k in rest { let t = b.tree.nodes[b.items[k].at].tag.clone(); if !tags.contains(t) { tags.push(t) } }
+    for tag in tags {
+        let mine = [k for k in left if a.tree.nodes[a.items[k].at].tag == tag && !used.contains(k)]
+        let wanted = [k for k in rest if b.tree.nodes[b.items[k].at].tag == tag]
+        if mine.len() == wanted.len() || mine.len() * wanted.len() > 250000 {
+            look_swapped(a, b, mut mine, wanted)
+            for i in 0..std.num.min(mine.len(), wanted.len()) { out.push((mine[i], wanted[i])) }
+            continue
+        }
+        // Some came or went: those that are just as before, then whatever is nearest.
+        let alike: Map<str, Vec<u64>> = Map.new()
+        for k in mine { look_file(mut alike, look_written(a.tree.nodes[a.items[k].at]), k) }
+        let open: Vec<u64> = []
+        for k in wanted {
+            let same = look_take(mut alike, look_written(b.tree.nodes[b.items[k].at]))
+            if same == NOWHERE { open.push(k) } else { out.push((same, k)); used.insert(same) }
+        }
+        let near: Vec<(f64, u64, u64)> = []
+        for x in mine {
+            if used.contains(x) { continue }
+            for y in open { near.push((look_unlike(a.items[x].box, b.items[y].box), x, y)) }
+        }
+        near.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+        let done: Set<u64> = Set.new()
+        for (apart, x, y) in near {
+            if used.contains(x) || done.contains(y) { continue }
+            // So far away it is rather another one.
+            if apart > std.f64.max(100.0, 2.0 * std.f64.max(look_wide(a.items[x].box), look_high(a.items[x].box))) { continue }
+            out.push((x, y))
+            used.insert(x)
+            done.insert(y)
+        }
+    }
+    out
+}
+
+priv fn look_file(mut m: Map<str, Vec<u64>>, key: str, k: u64) {
+    let list = m.lookup(key) ?? []
+    list.push(k)
+    m.insert(key.clone(), list)
+}
+
+/// Takes the first that was filed under `key`.
+priv fn look_take(mut m: Map<str, Vec<u64>>, key: str) -> u64 {
+    let list = m.lookup(key) ?? []
+    if list.len() == 0 { return NOWHERE }
+    let first = list[0]
+    m.insert(key.clone(), list.slice(1, list.len()))
+    first
+}
+
+/// An element's attributes in one text.
+priv fn look_written(n: Node) -> str {
+    let out = n.tag.clone()
+    for a in n.attrs { out.push(" ${a.name}=${a.value}") }
+    out
+}
+
+/// How far the middles of two boxes are apart.
+priv fn look_apart(a: svg.BBox, b: svg.BBox) -> f64 {
+    if !a.valid || !b.valid { return FAR }
+    std.f64.hypot((a.min_x + a.max_x - b.min_x - b.max_x) * 0.5, (a.min_y + a.max_y - b.min_y - b.max_y) * 0.5)
+}
+
+/// How far apart two boxes are, and how different in size.
+priv fn look_unlike(a: svg.BBox, b: svg.BBox) -> f64 { look_apart(a, b) + std.f64.abs(look_wide(a) - look_wide(b)) + std.f64.abs(look_high(a) - look_high(b)) }
+
+/// Two elements that change places in the drawing order have not moved: puts them where they fit.
+priv fn look_swapped(a: LookShot, b: LookShot, mut mine: Vec<u64>, wanted: Vec<u64>) {
+    let n = std.num.min(mine.len(), wanted.len())
+    let far = [i for i in 0..n if look_unlike(a.items[mine[i]].box, b.items[wanted[i]].box) > 10.0]
+    if far.len() > 100 { return }
+    for x in far {
+        for y in far {
+            if y <= x { continue }
+            let (p, q) = (a.items[mine[x]].box, a.items[mine[y]].box)
+            let (s, t) = (b.items[wanted[x]].box, b.items[wanted[y]].box)
+            if look_unlike(p, t) + look_unlike(q, s) >= 0.25 * (look_unlike(p, s) + look_unlike(q, t)) { continue }
+            let k = mine[x]
+            mine[x] = mine[y]
+            mine[y] = k
+        }
+    }
+}
+
+/// `back` read the other way: for each of the `n` elements before, the one after.
+priv fn look_forth(back: Vec<u64>, n: u64) -> Vec<u64> {
+    let out = [NOWHERE for _i in 0..n]
+    for i in 0..back.len() { if back[i] != NOWHERE { out[back[i]] = i } }
+    out
+}

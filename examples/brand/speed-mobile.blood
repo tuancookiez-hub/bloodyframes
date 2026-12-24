@@ -12,6 +12,6 @@ fn tall() -> speed.Chart {
             speed.Group { words: "a real film,", more: "encoded on the graphics card", y: 172.0, times: numbers.GPU },
             speed.Group { words: "the same film,", more: "encoded with x264", y: 400.0, times: numbers.PROCESSOR },
         ],
-        notes: [("the film: 28 s, 1080x1920, 836 frames,", 580.0), ("with captions, footage and sound.", 614.0), ("middle of seven runs on a", 662.0), ("busy PC with an RTX 3070.", 696.0)],
+        notes: [("the film: 28 s, 1080x1920, 836 frames,", 580.0), ("with captions, footage and sound.", 614.0), ("middle of seven runs on a", 662.0), ("desktop PC with an RTX 3070.", 696.0)],
     }
 }

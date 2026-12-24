@@ -38,7 +38,7 @@ pub fn Media.lottie(m: Media, question: str) -> str needs { std.sys.Fs } fails {
 
 /// The prepared file for a name or a text.
 priv fn lottie_ready(m: Media, name: str, text: str) -> Shared<LottieFile> needs { std.sys.Fs } fails { SceneError } {
-    m.lotties.with_try { mut all =>
+    m.lotties.with { mut all =>
         for i in 0..all.len() { if all[i].name == name && all[i].text == text { return all[i].file.share() } }
         let file = if name == "" { lottie_open("The JSON of a Lottie", text)? } else { lottie_open(name, media_text(m, name)?)? }
         if name == "" && all.len() >= LOTTIE_TEXTS { std.mem.replace(mut all, Vec.new_linear<LottieKept>()).drain_with { move k => lottie_let_go(move k) } }

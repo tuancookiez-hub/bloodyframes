@@ -59,13 +59,17 @@ priv fn add_node(mut b: Bins, at: u64, entry: u32) {
     b.tails[at] = node
 }
 
-/// Appends a shape: six numbers of placement, its colour, and its fill rule.
-priv fn add_item(mut b: Bins, place: [f64; 6], color: u32, even_odd: bool) {
+/// Bits of a shape's flags.
+priv const EVEN_ODD: u32 = 1
+priv const HARD_EDGES: u32 = 2
+
+/// Appends a shape: six numbers of placement, its colour, its flags and the number of its shade, counted from 1.
+priv fn add_item(mut b: Bins, place: [f64; 6], color: u32, flags: u32, shade: u64) {
     for v in place { b.items.push(v.to_f32()) }
     for shift in [0u32, 8u32, 16u32] { b.items.push(((color >> shift) & 255u32).to_f64().to_f32()) }
     b.items.push(((color >> 24u32).to_f64() / 255.0).to_f32())
-    b.items.push(if even_odd { 1.0f32 } else { 0.0f32 })
-    b.items.push(0.0f32)
+    b.items.push(flags.to_f64().to_f32())
+    b.items.push(shade.to_f64().to_f32())
 }
 
 priv fn larger(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
@@ -106,11 +110,27 @@ pub fn Bins.disc(mut b: Bins, cx: f64, cy: f64, r: f64, v: svg.Transform, color:
     if !seen { return }
     let det = (v.a * v.d - v.b * v.c) * r
     let k = if det == 0.0 { 0.0 } else { 1.0 / det }
-    add_item(mut b, [v.d * k, -v.b * k, -v.c * k, v.a * k, x, y], color, false)
+    add_item(mut b, [v.d * k, -v.b * k, -v.c * k, v.a * k, x, y], color, 0u32, 0)
+}
+
+/// Whether anything behind what has been added could still show in `a`.
+priv fn is_open(b: Bins, a: Area) -> bool {
+    let here = a.meet(Area { x0: 0, y0: 0, x1: (b.cols * BIN).to_i64(), y1: (b.rows * BIN).to_i64() })
+    if here.is_empty() { return false }
+    for ty in here.y0.to_u64() / BIN..(here.y1 - 1).to_u64() / BIN + 1 {
+        for tx in here.x0.to_u64() / BIN..(here.x1 - 1).to_u64() / BIN + 1 { if !b.covered[ty * b.cols + tx] { return true } }
+    }
+    false
 }
 
 /// Adds a filled path behind everything added so far.
 pub fn Bins.fill(mut b: Bins, path: svg.PathBuf, v: svg.Transform, rule: svg.FillRule, color: u32) {
+    fill_with(mut b, path, v, if rule is .EvenOdd { EVEN_ODD } else { 0u32 }, color, 0, color >> 24u32 == 255u32)
+}
+
+/// The same with `flags`, and with the colours of shade number `shade` when that is not 0. `opaque` tells that nothing
+/// shows through where the path covers.
+priv fn fill_with(mut b: Bins, path: svg.PathBuf, v: svg.Transform, flags: u32, color: u32, shade: u64, opaque: bool) {
     if color >> 24u32 == 0u32 { return }
     let (wide, tall) = ((b.cols * BIN).to_f64(), (b.rows * BIN).to_f64())
     b.lines.clear()
@@ -138,8 +158,7 @@ pub fn Bins.fill(mut b: Bins, path: svg.PathBuf, v: svg.Transform, rule: svg.Fil
         if by > ay { split_line(mut b, g, ax, ay, bx, by, true) } else { split_line(mut b, g, bx, by, ax, ay, false) }
         i += 4
     }
-    let even_odd = rule is .EvenOdd
-    if list_tiles(mut b, g, even_odd, color >> 24u32 == 255u32) { add_item(mut b, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], color, even_odd) }
+    if list_tiles(mut b, g, flags & EVEN_ODD != 0u32, opaque) { add_item(mut b, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], color, flags, shade) }
 }
 
 /// Lists the path in each tile it shows in, and moves its loose edges into tile order.

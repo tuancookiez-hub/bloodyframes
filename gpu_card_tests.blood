@@ -65,7 +65,7 @@ test "the card draws paths and circles like the processor" {
     }
 }
 
-test "a processor-drawn run lands on top of the card's picture" {
+test "a see-through shape lands on top of a circle" {
     provide { GpuSys } {
         let id = GpuSys.open(64u32, 48u32)
         if id != 0 {
@@ -74,10 +74,8 @@ test "a processor-drawn run lands on top of the card's picture" {
             svg.build_rect_path(mut path, 8.0, 8.0, 24.0, 24.0, 0.0, 0.0)
             p.clear(rgb(255, 255, 255))
             p.circle(20.0, 20.0, 18.0, rgb(255, 0, 0))
-            went(GpuSys.draw(id, p.back, 1u32, bin_runs(p, 0, 1).heads.view_of(), bin_runs(p, 0, 1).nodes.view_of(), bin_runs(p, 0, 1).items.view_of(), [], []))?
             p.fill(path, .NonZero, 0x8080_0000u32)
-            lay_over(id, mut p, p.runs[1])?
-            went(GpuSys.pixels(id, mut p.canvas.pixels.slice_mut(0, p.canvas.pixels.len())))?
+            gpu_flush(id, mut p)?
             GpuSys.close(id)
             // Half blue over red, and white where neither reaches.
             assert std.bytes.load_u32_le(p.canvas.pixels.view_of(), (20 * 64 + 20) * 4) == 0xFF80_007Fu32

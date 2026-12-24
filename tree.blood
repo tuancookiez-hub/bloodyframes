@@ -9,6 +9,8 @@ pub struct Node {
     pub text: str,
     pub attrs: Vec<Attr>,
     pub children: Vec<u64>,
+    /// Where it is written in the document.
+    pub at: u64 = 0,
 }
 
 pub struct Tree {
@@ -65,7 +67,7 @@ pub fn Tree.parse(source: str) -> Tree fails { xml.Error } {
             let attrs: Vec<Attr> = []
             let list = token.attrs(buf)
             while list.next(buf) is .Some(a) { attrs.push(Attr { name: std.text.from_utf8_slice(a.qualified(buf)) ?? "", value: a.value(buf) }) }
-            nodes.push(Node { tag: std.text.from_utf8_slice(token.local(buf)) ?? "", text: "", attrs, children: [] })
+            nodes.push(Node { tag: std.text.from_utf8_slice(token.local(buf)) ?? "", text: "", attrs, children: [], at: token.start })
         } else if (token.kind is .Text || token.kind is .Cdata) && open.len() > 0 {
             let raw = token.content(buf)
             nodes.push(Node { tag: "", text: if token.kind is .Text { xml.decode(raw) } else { std.text.from_utf8_slice(raw) ?? "" }, attrs: [], children: [] })

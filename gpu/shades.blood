@@ -1,0 +1,121 @@
+/// Gradients, pictures, tiles and finished sheets in the layout of `Shade` in gpu_kernel.c.
+namespace bloodyframes
+
+priv const SHADE_WORDS: u64 = 28
+// What a shade shows: a sheet or a picture. gpu.c puts its address there.
+priv const FROM_SHEET: u32 = 1
+priv const FROM_PICTURE: u32 = 2
+
+@derive(Copy)
+priv struct CardShade { from: u32, at: i32, kind: u32, spread: u32, level: u64 = 0, inv: [f64; 6] = [0.0; 6], focus: [f64; 3] = [0.0; 3], place: [i64; 6] = [0; 6] }
+
+@overflow(wrap)
+priv fn push_shade(mut out: Vec<u32>, s: CardShade) {
+    for v in [s.from, s.at.cast_unsigned(), s.kind, s.spread, 0u32, 0u32] { out.push(v) }
+    for v in s.inv { out.push(std.f32.to_bits(v.to_f32())) }
+    for v in s.focus { out.push(std.f32.to_bits(v.to_f32())) }
+    out.push(s.level.to_u32())
+    for v in s.place {
+        let u = v.cast_unsigned()
+        out.push((u & 0xFFFF_FFFF).to_u32())
+        out.push((u >> 32).to_u32())
+    }
+}
+
+/// A finished sheet with its corner on that of `a`.
+priv fn sheet_shade(mut out: Vec<u32>, slot: i32, a: Area) { push_shade(mut out, CardShade { from: FROM_SHEET, at: slot, kind: 5u32, spread: 0u32, place: [a.x0, a.y0, 0, 0, 0, 0] }) }
+
+/// A place in a picture times 2^32. Far beyond any picture it does not matter how far.
+priv fn card_place(v: f64) -> i64 { std.f64.floor(std.f64.clamp(v, -1.0e9, 1.0e9) * 4294967296.0).to_i64() }
+
+/// A number that stands for these bytes. Never 0.
+priv fn content_key(d: [u8], w: u64, h: u64) -> u64 { std.hash.wyhash(d, w * 65536 + h) | 1 }
+
+/// Adds shade `at` as a sheet over `area` sees it. Tells whether it lets nothing through; nothing when it has no colours at all.
+priv fn card_shade(id: u64, mut p: Painter, at: u64, area: Area, mut out: Vec<u32>) -> Option<bool> needs { GpuSys } fails { GpuError } {
+    let sh = p.shades[at]
+    let t = sh.inv
+    // Where the middle of the sheet's first pixel lies.
+    let q = t.apply(area.x0.to_f64() + 0.5, area.y0.to_f64() + 0.5)
+    for v in [t.a, t.b, t.c, t.d, q.x, q.y] { if !v.is_finite() { return .None } }
+    let gradient = sh.kind is .Linear || sh.kind is .Radial
+    if gradient {
+        let solid = true
+        for c in p.luts[sh.lut] { if c >> 24u32 != 255u32 { solid = false; break } }
+        let table = card_table(id, mut p, sh.lut)?
+        let spread = match sh.spread { .Pad => 0u32, .Repeat => 1u32, .Reflect => 2u32 }
+        push_shade(mut out, CardShade { from: FROM_PICTURE, at: table, kind: if sh.kind is .Linear { 0u32 } else { 1u32 }, spread, inv: [t.a, t.b, t.c, t.d, q.x, q.y], focus: [sh.fx, sh.fy, sh.fr] })
+        // With a focal circle some points may have no colour.
+        return .Some(solid && (sh.kind is .Linear || (sh.fx == 0.0 && sh.fy == 0.0 && sh.fr == 0.0)))
+    }
+    let tile = sh.kind is .Tile
+    let (w, h) = if tile { (sh.area.width(), sh.area.height()) } else if sh.picture < p.album.list.len() { (p.album.list[sh.picture].width, p.album.list[sh.picture].height) } else { (0u64, 0u64) }
+    if w == 0 || h == 0 { return .None }
+    // The same choices as in `paint_shade`. A tile has no smaller copies: it is drawn at the size it is shown.
+    let (across, down) = (std.f64.hypot(t.a, t.b), std.f64.hypot(t.c, t.d))
+    let step = std.f64.max(std.f64.min(across, down), std.f64.max(across, down) * 0.5)
+    let (level, small_w, small_h) = (0u64, w, h)
+    while sh.smooth && !tile && step / (1u64 << level).to_f64() >= 1.99 && level < 14 && (small_w > 1 || small_h > 1) {
+        small_w = std.num.max(small_w / 2, 1)
+        small_h = std.num.max(small_h / 2, 1)
+        level += 1
+    }
+    let fine = sh.smooth && std.f64.max(across, down) / (1u64 << level).to_f64() > 1.1
+    let (kx, ky) = (small_w.to_f64() / w.to_f64(), small_h.to_f64() / h.to_f64())
+    let shift = if sh.smooth { 0.5 } else { 0.0 }
+    let (u, v) = (q.x * kx - shift, q.y * ky - shift)
+    // Shown at its own size on whole pixels.
+    if level == 0 && t.a == 1.0 && t.d == 1.0 && t.b == 0.0 && t.c == 0.0 && std.f64.abs(u - std.f64.round(u)) < 0.002 && std.f64.abs(v - std.f64.round(v)) < 0.002 {
+        u = std.f64.round(u)
+        v = std.f64.round(v)
+    }
+    let shown = if tile { card_tile(id, mut p, at)? } else { card_picture(id, mut p, sh.picture)? }
+    push_shade(mut out, CardShade {
+        from: if tile { FROM_SHEET } else { FROM_PICTURE }, at: shown, kind: if !sh.smooth { 2u32 } else if fine { 4u32 } else { 3u32 }, spread: if sh.wrap { 1u32 } else { 0u32 }, level,
+        place: [card_place(u), card_place(v), card_place(t.a * kx), card_place(t.b * ky), card_place(t.c * kx), card_place(t.d * ky)],
+    })
+    .Some(!tile && p.album.list[sh.picture].solid)
+}
+
+/// The colour table of a gradient on the card.
+priv fn card_table(id: u64, mut p: Painter, lut: u64) -> i32 needs { GpuSys } fails { GpuError } {
+    let known = card_number(mut p.card.tables, lut)
+    if known >= 0i32 { return known }
+    let bytes = std.bytes.Bytes.with_capacity(LUT * 4)
+    for c in p.luts[lut] { bytes.push_u32_le(c) }
+    let at = given(GpuSys.picture(id, content_key(bytes.view_of(), LUT, 1), 1u32, LUT.to_u32(), 1u32, bytes.view_of()))?
+    p.card.tables[lut] = at
+    at
+}
+
+/// A picture of the album on the card. One that is there for every frame is uploaded once for all workers.
+priv fn card_picture(id: u64, mut p: Painter, at: u64) -> i32 needs { GpuSys } fails { GpuError } {
+    let known = card_number(mut p.card.pictures, at)
+    if known >= 0i32 { return known }
+    let (w, h) = (p.album.list[at].width, p.album.list[at].height)
+    if !p.album.lent[at] && p.album.list[at].key == 0 {
+        let solid = true
+        let d: [u8] = p.album.list[at].pixels.view_of()
+        for i in 0..d.len / 4 { if d[i * 4 + 3] != 255u8 { solid = false; break } }
+        let key = content_key(d, w, h)
+        p.album.list[at].key = key
+        p.album.list[at].solid = solid
+    }
+    let slot = if p.album.list[at].film is .Some(matrix) {
+        p.album.list[at].solid = true
+        GpuSys.footage(id, w.to_u32(), h.to_u32(), if matrix is .Bt709 { 1u32 } else { 0u32 }, p.album.list[at].pixels.view_of())
+    } else { GpuSys.picture(id, p.album.list[at].key, 0u32, w.to_u32(), h.to_u32(), p.album.list[at].pixels.view_of()) }
+    let number = given(slot)?
+    p.card.pictures[at] = number
+    number
+}
+
+/// A pattern's tile, drawn once for each frame.
+priv fn card_tile(id: u64, mut p: Painter, at: u64) -> i32 needs { GpuSys } fails { GpuError } {
+    let known = card_number(mut p.card.tiles, at)
+    if known >= 0i32 { return known }
+    let sh = p.shades[at]
+    let slot = card_nested(id, mut p, sh.from, sh.to, sh.area)?
+    p.card.tiles[at] = slot
+    slot
+}

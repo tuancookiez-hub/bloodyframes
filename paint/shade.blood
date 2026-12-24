@@ -150,6 +150,7 @@ priv fn paint_shade(mut p: Painter, run: Run, mut s: Sheet) {
     let lie = Lie { inv: sh.inv, smooth: sh.smooth, wrap: sh.wrap }
     let level: u64 = 0
     if sh.picture != NOWHERE {
+        develop(mut p, sh.picture)
         // Shrunk unevenly, the sharper direction decides, unless the other would skip pixels.
         let (across, down) = (std.f64.hypot(sh.inv.a, sh.inv.b), std.f64.hypot(sh.inv.c, sh.inv.d))
         let step = std.f64.max(std.f64.min(across, down), std.f64.max(across, down) * 0.5)

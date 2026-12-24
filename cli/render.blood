@@ -56,10 +56,11 @@ priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio
     let (from, to) = times.frames_in(a.get("range", "all"))?
     let k = a.number("scale", if a.has("draft") { 0.5 } else { 1.0 })?
     let (w, h) = (even(info.width, k), even(info.height, k))
-    // The processor keeps up with the encoder in ordinary films. The card is for very many plain shapes.
-    let card = draw == "card"
     if encoder == "nvenc" && on_card == "" { fail SceneError { message: "The card cannot encode this kind of file. Leave out --encoder." } }
     let nvenc = encoder == "nvenc" || (encoder == "auto" && on_card != "" && can_nvenc(ffmpeg, on_card))
+    // Films encoded on the card are drawn there too, unless asked otherwise.
+    if draw == "card" && !gpu_there() { fail SceneError { message: "There is no NVIDIA card to draw on. Leave out --draw." } }
+    let card = draw == "card" || (draw == "auto" && nvenc && gpu_there())
     let jobs = if fixed { std.num.parse_u64(a.words[5]) ?? 4 } else { a.whole("jobs", jobs_for(card, nvenc, w, h))? }
     let e = Export { width: w, height: h, fps: info.fps, first: from, frames: to - from, film: info.frames, bitrate: if a.has("crf") { "" } else { a.get("bitrate", "8M") }, options: quality(a), ffmpeg, nvenc, codec: codec_name(codec, nvenc, on_card), alpha, gpu: card, jobs, segment: a.whole("segment", 60)?, media: media_of(path), sound }
     let folder = folder_of(out)
@@ -78,6 +79,11 @@ priv fn render(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio
             export_shown(slow, r.run, fonts, out)?
         }
         _ => ?
+    }
+    let missed = GpuSys.missed()
+    if card && missed > 0 {
+        let why = if GpuSys.crowded() > 0 { "The graphics card had no memory left" } else { "The graphics card failed" }
+        std.sys.Stdio.eprintln("$why, so the processor drew $missed of the frames. Fewer --jobs need less of it.")
     }
     std.sys.Stdio.write_out("$out: ${to - from} frames, ${w}x$h, ${seconds_text((to - from).to_f64() / info.fps.to_f64())} of film in ${seconds_text((now_ms() - began) / 1000.0)}\n")?
 }
@@ -103,10 +109,10 @@ priv fn quality(a: Args) -> Vec<str> {
     out
 }
 
-/// Every part drawn on the card takes some of its memory. More workers than real cores only take time from the encoder.
+/// Every worker that draws on the card takes some of its memory. More workers than real cores only take time from the encoder.
 priv fn jobs_for(card: bool, nvenc: bool, w: u64, h: u64) -> u64 needs { std.tasks.Tasks } {
     let cores = std.tasks.Tasks.width()
-    if card { std.num.min(cores, encoders_for(w, h)) } else if nvenc { std.num.max<u64>(cores / 2, 1) } else { cores }
+    if card { std.num.clamp<u64>(8 * 3840 * 2160 / (w * h), 1, std.num.max<u64>(cores / 2, 1)) } else if nvenc { std.num.max<u64>(cores / 2, 1) } else { cores }
 }
 
 priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }

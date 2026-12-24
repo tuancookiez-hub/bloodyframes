@@ -146,14 +146,20 @@ priv fn tinted(from: Pixels, linear: bool) -> Vec<u8> {
     out
 }
 
-/// Draws a layer's body with room around it and runs it through its filters. The result covers `area`.
-priv fn paint_effects(mut p: Painter, l: Layer, area: Area) -> Sheet {
+/// `area` with the room its filters read around it.
+priv fn effects_room(p: Painter, l: Layer, area: Area) -> Area {
     let here = area
     for i in l.effects_from..l.effects_to {
         let e = p.effects[i]
         // A step that needs everything gets it, within reason.
         here = if e.far { here.join(e.bounds.meet(area.grow(4096, 4096))) } else { here.grow(e.reach_x, e.reach_y) }
     }
+    here
+}
+
+/// Draws a layer's body with room around it and runs it through its filters. The result covers `area`.
+priv fn paint_effects(mut p: Painter, l: Layer, area: Area) -> Sheet {
+    let here = effects_room(p, l, area)
     let drawn = paint_nested(mut p, l.from, l.to, here)
     let now = Pixels { data: move drawn.canvas.pixels, linear: false }
     for i in l.effects_from..l.effects_to {

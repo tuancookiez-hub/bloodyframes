@@ -2,7 +2,8 @@
 namespace bloodyframes
 
 /// `still SCENE [TIME] [OUT.png]`.
-priv fn still(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
+priv fn still(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, GpuSys, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
+    for name in ["crop", "around", "zoom", "ids", "json"] { if a.has(name) { close_up(a)?; return } }
     let path = scene_path(a, "still SCENE [TIME] [OUT.png]")?
     let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(true))
     defer m.close()
@@ -14,7 +15,16 @@ priv fn still(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
     let p = new_painter((r.info.width.to_f64() * k + 0.5).to_u64(), (r.info.height.to_f64() * k + 0.5).to_u64())?
     let clips = Clips.new()
     defer clips.close()
-    paint_told(r, mut fonts, mut clips, m, mut p, frame, path)?
+    if a.pick("draw", ["processor", "card"])? == "card" {
+        let card = gpu_open(p.canvas_w, p.canvas_h) catch { _ => { fail SceneError { message: "There is no NVIDIA card to draw on, or it is full. Leave out --draw." } } }
+        defer gpu_close(card)
+        p.card.used = true
+        record_frame(r.id, r.info, frame, mut fonts, mut clips, m, mut p) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
+        gpu_flush(card, mut p) catch { _ => {
+            std.sys.Stdio.eprintln("The graphics card failed, so the processor drew this frame.")
+            p.flush()
+        } }
+    } else { paint_told(r, mut fonts, mut clips, m, mut p, frame, path)? }
     scene_close(r.id)
     make_folder_for(out)?
     save_png(move p, out)?

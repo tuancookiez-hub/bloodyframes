@@ -23,5 +23,6 @@ test "markup is scaled to the size asked for and left alone at its own" {
     let doc = "<svg viewBox=\"0 0 200 100\"><rect width=\"200\"/></svg>"
     assert sized(doc, info, 200, 100) == doc
     let small = sized(doc, info, 100, 50)
-    assert small.contains("width=\"100\" height=\"50\"><g transform=\"scale(0.5 0.5)\"><rect width=\"200\"/></g></svg>")
+    assert small.contains("viewBox=\"0 0 200 100\" width=\"100\" height=\"50\">")
+    assert small.contains("<rect width=\"200\"/></svg></svg>")
 }

@@ -1,0 +1,207 @@
+/// A recorded frame as work for the card: which runs go into one drawing, and sheets for groups, mattes and tiles.
+namespace bloodyframes
+
+/// What a painter knows about the card. Numbers are for the frame being drawn; -1 says not there yet.
+priv struct CardSide {
+    /// Film frames may come as they were decoded.
+    used: bool,
+    pictures: Vec<i32>,
+    tables: Vec<i32>,
+    tiles: Vec<i32>,
+    /// Filtered layers that stay on the card, like the ones in paint/keep.blood.
+    kept: Vec<CardKept>,
+    clock: u64,
+    /// The clock when this frame began.
+    first: u64,
+}
+
+priv struct CardKept { key: Vec<u64>, slot: i32, bytes: u64, used: u64 }
+
+/// A sheet, and whether it stays when it has been used.
+@derive(Copy)
+priv struct CardSheet { slot: i32, stays: bool }
+
+/// Bytes of filtered layers one worker keeps on the card.
+priv const CARD_KEEP: u64 = 64 << 20
+/// Bytes of sheets that may wait for one drawing. More are drawn in several.
+priv const CARD_ROOM: u64 = 128 << 20
+
+priv fn card_side() -> CardSide { CardSide { used: false, pictures: [], tables: [], tiles: [], kept: [], clock: 0, first: 1 } }
+
+/// Forgets the numbers of a frame that is over.
+priv fn card_next(mut c: CardSide) {
+    c.pictures.clear()
+    c.tables.clear()
+    c.tiles.clear()
+    c.first = c.clock + 1
+}
+
+/// Number `at` of a list that grows when asked.
+priv fn card_number(mut list: Vec<i32>, at: u64) -> i32 {
+    while list.len() <= at { list.push(-1i32) }
+    list[at]
+}
+
+/// `v` as a sheet over `a` sees it.
+priv fn card_view(v: svg.Transform, a: Area) -> svg.Transform { svg.Transform { e: v.e - a.x0.to_f64(), f: v.f - a.y0.to_f64(), ..v } }
+
+/// `a` as seen from the corner of `from`.
+priv fn card_area(a: Area, from: Area) -> Area { Area { x0: a.x0 - from.x0, y0: a.y0 - from.y0, x1: a.x1 - from.x0, y1: a.y1 - from.y0 } }
+
+priv fn card_run(p: Painter, nested: bool, at: u64) -> Run { if nested { p.nested[at] } else { p.runs[at] } }
+
+priv fn card_mixes(p: Painter, run: Run) -> bool { run.text && run.ink is .Layer && !(p.layers[run.at].blend is .Normal) }
+
+/// Draws runs `from..to` of `nested` into a new sheet over `area`.
+priv fn card_nested(id: u64, mut p: Painter, from: u64, to: u64, area: Area) -> i32 needs { GpuSys } fails { GpuError } { card_runs(id, mut p, true, from, to, area, 0u32)? }
+
+/// Draws runs, back to front, into a new sheet over `area` that starts as plain `back`.
+priv fn card_runs(id: u64, mut p: Painter, nested: bool, from: u64, to: u64, area: Area, back: u32) -> i32 needs { GpuSys } fails { GpuError } {
+    let slot = given(GpuSys.sheet(id, area.width().to_u32(), area.height().to_u32()))?
+    let at = from
+    let fresh = true
+    while at < to || fresh {
+        if !fresh && card_mixes(p, card_run(p, nested, at)) {
+            card_mix(id, mut p, p.layers[card_run(p, nested, at).at], area, slot)?
+            at += 1
+            continue
+        }
+        // As many as go into one drawing. One that blends needs what is below it finished.
+        let end = at
+        let room: u64 = 0
+        while end < to {
+            let run = card_run(p, nested, end)
+            if card_mixes(p, run) { break }
+            if run.text && run.ink is .Layer {
+                let a = p.layers[run.at].area.meet(area)
+                room += a.width() * a.height() * 4
+                if end > at && room > CARD_ROOM { break }
+            }
+            end += 1
+        }
+        card_draw(id, mut p, nested, at, end, area, slot, back, fresh)?
+        fresh = false
+        at = end
+    }
+    slot
+}
+
+/// Lays a layer over the sheet with its blend mode.
+priv fn card_mix(id: u64, mut p: Painter, l: Layer, area: Area, slot: i32) needs { GpuSys } fails { GpuError } {
+    let here = l.area.meet(area)
+    if here.is_empty() { return }
+    let s = card_layer(id, mut p, l, here)?
+    let a = card_area(here, area)
+    went(GpuSys.blend(id, slot, s.slot, a.x0.to_u64().to_u32(), a.y0.to_u64().to_u32(), byte_of(l.opacity).to_u32(), card_blend(l.blend)))?
+    if !s.stays { GpuSys.sheet_free(id, s.slot) }
+}
+
+/// Draws runs without blend modes in one go: sorted into tiles, last drawn first.
+priv fn card_draw(id: u64, mut p: Painter, nested: bool, from: u64, to: u64, area: Area, slot: i32, back: u32, fresh: bool) needs { GpuSys } fails { GpuError } {
+    let b = Bins.new(area.width(), area.height())
+    let shades: Vec<u32> = []
+    let done: Vec<i32> = []
+    for i in 0..to - from {
+        let run = card_run(p, nested, to - 1 - i)
+        if !run.text {
+            for k in 0..run.to - run.from {
+                let d = p.waiting[run.to - 1 - k]
+                b.disc(d.cx, d.cy, d.r, card_view(d.view, area), d.color)
+            }
+            continue
+        }
+        let view = card_view(run.view, area)
+        let flags = (if run.rule is .EvenOdd { EVEN_ODD } else { 0u32 }) | (if run.crisp { HARD_EDGES } else { 0u32 })
+        match run.ink {
+            .Solid => { fill_with(mut b, p.texts[run.from], view, flags, run.color, 0, run.color >> 24u32 == 255u32 && !run.crisp) }
+            .Shade => {
+                // Nothing is uploaded for a shape that is hidden.
+                if !is_open(b, area_of(loose_box(p.texts[run.from], view))) { continue }
+                if card_shade(id, mut p, run.at, area, mut shades)? is .Some(solid) {
+                    fill_with(mut b, p.texts[run.from], view, flags, run.color, shades.len() / SHADE_WORDS, solid && run.color >> 24u32 == 255u32 && !run.crisp)
+                }
+            }
+            .Layer => {
+                let l = p.layers[run.at]
+                let here = l.area.meet(area)
+                let a = card_area(here, area)
+                if here.is_empty() || !is_open(b, a) { continue }
+                let s = card_layer(id, mut p, l, here)?
+                if !s.stays { done.push(s.slot) }
+                sheet_shade(mut shades, s.slot, a)
+                let path = svg.path_buf_new(5)
+                svg.build_rect_path(mut path, a.x0.to_f64(), a.y0.to_f64(), a.width().to_f64(), a.height().to_f64(), 0.0, 0.0)
+                fill_with(mut b, path, svg.tf_identity(), 0u32, byte_of(l.opacity).to_u32() << 24u32, shades.len() / SHADE_WORDS, false)
+            }
+        }
+    }
+    went(GpuSys.draw(id, slot, back, if fresh { 1u32 } else { 0u32 }, b.heads.view_of(), b.nodes.view_of(), b.items.view_of(), b.fills.view_of(), b.edges.view_of(), shades.view_of()))?
+    for s in done { GpuSys.sheet_free(id, s) }
+}
+
+/// The body of a layer over `area` after its effects and mattes. Opacity and blend mode are left to whoever lays it down.
+priv fn card_layer(id: u64, mut p: Painter, l: Layer, area: Area) -> CardSheet needs { GpuSys } fails { GpuError } {
+    let body = if l.effects_to > l.effects_from { card_filtered(id, mut p, l, area)? } else { CardSheet { slot: card_nested(id, mut p, l.from, l.to, area)?, stays: false } }
+    if l.mattes_to > l.mattes_from && body.stays {
+        body = CardSheet { slot: given(GpuSys.part(id, body.slot, 0u32, 0u32, area.width().to_u32(), area.height().to_u32()))?, stays: false }
+    }
+    for i in l.mattes_from..l.mattes_to {
+        let k = p.mattes[i]
+        let matte = card_nested(id, mut p, k.from, k.to, area)?
+        went(GpuSys.matte(id, body.slot, matte, if k.luminance { 1u32 } else { 0u32 }))?
+        GpuSys.sheet_free(id, matte)
+    }
+    body
+}
+
+/// The filtered body of a layer: from an earlier frame, by the card, or by the processor.
+priv fn card_filtered(id: u64, mut p: Painter, l: Layer, area: Area) -> CardSheet needs { GpuSys } fails { GpuError } {
+    let key: Vec<u64> = []
+    area_key(mut key, area)
+    let known = runs_key(p, l.from, l.to, mut key) && effects_key(p, l, mut key)
+    p.card.clock += 1
+    if known { for k in 0..p.card.kept.len() { if p.card.kept[k].key == key { p.card.kept[k].used = p.card.clock; return CardSheet { slot: p.card.kept[k].slot, stays: true } } } }
+    let here = effects_room(p, l, area)
+    let source = card_nested(id, mut p, l.from, l.to, here)?
+    let slot = match card_effects(id, mut p, l, here, source) {
+        .Some(whole) => {
+            let a = card_area(area, here)
+            let out = if here == area { whole } else { given(GpuSys.part(id, whole, a.x0.to_u64().to_u32(), a.y0.to_u64().to_u32(), area.width().to_u32(), area.height().to_u32()))? }
+            if whole != out { GpuSys.sheet_free(id, whole) }
+            if source != whole && source != out { GpuSys.sheet_free(id, source) }
+            out
+        }
+        .None => {
+            GpuSys.sheet_free(id, source)
+            let s = remembered(mut p, l, area)
+            let out = GpuSys.upload(id, area.width().to_u32(), area.height().to_u32(), s.canvas.pixels.view_of())
+            give_back(mut p, move s)
+            given(out)?
+        }
+    }
+    let bytes = area.width() * area.height() * 4
+    if !known || bytes > CARD_KEEP / 2 { return CardSheet { slot, stays: false } }
+    let total = bytes
+    for k in p.card.kept { total += k.bytes }
+    // One that this frame uses must not go: its sheet may be in a drawing that is still being put together.
+    while total > CARD_KEEP {
+        let oldest = NOWHERE
+        for i in 0..p.card.kept.len() { if oldest == NOWHERE || p.card.kept[i].used < p.card.kept[oldest].used { oldest = i } }
+        if oldest == NOWHERE || p.card.kept[oldest].used >= p.card.first { return CardSheet { slot, stays: false } }
+        total -= p.card.kept[oldest].bytes
+        GpuSys.sheet_free(id, p.card.kept[oldest].slot)
+        let _ = p.card.kept.swap_remove(oldest) catch { _ => { break } }
+    }
+    GpuSys.keep(id, slot)
+    p.card.kept.push(CardKept { key, slot, bytes, used: p.card.clock })
+    CardSheet { slot, stays: true }
+}
+
+/// The number gpu_blend.h knows a blend mode by.
+priv fn card_blend(b: Blend) -> u32 {
+    match b {
+        .Normal => 0u32, .Multiply => 1u32, .Screen => 2u32, .Overlay => 3u32, .Darken => 4u32, .Lighten => 5u32, .ColorDodge => 6u32, .ColorBurn => 7u32,
+        .HardLight => 8u32, .SoftLight => 9u32, .Difference => 10u32, .Exclusion => 11u32, .Hue => 12u32, .Saturation => 13u32, .Color => 14u32,
+        .Luminosity => 15u32, .PlusLighter => 16u32,
+    }
+}

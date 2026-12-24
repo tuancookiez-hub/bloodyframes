@@ -102,8 +102,11 @@ pub fn Loudness.range(l: Loudness) -> f64 {
     kept[std.f64.round(last * 0.95).to_u64()] - kept[std.f64.round(last * 0.10).to_u64()]
 }
 
+/// The loudness of the 400 ms that start at each step of 100 ms, in LUFS.
+pub fn Loudness.momentary(l: Loudness) -> Vec<f64> { [lufs_of(x) for x in l.windows(0, l.hops.len(), 4)] }
+
 /// The loudest 400 ms (`hops` 4) or 3 s (`hops` 30), in LUFS.
-priv fn Loudness.loudest(l: Loudness, hops: u64) -> f64 {
+pub fn Loudness.loudest(l: Loudness, hops: u64) -> f64 {
     let top = 0.0
     for x in l.windows(0, l.hops.len(), hops) { top = std.f64.max(top, x) }
     lufs_of(top)
@@ -157,43 +160,3 @@ priv fn db_of(level: f64) -> f64 { if level > 0.0 { 20.0 * std.f64.log10(level) 
 
 /// JSON has no infinity: silence is null.
 priv fn json_number(x: f64) -> str { if std.f64.is_finite(x) { "${std.f64.round(x * 100.0) / 100.0}" } else { "null" } }
-
-/// A named stretch of the film, in samples.
-pub struct Section { pub name: str, pub from: u64, pub to: u64 }
-
-/// Everything measured about a mix, as JSON with the names fframes' `audio analyze` uses.
-pub fn audio_report(mix: Sound, sections: Vec<Section>) -> str {
-    let n = mix.left.len()
-    let loud = Loudness.measure(mix.left, mix.right, mix.rate)
-    let (peak, clipped): (f64, u64) = (0.0, 0)
-    for i in 0..n {
-        for v in [mix.left[i], mix.right[i]] {
-            let a = std.f64.abs(v.to_f64())
-            peak = std.f64.max(peak, a)
-            if a > 1.0 { clipped += 1 }
-        }
-    }
-    let rate = mix.rate.to_f64()
-    let out = "{\"durationSeconds\":${json_number(n.to_f64() / rate)},\"sampleRate\":${mix.rate}"
-    out.push(",\"integratedLufs\":${json_number(loud.integrated(0, n))},\"loudnessRangeLu\":${json_number(loud.range())}")
-    out.push(",\"maxMomentaryLufs\":${json_number(loud.loudest(4))},\"maxShortTermLufs\":${json_number(loud.loudest(30))}")
-    out.push(",\"samplePeakDbfs\":${json_number(db_of(peak))},\"truePeakDbtp\":${json_number(db_of(std.f64.max(true_peak(mix.left, 0, n), true_peak(mix.right, 0, n))))}")
-    out.push(",\"clippedSamples\":$clipped,\"silentRanges\":[")
-    let first = true
-    for s in loud.silences() {
-        if !first { out.push(",") }
-        first = false
-        out.push("[${json_number(s.0)},${json_number(s.1)}]")
-    }
-    out.push("],\"sections\":[")
-    first = true
-    for s in sections {
-        if !first { out.push(",") }
-        first = false
-        let (from, to) = (std.num.min<u64>(s.from, n), std.num.min<u64>(s.to, n))
-        out.push("{\"name\":${std.json.encode<str>(s.name)},\"startSeconds\":${json_number(from.to_f64() / rate)},\"endSeconds\":${json_number(to.to_f64() / rate)}")
-        out.push(",\"integratedLufs\":${json_number(loud.integrated(from, to))},\"truePeakDbtp\":${json_number(db_of(std.f64.max(true_peak(mix.left, from, to), true_peak(mix.right, from, to))))}}")
-    }
-    out.push("]}")
-    out
-}

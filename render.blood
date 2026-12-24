@@ -58,14 +58,19 @@ pub fn record_frame(id: u64, info: SceneInfo, index: u64, mut fonts: Fonts, mut 
 priv fn record_markup(markup: str, info: SceneInfo, index: u64, fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let doc = sized(markup, info, p.canvas.width, p.canvas.height)
     let tree = Tree.of_frame(doc)?
-    while p.album.spare.len() > 0 { clips.reuse(p.album.spare.try_pop() ?? []) }
-    for name in tree.pictures() {
-        if made_picture(name, m, mut clips, mut p)? is .Some(pic) { p.lend_picture(name, move pic); continue }
-        if clips.picture(m, name)? is .Some(f) { p.lend_picture(name, Picture { width: f.width, height: f.height, pixels: move f.pixels }) }
-    }
-    load_pictures(tree, m.dir, mut p)?
+    lend_pictures(tree, mut clips, m, mut p)?
     p.view = svg.tf_identity()
     let ground = if info.background.trim() == "none" { "transparent" } else { info.background }
     p.clear(svg.pack_premul(color_of(ground) ?? svg.rgba_black(), 1.0))
     draw_tree(mut p, tree, fonts)
+}
+
+/// Gives the painter every picture that `tree` shows, for this frame.
+priv fn lend_pictures(tree: Tree, mut clips: Clips, m: Media, mut p: Painter) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    while p.album.spare.len() > 0 { clips.reuse(p.album.spare.try_pop() ?? []) }
+    for name in tree.pictures() {
+        if made_picture(name, m, mut clips, mut p)? is .Some(pic) { p.lend_picture(name, move pic); continue }
+        if clips.picture(m, name, p.card.used)? is .Some(f) { p.lend_picture(name, Picture { width: f.width, height: f.height, pixels: move f.pixels, film: f.film }) }
+    }
+    load_pictures(tree, m.dir, mut p)?
 }

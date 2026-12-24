@@ -1,0 +1,188 @@
+/// Close-ups: a part of a frame drawn anew at any size, and the names of what is in it.
+namespace bloodyframes
+
+/// The longest side of a picture that a command makes.
+priv const CLOSE_LONGEST: f64 = 16384.0
+
+/// `still` with `--crop`, `--around`, `--zoom`, `--ids` or `--json`.
+priv fn close_up(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
+    let path = scene_path(a, "still SCENE [TIME] [OUT.png]")?
+    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(true))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let frame = r.times.frame_at(if a.words.len() > 1 { a.words[1].clone() } else { a.get("at", "start") })?
+    let out = if a.words.len() > 2 { a.words[2].clone() } else { a.get("out", "${name_of(path)}-${frame_digits(frame)}.png") }
+    let doc = scene_markup(r.id, frame, mut fonts, m) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
+    scene_close(r.id)
+    let scratch = new_painter(16, 16)?
+    let shot = look_at(doc, frame, r.info, fonts, mut scratch) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
+    let part = close_part(a, shot)?
+    let cut = a.has("crop") || a.has("around")
+    let k = a.number("scale", 1.0)? * a.number("zoom", if cut { std.f64.clamp(960.0 / look_wide(part), 1.0, 8.0) } else { 1.0 })?
+    let (w, h) = (look_wide(part) * k, look_high(part) * k)
+    if std.f64.max(w, h) > CLOSE_LONGEST { fail SceneError { message: "The picture would be ${look_px(w)}x${look_px(h)}. Use a smaller --zoom or a smaller --crop" } }
+    let p = new_painter(std.f64.max(w + 0.5, 1.0).to_u64(), std.f64.max(h + 0.5, 1.0).to_u64())?
+    let clips = Clips.new()
+    defer clips.close()
+    let size = SceneInfo { width: p.canvas.width, height: p.canvas.height, ..r.info.clone() }
+    record_markup(close_doc(doc, r.info, part, size), size, frame, fonts, mut clips, m, mut p) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
+    let list = if a.has("ids") { close_list(shot, part) } else { [] }
+    if a.has("ids") { close_names(shot, list, part, k, mut fonts, mut p)? }
+    p.flush()
+    make_folder_for(out)?
+    save_png(move p, out)?
+    let seconds = seconds_text(frame.to_f64() / r.info.fps.to_f64())
+    if a.has("json") {
+        let text = "{\"out\":${std.json.encode(out)},\"frame\":$frame,\"seconds\":${std.text.fmt_f64_fixed(frame.to_f64() / r.info.fps.to_f64(), 3)},\"part\":{${look_json(part)}},\"width\":${size.width},\"height\":${size.height}"
+        if a.has("ids") { text.push(",\"elements\":[${std.text.join([close_json(shot, i) for i in list], ",")}]") }
+        std.sys.Stdio.write_out("$text}\n")?
+        return
+    }
+    let text = "$out: frame $frame, $seconds"
+    if cut { text.push(", ${look_where(part)} at ${std.text.fmt_f64_fixed(k, 2)} times its size") }
+    text.push("\n")
+    for n in 0..list.len() {
+        if n == 60 { text.push("  ${list.len() - n} more, all with --json\n"); break }
+        text.push("  ${look_title(shot, list[n], 40)}: ${look_where(shot.items[list[n]].box)}\n")
+    }
+    if a.has("ids") && list.len() == 0 { text.push("  There is nothing in this part\n") }
+    std.sys.Stdio.write_out(text)?
+}
+
+priv fn close_json(shot: LookShot, i: u64) -> str {
+    let k = shot.items[i]
+    let id = if k.id == "" { "null" } else { std.json.encode(k.id) }
+    "{\"name\":${std.json.encode(look_name(shot, i))},\"id\":$id,\"tag\":${std.json.encode(shot.tree.nodes[k.at].tag)},\"number\":${k.number},\"text\":${std.json.encode(k.words)},${look_json(k.box)}}"
+}
+
+/// The part of the film that `--crop` or `--around` asks for, cut at the edges of the film.
+priv fn close_part(a: Args, shot: LookShot) -> svg.BBox fails { SceneError } {
+    let all = shot.items[0].box
+    if a.has("around") {
+        let i = look_named(shot, a.get("around", ""))?
+        let b = shot.items[i].box
+        // Some air around it, more around something small.
+        let air = std.f64.max(std.f64.max(look_wide(b), look_high(b)) * 0.08, 12.0)
+        let part = look_meet(svg.BBox { valid: b.valid, min_x: std.f64.floor(b.min_x - air), min_y: std.f64.floor(b.min_y - air), max_x: std.f64.ceil(b.max_x + air), max_y: std.f64.ceil(b.max_y + air) }, all)
+        if look_wide(part) < 1.0 || look_high(part) < 1.0 { fail SceneError { message: "${look_name(shot, i)} is outside of the picture in frame ${shot.frame}${if b.valid { ", at ${look_where(b)}" } else { "" }}" } }
+        return part
+    }
+    if !a.has("crop") { return all }
+    let given = a.get("crop", "")
+    let sizes = given.split(",")
+    let n: Vec<f64> = []
+    for i in 0..sizes.len() { if close_length(sizes[i], if i % 2 == 0 { look_wide(all) } else { look_high(all) }) is .Some(v) { n.push(v) } }
+    if sizes.len() != 4 || n.len() != 4 || n[2] <= 0.0 || n[3] <= 0.0 { fail SceneError { message: "--crop needs X,Y,WIDTH,HEIGHT such as 100,200,640,360 or 25%,25%,50%,50%, not $given" } }
+    let part = look_meet(look_box_of(n[0], n[1], n[2], n[3]), all)
+    if look_wide(part) < 1.0 || look_high(part) < 1.0 { fail SceneError { message: "--crop $given is outside of the picture, which is ${look_px(look_wide(all))}x${look_px(look_high(all))}" } }
+    part
+}
+
+/// `120`, `120px` or `25%`.
+priv fn close_length(v: str, whole: f64) -> Option<f64> { length_of(v, whole, 16.0) }
+
+/// The document that shows `part` of `doc`, as large as `size`. The frame keeps its own measures inside, so that a width of 100%
+/// is still that of the film.
+priv fn close_doc(doc: str, info: SceneInfo, part: svg.BBox, size: SceneInfo) -> str {
+    let open = (doc.find(">") ?? 0) + 1
+    let close = doc.rfind("</svg>") ?? 0
+    if close < open { return doc.clone() }
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" preserveAspectRatio=\"none\" viewBox=\"${part.min_x} ${part.min_y} ${look_wide(part)} ${look_high(part)}\" width=\"${size.width}\" height=\"${size.height}\">"
+    out.push("<svg overflow=\"visible\" viewBox=\"0 0 ${info.width} ${info.height}\" x=\"0\" y=\"0\" width=\"${info.width}\" height=\"${info.height}\">")
+    out.push(doc[open..close])
+    out.push("</svg></svg>")
+    out
+}
+
+/// The elements in `part` that can be seen: all that draw something, and groups that have an id.
+priv fn close_list(shot: LookShot, part: svg.BBox) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 1..shot.items.len() {
+        let k = shot.items[i]
+        if (k.group && k.id == "") || k.seen < 0.02 { continue }
+        let b = look_meet(k.box, part)
+        if b.valid && look_wide(b) + look_high(b) >= 1.0 { out.push(i) }
+    }
+    out
+}
+
+/// More names than this hide the picture. The outlines are drawn all the same.
+priv const CLOSE_NAMES: u64 = 80
+
+/// Draws an outline and a name over each element of `list`. `k` is how much larger than the film the picture is.
+priv fn close_names(shot: LookShot, list: Vec<u64>, part: svg.BBox, k: f64, mut fonts: Fonts, mut p: Painter) needs { std.sys.Fs } fails { SceneError } {
+    let (w, h) = (p.canvas.width.to_f64(), p.canvas.height.to_f64())
+    let size = std.f64.clamp(std.f64.round(w / 100.0), 11.0, 20.0)
+    let look = TextStyle { family: "system-ui", size, weight: 600 }
+    let line = std.f64.max(size / 9.0, 1.5)
+    // Ids first, then the small ones, which have the least room.
+    let order = list.clone()
+    order.sort_by { x, y =>
+        let a = shot.items[x]
+        let b = shot.items[y]
+        if (a.id == "") != (b.id == "") { if a.id != "" { .Less } else { .Greater } }
+        else if look_size(a.box) < look_size(b.box) { .Less } else if look_size(a.box) > look_size(b.box) { .Greater } else { .Equal }
+    }
+    let (outlines, names) = ("", "")
+    let placed_names: Vec<svg.BBox> = []
+    let texts = [look_box_of((shot.items[i].box.min_x - part.min_x) * k, (shot.items[i].box.min_y - part.min_y) * k, look_wide(shot.items[i].box) * k, look_high(shot.items[i].box) * k) for i in list if shot.tree.nodes[shot.items[i].at].tag == "text"]
+    for n in 0..order.len() {
+        let color = look_color(n)
+        let item = shot.items[order[n]].box
+        let b = look_meet(look_box_of((item.min_x - part.min_x) * k, (item.min_y - part.min_y) * k, look_wide(item) * k, look_high(item) * k), look_box_of(0.0, 0.0, w, h))
+        if !b.valid { continue }
+        let shape = "x=\"${b.min_x + line * 0.5}\" y=\"${b.min_y + line * 0.5}\" width=\"${std.f64.max(look_wide(b) - line, 1.0)}\" height=\"${std.f64.max(look_high(b) - line, 1.0)}\" fill=\"none\""
+        outlines.push("<rect $shape stroke=\"#000\" stroke-opacity=\"0.45\" stroke-width=\"${line * 2.2}\"/><rect $shape stroke=\"$color\" stroke-width=\"$line\"/>")
+        if n >= CLOSE_NAMES { continue }
+        let name = look_title(shot, order[n], 18)
+        fonts.prepare_text(look, name)
+        let chip = close_room(b, std.f64.ceil(fonts.width(look, name) + size * 0.7), std.f64.ceil(size * 1.35), w, h, placed_names, texts)
+        placed_names.push(chip)
+        names.push("<rect x=\"${chip.min_x}\" y=\"${chip.min_y}\" width=\"${look_wide(chip)}\" height=\"${look_high(chip)}\" rx=\"${size * 0.2}\" fill=\"$color\" stroke=\"#000\" stroke-opacity=\"0.6\"/>")
+        names.push("<text x=\"${chip.min_x + size * 0.35}\" y=\"${chip.min_y + size}\" font-family=\"system-ui\" font-weight=\"600\" font-size=\"$size\" fill=\"#0a0a0a\">${look_escape(name)}</text>")
+    }
+    look_overlay("$outlines$names", mut fonts, mut p)?
+}
+
+/// Draws `body`, in the pixels of the picture, over what `p` has recorded.
+priv fn look_overlay(body: str, mut fonts: Fonts, mut p: Painter) needs { std.sys.Fs } fails { SceneError } {
+    let doc = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${p.canvas.width} ${p.canvas.height}\">$body</svg>"
+    fonts.prepare(doc)
+    let tree = Tree.of_frame(doc)?
+    p.view = svg.tf_identity()
+    draw_tree(mut p, tree, fonts)
+}
+
+/// Where a name `w` wide and `h` high goes beside the box `b`: where it covers the least of the names in `others`, and then of the
+/// texts of the film.
+priv fn close_room(b: svg.BBox, w: f64, h: f64, wide: f64, high: f64, others: Vec<svg.BBox>, texts: Vec<svg.BBox>) -> svg.BBox {
+    let places: Vec<(f64, f64)> = [
+        (b.min_x, b.min_y - h), (b.min_x, b.max_y), (b.max_x - w, b.min_y - h), (b.max_x - w, b.max_y),
+        (b.min_x, b.min_y), (b.max_x - w, b.min_y), (b.min_x, b.max_y - h), (b.max_x - w, b.max_y - h),
+        (b.max_x, b.min_y), (b.min_x - w, b.min_y),
+    ]
+    for n in 1u64..12 {
+        let step = n.to_f64() * (h + 2.0)
+        places.push((b.min_x, b.min_y + step))
+        places.push((b.max_x - w, b.min_y + step))
+        places.push((b.min_x, b.min_y - h - step))
+        places.push((b.min_x, b.max_y + step))
+    }
+    let (best, least) = (look_box_of(0.0, 0.0, w, h), FAR * FAR)
+    for (x, y) in places {
+        let spot = look_box_of(std.f64.clamp(x, 0.0, std.f64.max(wide - w, 0.0)), std.f64.clamp(y, 0.0, std.f64.max(high - h, 0.0)), w, h)
+        let covered = 0.0
+        for o in others {
+            let both = look_meet(spot, o)
+            covered += look_wide(both) * look_high(both)
+        }
+        for t in texts {
+            let both = look_meet(spot, t)
+            covered += look_wide(both) * look_high(both) * 0.1
+        }
+        if covered < least { best = spot; least = covered }
+        if covered <= 0.0 { break }
+    }
+    best
+}

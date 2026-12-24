@@ -1,6 +1,6 @@
-/// Frames and sound to a film file. Workers draw frames side by side and one encoder gets them in order. Films
-/// drawn on the card, and encoders that use only one core, are cut into segments instead; each is drawn and encoded
-/// on its own, and the finished segments are joined without encoding them again.
+/// Frames and sound to a film file. Workers draw frames side by side, on the processor or the card, and one encoder gets
+/// them in order. For encoders that use only one core the film is cut into segments instead; each is drawn and encoded on
+/// its own, and the finished segments are joined without encoding them again.
 /// The sound is mixed once for the whole film and added when joining.
 namespace bloodyframes
 
@@ -17,7 +17,7 @@ pub struct Export {
     pub ffmpeg: str = "ffmpeg",
     /// Encode on an NVIDIA card instead of with x264.
     pub nvenc: bool = false,
-    /// Draw on an NVIDIA card.
+    /// Draw on an NVIDIA card. Frames it cannot draw are drawn by the processor.
     pub gpu: bool = false,
     /// Segments in progress at once; each encoder on the card holds a few hundred MB of its memory.
     pub jobs: u64 = 4,
@@ -113,7 +113,7 @@ priv fn planar(r: Recipe) -> bool { r.format == "yuv420p" }
 
 /// Whether one encoder makes the whole film. Starting ffmpeg for every segment costs more than such an encoder needs.
 priv fn in_order(e: Export, r: Recipe) -> bool {
-    !e.gpu && r.part != "" && (r.codec.ends_with("_nvenc") || r.codec == "libx264" || r.codec == "libx265" || r.codec == "libsvtav1")
+    r.part != "" && (r.codec.ends_with("_nvenc") || r.codec == "libx264" || r.codec == "libx265" || r.codec == "libsvtav1")
 }
 
 priv fn encoder_args(e: Export, r: Recipe) -> Vec<str> {
@@ -159,8 +159,30 @@ priv fn encoder_args(e: Export, r: Recipe) -> Vec<str> {
 }
 
 /// Everything a worker holds on to between segments.
-/// `last` is the markup of the frame drawn last.
-priv linear struct Worker { film: Film, fonts: Fonts, clips: Clips, painter: Painter, last: str }
+/// `last` is the markup of the frame drawn last. `card` is 0 for a worker that draws on the processor, and `by_card` tells
+/// who drew the last frame.
+priv linear struct Worker { film: Film, fonts: Fonts, clips: Clips, painter: Painter, last: str, card: u64, by_card: bool }
+
+/// Draws what is recorded, or with `fresh` false gives the frame before once more, in `out` as the encoder takes it.
+priv fn finish_frame(e: Export, r: Recipe, mut w: Worker, fresh: bool, mut out: Vec<u8>) needs { GpuSys } {
+    let size = if planar(r) { yuv420_len(e.width, e.height) } else { e.width * e.height * 4 }
+    if out.len() != size { out.clear(); out.resize_u8(size, 0u8) }
+    if fresh { w.by_card = false }
+    if fresh && w.card != 0 {
+        w.by_card = true
+        if planar(r) { gpu_frame(w.card, mut w.painter, mut out.slice_mut(0, size), e.matrix) catch { _ => { w.by_card = false } } }
+        else { gpu_pixels(w.card, mut w.painter, mut out.slice_mut(0, size)) catch { _ => { w.by_card = false } } }
+    } else if fresh && e.gpu { GpuSys.drop(0) }
+    if w.by_card {
+        if !fresh { let _ = GpuSys.again(w.card, mut out.slice_mut(0, size)) }
+        if !planar(r) && e.alpha { straighten(mut out.slice_mut(0, size)) }
+        return
+    }
+    if fresh { w.painter.flush() }
+    if planar(r) { rgba_to_yuv(w.painter.canvas.pixels.view_of(), e.width, e.height, e.matrix, mut out.slice_mut(0, size)); return }
+    out.copy_from_slice(0, w.painter.canvas.pixels.view_of(), 0, size)
+    if e.alpha { straighten(mut out.slice_mut(0, size)) }
+}
 
 /// Records frame `index` on the painter. False when it looks just like the frame before, and nothing was recorded.
 priv fn draw_film(mut w: Worker, m: Media, index: u64) -> bool needs { MediaSys, std.sys.Process, std.sys.Fs, SceneSys } fails { SceneError } {
@@ -177,38 +199,26 @@ priv fn draw_film(mut w: Worker, m: Media, index: u64) -> bool needs { MediaSys,
 }
 
 /// Draws and encodes segment `n` into `path`.
-priv fn export_segment(e: Export, r: Recipe, n: u64, path: str, mut w: Worker, m: Media, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, SceneSys } fails { std.sys.IoError, svg.Error, GpuError, SceneError } {
+priv fn export_segment(e: Export, r: Recipe, n: u64, path: str, mut w: Worker, m: Media, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
     let from = n * e.segment
     let to = std.num.min<u64>(from + e.segment, e.frames)
-    let yuv = Vec.filled<u8>(if planar(r) { yuv420_len(e.width, e.height) } else { 0 }, 0u8)
+    let frame: Vec<u8> = []
     let args = encoder_args(e, r)
     if r.part == "" { args.push("-start_number"); args.push("${e.first + from}") }
     args.push(path.clone())
-    // The card converts to BT.601 only; other output is drawn on the processor.
-    let on_card = e.gpu && planar(r) && e.matrix is .Bt601
-    let card: u64 = if on_card { gpu_open(e.width, e.height)? } else { 0 }
-    let card_ok = true
     let problem = ""
     let child = Tool.start(e.ffmpeg, args, true)?
     // Each part has buffers of its own, so its first frame is always drawn.
     w.last = ""
     for f in from..to {
         let fresh = draw_film(mut w, m, e.first + f) catch { SceneError { message } => { problem = message.clone(); break } }
-        if fresh && on_card {
-            gpu_frame(card, mut w.painter, mut yuv.slice_mut(0, yuv.len())) catch { _ => { card_ok = false; break } }
-        } else if fresh {
-            w.painter.flush()
-            if planar(r) { rgba_to_yuv(w.painter.canvas.pixels.view_of(), e.width, e.height, e.matrix, mut yuv.slice_mut(0, yuv.len())) }
-            else if e.alpha { straighten(mut w.painter.canvas.pixels.slice_mut(0, w.painter.canvas.pixels.len())) }
-        }
-        if !(if planar(r) { child.write(yuv.view_of()) } else { child.write(w.painter.canvas.pixels.view_of()) }) { break }
+        finish_frame(e, r, mut w, fresh, mut frame)
+        if !child.write(frame.view_of()) { break }
         let _ = done.fetch_add(1, .Relaxed)
     }
-    if on_card { gpu_close(card) }
     let ended = child.finish()
     if problem != "" { fail SceneError { message: problem } }
     if ended != "" { fail std.sys.io(.Invalid, "$path: $ended") }
-    if !card_ok { fail GpuError.Failed }
 }
 
 /// The way from the workers to the one encoder.
@@ -261,7 +271,7 @@ priv fn encoder_lane(e: Export, r: Recipe, path: str, b: Belt, done: std.sync.At
 }
 
 /// Draws whichever frame is next until none is left. Returns what went wrong, or nothing.
-priv fn drawing_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, b: Belt) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, SceneSys } {
+priv fn drawing_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, b: Belt) -> str needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, SceneSys } {
     let w = open_worker(e, scene, fonts, m, Clips.shared()) catch { SceneError { message } => { fail_belt(b); return message } }
     let problem = ""
     while true {
@@ -272,13 +282,7 @@ priv fn drawing_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, b
         let fresh = draw_film(mut w, m, e.first + n) catch { SceneError { message } => { problem = if message.starts_with("The graphics card") || message.starts_with("Frame ") { message.clone() } else { "Frame ${e.first + n}: $message" }; false } }
         let out: Vec<u8> = b.used.try_recv().ok() ?? []
         if problem != "" { out = [] } else {
-            if fresh { w.painter.flush() }
-            let px = w.painter.canvas.pixels.len()
-            if fresh && !planar(r) && e.alpha { straighten(mut w.painter.canvas.pixels.slice_mut(0, px)) }
-            let size = if planar(r) { yuv420_len(e.width, e.height) } else { px }
-            if out.len() != size { out.clear(); out.resize_u8(size, 0u8) }
-            if planar(r) { rgba_to_yuv(w.painter.canvas.pixels.view_of(), e.width, e.height, e.matrix, mut out.slice_mut(0, size)) }
-            else { out.copy_from_slice(0, w.painter.canvas.pixels.view_of(), 0, size) }
+            finish_frame(e, r, mut w, fresh, mut out)
         }
         let _ = b.places[n % b.places.len()].send(move out)
         if problem != "" { break }
@@ -468,7 +472,6 @@ priv fn export_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, di
         try { export_segment(e, r, n, path, mut w, m, done)? } catch {
             SceneError { message } => { problem = message }
             std.sys.IoError { path, .. } => { problem = "Could not write or encode part $n: $path" }
-            _ => { problem = "The graphics card could not draw part $n" }
         }
         n += jobs
     }
@@ -477,7 +480,7 @@ priv fn export_lane(e: Export, r: Recipe, scene: str, fonts: Fonts, m: Media, di
 }
 
 /// A worker with the scene open. It takes over `clips`.
-priv fn open_worker(e: Export, scene: str, fonts: Fonts, m: Media, move clips: Clips) -> Worker needs { MediaSys, std.sys.Process, std.sys.Fs, SceneSys } fails { SceneError } {
+priv fn open_worker(e: Export, scene: str, fonts: Fonts, m: Media, move clips: Clips) -> Worker needs { MediaSys, std.sys.Process, std.sys.Fs, GpuSys, SceneSys } fails { SceneError } {
     let painter = Painter.new(e.width, e.height) catch { _ => { clips.close(); fail SceneError { message: "There is not enough memory for frames of ${e.width}x${e.height}" } } }
     let own = fonts.clone()
     let film = Film.Grid
@@ -486,11 +489,15 @@ priv fn open_worker(e: Export, scene: str, fonts: Fonts, m: Media, move clips: C
         let info = scene_load(scene_id, scene, mut own, m) catch { SceneError { message } => { scene_close(scene_id); clips.close(); fail SceneError { message } } }
         film = .Scene { scene_id, info }
     }
-    Worker { film: move film, fonts: move own, clips: move clips, painter: move painter, last: "" }
+    // Without room on the card this worker draws on the processor.
+    let card: u64 = if e.gpu { gpu_open(e.width, e.height) catch { _ => 0 } } else { 0 }
+    painter.card.used = card != 0
+    Worker { film: move film, fonts: move own, clips: move clips, painter: move painter, last: "", card, by_card: false }
 }
 
-priv fn close_worker(move w: Worker) needs { MediaSys, std.sys.Process, SceneSys } {
-    let Worker { film, fonts: _, clips, painter: _, last: _ } = move w
+priv fn close_worker(move w: Worker) needs { MediaSys, std.sys.Process, GpuSys, SceneSys } {
+    let Worker { film, fonts: _, clips, painter: _, last: _, card, by_card: _ } = move w
+    if card != 0 { gpu_close(card) }
     clips.close()
     if film is .Scene { scene_id, .. } { scene_close(scene_id) }
 }

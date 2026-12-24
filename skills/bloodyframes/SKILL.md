@@ -95,10 +95,13 @@ the usual ones. If a picture is empty, `bf svg my-film 1.5s` shows what the scen
 
 ## Before calling it done
 
-`inspect` finds crashes, missing pictures and sounds, unknown colours and text cut by the left or right edge. It runs no shaders, and says
-nothing about a wrong font, an unclosed tag, or things on top of each other. So look at pictures too:
+`inspect` finds crashes, missing pictures, sounds and fonts, unknown colours, tags and attributes, wrong shaders, and text cut by the left or
+right edge. It says nothing about things on top of each other. `bf still NAME TIME out.png --ids` tells what elements are called, and
+`--around ID --zoom 4` looks at one closely. In `bf onion NAME 1s..2s` the dots are evenly apart in time: close together is slow.
 
 - [ ] `bf inspect` reports 0 errors, and you know why for each warning.
+- [ ] `bf inspect my-film --pops`: nothing jumps that should not. Words that switch on purpose are reported too.
+- [ ] `bf audio my-film`: about -14 LUFS for the web, true peak -1 or less, silence only where it is meant.
 - [ ] `bf timeline` shows the scenes and the length you meant.
 - [ ] A strip of the whole film, and one of each scene: nothing jumps, nothing is empty that should not be.
 - [ ] Stills of the first and last frame of each scene, and of the middle of each transition.

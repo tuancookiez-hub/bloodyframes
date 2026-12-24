@@ -55,7 +55,7 @@ priv const SCENE_PACKAGE: str = """
 priv fn loadable(path: str, m: Media) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     if path.contains("\n") { return path.clone() }
     // Workers that come at the same time wait for the first one, and then find its library.
-    m.building.with_try { mut _ => build_scene(path, m.compiling)? }
+    m.building.with { mut _ => build_scene(path, m.compiling)? }
 }
 
 /// Has the engine watch `files` though there is nothing to run.

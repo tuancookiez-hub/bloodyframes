@@ -2,8 +2,8 @@
 /// that read on while frames are asked for in order and start again elsewhere when they are not.
 namespace bloodyframes
 
-/// Premultiplied RGBA.
-pub struct Footage { pub width: u64, pub height: u64, pub pixels: Vec<u8> }
+/// Premultiplied RGBA, or limited-range 4:2:0 when `film` says so.
+pub struct Footage { pub width: u64, pub height: u64, pub pixels: Vec<u8>, pub film: Option<YuvMatrix> = .None }
 
 /// How far to read on, rather than start ffmpeg again at the wanted frame.
 priv const NEAR: u64 = 24
@@ -83,13 +83,18 @@ priv fn clip_name(name: str) -> Option<ClipName> {
 }
 
 /// The picture for a name made of a file and a second. `None` for other names and past the end of the file.
-pub fn Clips.picture(mut c: Clips, m: Media, name: str) -> Option<Footage> needs { MediaSys, std.sys.Process } fails { SceneError } {
+/// With `raw_too`, frames that came as 4:2:0 are given like that.
+pub fn Clips.picture(mut c: Clips, m: Media, name: str, raw_too: bool = false) -> Option<Footage> needs { MediaSys, std.sys.Process } fails { SceneError } {
     let .Some(want) = clip_name(name) else { return .None }
     if c.mode is .Asks {
         let memory = std.mem.replace(mut c.raw, [])
-        let given: Option<RawFrame> = m.pool.with_try { mut all => all.raw_frame(m, want, move memory)? }
+        let given: Option<RawFrame> = m.pool.with { mut all => all.raw_frame(m, want, move memory)? }
         let .Some(f) = given else { return .None }
         let RawFrame { width, height, plain, opaque, pixels: raw } = move f
+        if raw_too && opaque && plain.is_some() {
+            c.raw = c.spare.try_pop() ?? []
+            return .Some(Footage { width, height, pixels: move raw, film: plain })
+        }
         let pixels = unpack(width, height, plain, raw, c.spare.try_pop() ?? [])
         c.raw = move raw
         if !opaque { premultiply(mut pixels.slice_mut(0, pixels.len())) }
@@ -98,6 +103,11 @@ pub fn Clips.picture(mut c: Clips, m: Media, name: str) -> Option<Footage> needs
     let .Some((at, frame, opaque)) = c.find(m, want)? else { return .None }
     let kept = reach_frame(mut c.readers[at], frame) catch { _ => { fail SceneError { message: "Cannot decode frame $frame of ${want.file}" } } }
     let (width, height) = (c.readers[at].width, c.readers[at].height)
+    if raw_too && opaque && c.readers[at].plain.is_some() {
+        let copy = c.spare.try_pop() ?? []
+        refill(mut copy, c.readers[at].kept[kept].pixels)
+        return .Some(Footage { width, height, pixels: move copy, film: c.readers[at].plain })
+    }
     let pixels = unpack(width, height, c.readers[at].plain, c.readers[at].kept[kept].pixels, c.spare.try_pop() ?? [])
     if !opaque { premultiply(mut pixels.slice_mut(0, pixels.len())) }
     .Some(Footage { width, height, pixels: move pixels })

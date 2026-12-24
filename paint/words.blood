@@ -12,6 +12,9 @@ priv struct Letter {
 /// A text element while it is read: letters in order, and the styles they point into.
 priv struct Story { letters: Vec<Letter>, styles: Vec<Style>, space: bool }
 
+/// A layer of a coloured glyph, in the units of its phrase.
+priv struct ColoredPart { style: u64, place: svg.Transform, part: GlyphLayer }
+
 /// Where the pen is.
 @derive(Copy)
 priv struct Pen { x: f64, y: f64 }
@@ -119,6 +122,7 @@ priv fn draw_text(mut p: Painter, d: Doc, at: u64, s: Style) {
     }
     // Outlines by style, so gradients and strokes go over a whole tspan at once.
     let inks: Vec<svg.PathBuf> = [svg.path_buf_new(64) for _i in 0..st.styles.len()]
+    let colored: Vec<ColoredPart> = []
     let extent = svg.path_buf_new(16)
     let pen = Pen { x: 0.0, y: 0.0 }
     let i: u64 = 0
@@ -128,12 +132,40 @@ priv fn draw_text(mut p: Painter, d: Doc, at: u64, s: Style) {
         while to < n && st.letters[to].x is .None && st.letters[to].y is .None && st.letters[to].path == st.letters[i].path { to += 1 }
         if st.letters[i].x is .Some(x) { pen.x = x }
         if st.letters[i].y is .Some(y) { pen.y = y }
-        chunk(d, st, i, to, extra, squeeze, mut pen, mut inks, mut extent)
+        chunk(d, st, i, to, extra, squeeze, mut pen, mut inks, mut colored, mut extent)
         i = to
     }
     if s.mode is .Measure { p.view = s.view; p.fill(extent, .NonZero, 0xFFFF_FFFFu32); return }
     let box = tight_box(extent, svg.tf_identity())
-    for k in 0..st.styles.len() { paint(mut p, d, Style { clip_rule: .NonZero, fill_rule: .NonZero, ..st.styles[k].clone() }, inks[k], false, .Some(box), 0.0) }
+    for k in 0..st.styles.len() {
+        paint(mut p, d, Style { clip_rule: .NonZero, fill_rule: .NonZero, ..st.styles[k].clone() }, inks[k], false, .Some(box), 0.0)
+        if !colored.any({ c => c.style == k }) { continue }
+        // Faded as one picture, so that the layers do not show through each other.
+        let faded = st.styles[k].fill_opacity
+        let whole = Style { fill_opacity: 1.0, ..st.styles[k].clone() }
+        let m = start_group(mut p)
+        for c in colored { if c.style == k { paint_colored(mut p, d, whole, c, box) } }
+        end_group(mut p, m, Look { opacity: faded })
+    }
+}
+
+/// One layer of a coloured glyph, which has colours of its own.
+priv fn paint_colored(mut p: Painter, d: Doc, s: Style, c: ColoredPart, box: svg.BBox) {
+    if s.hidden { return }
+    let path = svg.path_buf_new(32)
+    add_placed(c.part.path, c.place, mut path)
+    p.view = s.view
+    match c.part.ink {
+        .Flat => fill_as(mut p, path, .NonZero, svg.pack_premul(c.part.color, s.fill_opacity), .Solid, 0, false)
+        .Text => fill_from(mut p, d, s, s.fill, s.fill_opacity * c.part.color.a.to_f64() / 255.0, path, path, .NonZero, .Some(box))
+        _ => {
+            let .Some(inv) = svg.tf_mul(svg.tf_mul(s.view, c.place), c.part.view).invert() else { return }
+            let lut = add_lut(mut p, [Stop { at: q.at, color: q.color, opacity: 1.0 } for q in c.part.stops])
+            let kind: ShadeKind = if c.part.ink is .Linear { .Linear } else { .Radial }
+            let shade = add_shade(mut p, Shade { kind, inv, spread: c.part.spread, lut, fx: c.part.fx, fy: c.part.fy, fr: c.part.fr })
+            fill_as(mut p, path, .NonZero, byte_of(s.fill_opacity).to_u32() << 24u32, .Shade, shade, false)
+        }
+    }
 }
 
 /// Splits letters into phrases. `alone` makes each letter its own.
@@ -157,7 +189,7 @@ priv fn phrases_of(d: Doc, st: Story, from: u64, to: u64, alone: bool) -> Vec<Ph
 }
 
 /// Places one chunk and moves the pen past it.
-priv fn chunk(d: Doc, st: Story, from: u64, to: u64, extra: f64, squeeze: f64, mut pen: Pen, mut inks: Vec<svg.PathBuf>, mut extent: svg.PathBuf) {
+priv fn chunk(d: Doc, st: Story, from: u64, to: u64, extra: f64, squeeze: f64, mut pen: Pen, mut inks: Vec<svg.PathBuf>, mut colored: Vec<ColoredPart>, mut extent: svg.PathBuf) {
     let on = st.letters[from].path
     let list = phrases_of(d, st, from, to, on != NOWHERE || extra != 0.0)
     if on != NOWHERE || extra != 0.0 { kern(d, st, mut list) }
@@ -165,7 +197,7 @@ priv fn chunk(d: Doc, st: Story, from: u64, to: u64, extra: f64, squeeze: f64, m
     for ph in list { long += (ph.wide + st.letters[ph.from].dx) * squeeze + extra * (ph.to - ph.from).to_f64() }
     if extra != 0.0 { long -= extra }
     let back = match st.styles[st.letters[from].style].anchor { .Start => 0.0, .Middle => long * 0.5, .End => long }
-    if on != NOWHERE { along(d, st, list, on, back, mut pen, mut inks, mut extent); return }
+    if on != NOWHERE { along(d, st, list, on, back, mut pen, mut inks, mut colored, mut extent); return }
     pen.x -= back
     for ph in list {
         let l = st.letters[ph.from]
@@ -174,7 +206,7 @@ priv fn chunk(d: Doc, st: Story, from: u64, to: u64, extra: f64, squeeze: f64, m
         pen.y += l.dy
         let y = drop_of(d, s)
         let place = svg.tf_mul(svg.tf_translate(pen.x, pen.y), svg.tf_mul(svg.tf_rotate_deg(l.turn ?? 0.0), svg.tf_mul(svg.tf_scale(squeeze, 1.0), svg.tf_translate(0.0, y))))
-        write_phrase(d, s, ph, place, mut inks[l.style], mut extent)
+        write_phrase(d, s, ph, place, l.style, mut inks[l.style], mut colored, mut extent)
         pen.x += ph.wide * squeeze + extra * (ph.to - ph.from).to_f64()
     }
 }
@@ -200,13 +232,17 @@ priv fn kern(d: Doc, st: Story, mut list: Vec<Phrase>) {
 }
 
 /// Adds a phrase's outlines, its lines, and the box it takes up.
-priv fn write_phrase(d: Doc, s: Style, ph: Phrase, place: svg.Transform, mut ink: svg.PathBuf, mut extent: svg.PathBuf) {
+priv fn write_phrase(d: Doc, s: Style, ph: Phrase, place: svg.Transform, style: u64, mut ink: svg.PathBuf, mut colored: Vec<ColoredPart>, mut extent: svg.PathBuf) {
     let raw = svg.path_buf_new(64)
     let straight = place.b == 0.0 && place.a == 1.0
-    if straight { d.fonts.write(s.look, ph.text, place.e, place.f, mut ink) } else {
-        d.fonts.write(s.look, ph.text, 0.0, 0.0, mut raw)
-        add_placed(raw, place, mut ink)
+    for g in d.fonts.shape(s.look, ph.text) {
+        // A clip is made of the plain outline.
+        let parts: Vec<GlyphLayer> = if s.mode is .Draw { d.fonts.layers(s.look, g, g.x, g.y) } else { [] }
+        for part in parts { colored.push(ColoredPart { style, place, part: part.clone() }) }
+        if parts.len() > 0 { continue }
+        if straight { d.fonts.outline(s.look, g, place.e + g.x, place.f + g.y, mut ink) } else { d.fonts.outline(s.look, g, g.x, g.y, mut raw) }
     }
+    if !straight { add_placed(raw, place, mut ink) }
     let em = s.look.size
     let thick = em * 0.06
     if s.lines.contains("underline") { bar(0.0, em * 0.11, ph.wide, thick, place, mut ink) }
@@ -240,7 +276,7 @@ priv fn track_of(d: Doc, at: u64, s: Style) -> svg.PathBuf {
 }
 
 /// Sets letters along a path, each upright on it at its middle; those past either end are not drawn.
-priv fn along(d: Doc, st: Story, list: Vec<Phrase>, on: u64, back: f64, mut pen: Pen, mut inks: Vec<svg.PathBuf>, mut extent: svg.PathBuf) {
+priv fn along(d: Doc, st: Story, list: Vec<Phrase>, on: u64, back: f64, mut pen: Pen, mut inks: Vec<svg.PathBuf>, mut colored: Vec<ColoredPart>, mut extent: svg.PathBuf) {
     let first = st.styles[st.letters[list[0].from].style]
     let points: Vec<svg.Pt> = []
     for strip in strips_of(track_of(d, on, first), 0.05) { for q in strip.points { points.push(q) } }
@@ -269,7 +305,7 @@ priv fn along(d: Doc, st: Story, list: Vec<Phrase>, on: u64, back: f64, mut pen:
         let (c, k) = ((b.x - a.x) / size, (b.y - a.y) / size)
         let turn = svg.Transform { a: c, b: k, c: -k, d: c, e: a.x + c * (mid - gone), f: a.y + k * (mid - gone) }
         let place = svg.tf_mul(svg.tf_mul(turn, svg.tf_translate(-ph.wide * 0.5, rise + drop_of(d, s))), svg.tf_rotate_deg(l.turn ?? 0.0))
-        write_phrase(d, s, ph, place, mut inks[l.style], mut extent)
+        write_phrase(d, s, ph, place, l.style, mut inks[l.style], mut colored, mut extent)
     }
     // Text after the path goes on from its end.
     let end = points[points.len() - 1]

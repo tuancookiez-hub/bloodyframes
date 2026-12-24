@@ -1,0 +1,362 @@
+/// Filters of a layer on the card. A layer's effects become one list of steps for gpu_filter.c, which runs a kernel of
+/// gpu_filter_kernel.c for each. The formulas are those of paint/effect.blood, which stays the definition.
+namespace bloodyframes
+
+/// The kernels, numbered as in gpu_filter.c.
+priv const CARD_SHIFT: i32 = 0i32
+priv const CARD_FLOOD: i32 = 1i32
+priv const CARD_CURVES: i32 = 2i32
+priv const CARD_MATRIX: i32 = 3i32
+priv const CARD_BLEND: i32 = 4i32
+priv const CARD_COMPOSE: i32 = 5i32
+priv const CARD_ARITHMETIC: i32 = 6i32
+priv const CARD_SHADOW: i32 = 7i32
+priv const CARD_GROW: i32 = 8i32
+priv const CARD_TAPS: i32 = 9i32
+priv const CARD_SUMS: i32 = 10i32
+priv const CARD_CHAIN: i32 = 11i32
+priv const CARD_BOX: i32 = 12i32
+priv const CARD_HALVE: i32 = 13i32
+priv const CARD_DOUBLE: i32 = 14i32
+priv const CARD_DISPLACE: i32 = 15i32
+priv const CARD_TILE: i32 = 16i32
+priv const CARD_NOISE: i32 = 17i32
+priv const CARD_LIGHT: i32 = 18i32
+priv const CARD_CONVOLVE: i32 = 19i32
+
+/// Pixels of the largest sheet filtered on the card. Workers and other programs share its memory.
+priv const CARD_MOST: u64 = 64 << 20
+/// The most pixels one convolution may read in all: the system stops a card that is busy for too long.
+priv const CARD_READS: u64 = 4 << 30
+/// The card's kernels cut the lines of a blur into pieces of this many pixels.
+priv const CARD_PIECE: u64 = 64
+
+/// A sheet the plan will have made: 0 is the source, n the result of step n, counted from 1, and -2 - n slot n of the card.
+@derive(Copy)
+priv struct Planned { at: i32, w: u64, h: u64, linear: bool = false }
+
+priv struct CardPlan {
+    /// Eight numbers a step: the kernel, two sheets it reads, the size it writes, the size it runs over, where its settings start.
+    steps: Vec<i32>,
+    /// The settings of all steps.
+    data: Vec<u32>,
+    /// Sheets already turned to the other colour space, and into what.
+    turned: Vec<(i32, Planned)>,
+    /// Slots of sheets drawn for these steps only.
+    lent: Vec<i32>,
+}
+
+priv fn card_int(mut c: CardPlan, v: i64) { c.data.push(std.num.clamp(v, -2000000000, 2000000000).to_i32().cast_unsigned()) }
+priv fn card_real(mut c: CardPlan, v: f64) { c.data.push(std.f32.to_bits(v.to_f32())) }
+priv fn card_double(mut c: CardPlan, v: f64) {
+    let bits = std.f64.to_bits(v)
+    c.data.push((bits & 0xFFFF_FFFFu64).to_u32())
+    c.data.push((bits >> 32).to_u32())
+}
+priv fn card_bytes(mut c: CardPlan, d: Vec<u8>) {
+    let i: u64 = 0
+    while i + 4 <= d.len() { c.data.push(std.bytes.load_u32_le(d, i)); i += 4 }
+}
+
+priv fn card_all(w: u64, h: u64) -> Area { Area { x0: 0, y0: 0, x1: w.to_i64(), y1: h.to_i64() } }
+
+/// Adds a step that writes `w` x `h` pixels and keeps those in `keep`. Its settings follow by `card_int` and the like.
+priv fn card_step(mut c: CardPlan, kernel: i32, a: Planned, b: i32, w: u64, h: u64, keep: Area) -> Planned {
+    // Settings may begin with doubles.
+    if c.data.len() % 2 == 1 { c.data.push(0u32) }
+    for v in [kernel, a.at, b, w.to_i32(), h.to_i32(), w.to_i32(), h.to_i32(), c.data.len().to_i32()] { c.steps.push(v) }
+    for v in [w.to_i64(), h.to_i64(), a.w.to_i64(), a.h.to_i64(), keep.x0, keep.y0, keep.x1, keep.y1] { card_int(mut c, v) }
+    Planned { at: (c.steps.len() / 8).to_i32(), w, h, linear: a.linear }
+}
+
+/// `s` seen from (`x`, `y`), in 65536ths of a pixel, with the bits of `mask` only.
+priv fn card_shift(mut c: CardPlan, s: Planned, x: i64, y: i64, mask: u32, keep: Area) -> Planned {
+    let out = card_step(mut c, CARD_SHIFT, s, -1i32, s.w, s.h, keep)
+    card_int(mut c, x >> 16)
+    card_int(mut c, y >> 16)
+    c.data.push(((x >> 8) & 255).to_u32())
+    c.data.push(((y >> 8) & 255).to_u32())
+    c.data.push(mask)
+    out
+}
+
+/// Clears what lies outside `keep`.
+priv fn card_cut(mut c: CardPlan, s: Planned, keep: Area) -> Planned { if keep == card_all(s.w, s.h) { s } else { card_shift(mut c, s, 0, 0, 0xFFFF_FFFFu32, keep) } }
+
+priv fn card_flood(mut c: CardPlan, like: Planned, color: u32, keep: Area) -> Planned {
+    let out = card_step(mut c, CARD_FLOOD, Planned { at: -1i32, ..like }, -1i32, like.w, like.h, keep)
+    c.data.push(color)
+    out
+}
+
+priv fn card_mode(mut c: CardPlan, kernel: i32, top: Planned, under: Planned, mode: i64, keep: Area) -> Planned {
+    let out = card_step(mut c, kernel, top, under.at, top.w, top.h, keep)
+    card_int(mut c, mode)
+    out
+}
+
+/// `s` in the colour space asked for.
+priv fn card_tinted(mut c: CardPlan, s: Planned, linear: bool) -> Planned {
+    if s.linear == linear { return s }
+    for t in c.turned { if t.0 == s.at { return t.1 } }
+    let out = card_step(mut c, CARD_CURVES, s, -1i32, s.w, s.h, card_all(s.w, s.h))
+    let table = curve(linear)
+    for _i in 0..3 { card_bytes(mut c, table) }
+    card_bytes(mut c, Vec.from_fn(256) { i => i.to_u8() })
+    out.linear = linear
+    c.turned.push((s.at, out))
+    out
+}
+
+priv fn card_input(mut c: CardPlan, source: Planned, done: Vec<Planned>, from: Input, linear: bool) -> Planned {
+    match from {
+        .Nothing => card_flood(mut c, source, 0u32, card_all(source.w, source.h)),
+        .SourceAlpha => card_shift(mut c, source, 0, 0, 0xFF00_0000u32, card_all(source.w, source.h)),
+        .Source => card_tinted(mut c, source, linear),
+        .Before(n) => card_tinted(mut c, done[n], linear),
+    }
+}
+
+/// Like `moved`: a shift between pixels blends neighbours.
+priv fn card_moved(mut c: CardPlan, s: Planned, x: f64, y: f64, keep: Area) -> Planned {
+    if x == 0.0 && y == 0.0 { return card_cut(mut c, s, keep) }
+    let (u, v) = (std.f64.clamp(-x, -FAR, FAR), std.f64.clamp(-y, -FAR, FAR))
+    let (ru, rv) = (std.f64.round(u), std.f64.round(v))
+    let whole = std.f64.abs(u - ru) < 0.002 && std.f64.abs(v - rv) < 0.002
+    let (fu, fv) = if whole { (ru, rv) } else { (u, v) }
+    card_shift(mut c, s, std.f64.floor(fu * 65536.0).to_i64(), std.f64.floor(fv * 65536.0).to_i64(), 0xFFFF_FFFFu32, keep)
+}
+
+/// Like `blur`.
+priv fn card_blur(mut c: CardPlan, s: Planned, across: f64, down: f64, keep: Area) -> Planned {
+    if across < 0.01 && down < 0.01 { return card_cut(mut c, s, keep) }
+    if across > WIDEST || down > WIDEST {
+        let (w, h) = (std.num.max(s.w / 2, 1), std.num.max(s.h / 2, 1))
+        let small = card_step(mut c, CARD_HALVE, s, -1i32, w, h, card_all(w, h))
+        let soft = card_blur(mut c, small, across * 0.5, down * 0.5, card_all(w, h))
+        return card_step(mut c, CARD_DOUBLE, soft, -1i32, s.w, s.h, keep)
+    }
+    if down < 0.01 { return card_blur_lines(mut c, s, across, false, keep) }
+    let half = if across < 0.01 { s } else { card_blur_lines(mut c, s, across, false, card_all(s.w, s.h)) }
+    card_blur_lines(mut c, half, down, true, keep)
+}
+
+/// Blurs rows, or with `down` columns, by the numbers `blur_rows` works with.
+priv fn card_blur_lines(mut c: CardPlan, s: Planned, sigma: f64, down: bool, keep: Area) -> Planned {
+    if sigma < 2.0 {
+        let radius = std.f64.ceil(sigma * 3.0).to_u64()
+        let taps: Vec<f64> = []
+        let all: f64 = 0.0
+        for i in 0..2 * radius + 1 { let x = i.to_f64() - radius.to_f64(); let k = std.f64.exp(-x * x / (2.0 * sigma * sigma)); taps.push(k); all += k }
+        let out = card_step(mut c, CARD_TAPS, s, -1i32, s.w, s.h, keep)
+        card_int(mut c, if down { 0 } else { 1 })
+        card_int(mut c, if down { 1 } else { 0 })
+        card_int(mut c, radius.to_i64())
+        for k in taps { card_real(mut c, k / all) }
+        return out
+    }
+    let d = std.num.max((sigma * 3.0 * std.f64.sqrt(std.f64.TAU) / 4.0 + 0.5).to_u64(), 1)
+    let last = if d % 2 == 0 { d + 1 } else { d }
+    let radius = if d % 2 == 0 { (3 * d - 2) / 2 } else { 3 * (d - 1) / 2 }
+    let (n, lines) = if down { (s.h, s.w) } else { (s.w, s.h) }
+    let pieces = (n + radius + CARD_PIECE - 1) / CARD_PIECE
+    // Three steps share these settings. The first two write twelve sums for each piece of each line.
+    let sums = card_step(mut c, CARD_SUMS, s, -1i32, s.w, s.h, keep)
+    for v in [n, lines, if down { s.w } else { 1 }, if down { 1 } else { s.w }, d, last, radius, pieces] { card_int(mut c, v.to_i64()) }
+    card_real(mut c, 1.0 / (d * d * last).to_f64())
+    let (wide, high, rows) = (lines.to_i32(), (pieces * 12).to_i32(), pieces.to_i32())
+    let first = c.steps.len() - 8
+    let settings = c.steps[first + 7]
+    c.steps[first + 3] = wide
+    c.steps[first + 4] = high
+    c.steps[first + 5] = wide
+    c.steps[first + 6] = rows
+    for v in [CARD_CHAIN, sums.at, -1i32, wide, high, wide, 1i32, settings] { c.steps.push(v) }
+    for v in [CARD_BOX, s.at, sums.at + 1i32, s.w.to_i32(), s.h.to_i32(), wide, rows, settings] { c.steps.push(v) }
+    Planned { at: sums.at + 2i32, ..s }
+}
+
+/// Like `widen`, along rows or columns.
+priv fn card_widen(mut c: CardPlan, s: Planned, reach: u64, down: bool, thin: bool, keep: Area) -> Planned {
+    // A window as wide as the picture already sees everything, and what lies outside.
+    let r = std.num.min(reach, if down { s.h } else { s.w })
+    if r == 0 { return card_cut(mut c, s, keep) }
+    let now = s
+    let have: u64 = 1
+    while have < 2 * r + 1 {
+        let step = std.num.min(have, 2 * r + 1 - have)
+        // Until the last step the windows start up to `r` before the picture.
+        let from = if have == 1 { -r.to_i64() } else { 0 }
+        have += step
+        let done = have == 2 * r + 1
+        let (w, h) = if done { (s.w, s.h) } else if down { (s.w, s.h + 2 * r) } else { (s.w + 2 * r, s.h) }
+        now = card_step(mut c, CARD_GROW, now, -1i32, w, h, if done { keep } else { card_all(w, h) })
+        let on = step.to_i64()
+        for v in if down { [0i64, from, 0i64, on] } else { [from, 0i64, on, 0i64] } { card_int(mut c, v) }
+        card_int(mut c, if thin { 1 } else { 0 })
+    }
+    now
+}
+
+/// `a` as seen from the top left of `here`.
+priv fn card_seen(a: Area, here: Area) -> Area {
+    let m = a.meet(here)
+    if m.is_empty() { NO_AREA } else { Area { x0: m.x0 - here.x0, y0: m.y0 - here.y0, x1: m.x1 - here.x0, y1: m.y1 - here.y0 } }
+}
+
+/// Runs the effects of `l` on the sheet `source`, which holds the layer's body over `area`. Gives the slot of the result,
+/// of the same size, or nothing when a step can't be done there. `source` stays the caller's.
+priv fn card_effects(id: u64, mut p: Painter, l: Layer, area: Area, source: i32) -> Option<i32> needs { GpuSys } {
+    if area.is_empty() || area.width() * area.height() > CARD_MOST { return .None }
+    let c = CardPlan { steps: [], data: [], turned: [], lent: [] }
+    let now = Planned { at: 0i32, w: area.width(), h: area.height() }
+    for i in l.effects_from..l.effects_to {
+        // Out of the painter meanwhile, since a step may draw.
+        let e = std.mem.replace(mut p.effects[i], Effect { bounds: NO_AREA, steps: [], reach_x: 0, reach_y: 0, far: false })
+        now = card_cut(mut c, now, card_seen(e.bounds, area))
+        let done: Vec<Planned> = []
+        for st in e.steps {
+            if card_plan(id, mut c, mut p, st, now, done, area, card_seen(st.area.meet(e.bounds), area)) is .Some(s) { done.push(Planned { linear: st.linear, ..s }) } else { break }
+        }
+        let able = done.len() == e.steps.len()
+        p.effects[i] = e
+        if !able { card_give(id, c); return .None }
+        if done.len() > 0 { now = card_tinted(mut c, done[done.len() - 1], false) }
+    }
+    // The last step's result is what comes back.
+    if now.at == 0i32 || now.at.to_u64() * 8 != c.steps.len() { now = card_shift(mut c, now, 0, 0, 0xFFFF_FFFFu32, card_all(now.w, now.h)) }
+    let slot = GpuSys.filter(id, source, c.steps.view_of(), c.data.view_of())
+    card_give(id, c)
+    if slot < 0i32 { .None } else { .Some(slot) }
+}
+
+priv fn card_give(id: u64, c: CardPlan) needs { GpuSys } { for s in c.lent { GpuSys.sheet_free(id, s) } }
+
+/// Plans one step, as `run_step` does it. Only what lies in `keep` stays.
+priv fn card_plan(id: u64, mut c: CardPlan, mut p: Painter, st: Step, source: Planned, done: Vec<Planned>, here: Area, keep: Area) -> Option<Planned> needs { GpuSys } {
+    let (w, h) = (here.width(), here.height())
+    let whole = card_all(w, h)
+    let out: Planned = match st.kind {
+        .Blur { x, y } => { let a = card_input(mut c, source, done, st.a, st.linear); card_blur(mut c, a, x, y, keep) }
+        .Move { x, y } => { let a = card_input(mut c, source, done, st.a, st.linear); card_moved(mut c, a, x, y, keep) }
+        .Flood { color } => card_flood(mut c, source, color, keep),
+        .Blend { mode } => {
+            let under = card_input(mut c, source, done, st.b, st.linear)
+            let top = card_input(mut c, source, done, st.a, st.linear)
+            card_mode(mut c, CARD_BLEND, top, under, card_blend(mode).to_i64(), keep)
+        }
+        .Composite { how } => {
+            let under = card_input(mut c, source, done, st.b, st.linear)
+            let top = card_input(mut c, source, done, st.a, st.linear)
+            card_mode(mut c, CARD_COMPOSE, top, under, match how { .Over => 0, .In => 1, .Out => 2, .Atop => 3, .Xor => 4, .Lighter => 5 }, keep)
+        }
+        .Arithmetic { k1, k2, k3, k4 } => {
+            let under = card_input(mut c, source, done, st.b, st.linear)
+            let top = card_input(mut c, source, done, st.a, st.linear)
+            let out = card_step(mut c, CARD_ARITHMETIC, top, under.at, w, h, keep)
+            for k in [k1, k2, k3, k4] { card_real(mut c, k) }
+            out
+        }
+        .Merge { inputs } => {
+            if inputs.len() == 0 { return .Some(card_flood(mut c, source, 0u32, keep)) }
+            let out = card_input(mut c, source, done, inputs[0], st.linear)
+            for i in 1..inputs.len() {
+                let top = card_input(mut c, source, done, inputs[i], st.linear)
+                out = card_mode(mut c, CARD_COMPOSE, top, out, 0, if i + 1 == inputs.len() { keep } else { whole })
+            }
+            if inputs.len() == 1 { card_cut(mut c, out, keep) } else { out }
+        }
+        .Shadow { x, y, across, down, color } => {
+            let top = card_input(mut c, source, done, st.a, st.linear)
+            let slid = card_moved(mut c, top, x, y, whole)
+            let soft = card_blur(mut c, slid, across, down, whole)
+            let out = card_step(mut c, CARD_SHADOW, soft, top.at, w, h, keep)
+            c.data.push(color)
+            out
+        }
+        .Matrix { m } => {
+            let a = card_input(mut c, source, done, st.a, st.linear)
+            let out = card_step(mut c, CARD_MATRIX, a, -1i32, w, h, keep)
+            for k in m { card_real(mut c, k) }
+            out
+        }
+        .Curves { table } => {
+            let a = card_input(mut c, source, done, st.a, st.linear)
+            let out = card_step(mut c, CARD_CURVES, a, -1i32, w, h, keep)
+            card_bytes(mut c, table)
+            out
+        }
+        .Grow { x, y, thin } => {
+            let a = card_input(mut c, source, done, st.a, st.linear)
+            let wide = card_widen(mut c, a, x, false, thin, whole)
+            card_widen(mut c, wide, y, true, thin, keep)
+        }
+        .Tile { from } => {
+            let part = card_seen(from, here)
+            if part.is_empty() { return .Some(card_flood(mut c, source, 0u32, keep)) }
+            let a = card_input(mut c, source, done, st.a, st.linear)
+            let out = card_step(mut c, CARD_TILE, a, -1i32, w, h, keep)
+            for v in [part.x0, part.y0, part.x1 - part.x0, part.y1 - part.y0] { card_int(mut c, v) }
+            out
+        }
+        .Noise { grid, inv, fx, fy, octaves, fractal, stitch } => {
+            let (ax, ay, sw, sh): (f64, f64, f64, f64) = (fx, fy, 0.0, 0.0)
+            if stitch is .Some(b) {
+                ax = fitting_layer(fx, b.max_x - b.min_x)
+                ay = fitting_layer(fy, b.max_y - b.min_y)
+                sw = (b.max_x - b.min_x) * ax + 0.5
+                sh = (b.max_y - b.min_y) * ay + 0.5
+                if !(sw < 1.0e9 && sh < 1.0e9) { return .None }
+            }
+            let out = card_step(mut c, CARD_NOISE, Planned { at: -1i32, ..source }, -1i32, w, h, keep)
+            // Browsers sample at the pixel's centre and then half a unit further.
+            let q = inv.apply(here.x0.to_f64() + 0.5, here.y0.to_f64() + 0.5)
+            for v in [q.x + 0.5, q.y + 0.5, inv.a, inv.b, inv.c, inv.d, ax, ay] { card_double(mut c, v) }
+            for v in [octaves.to_i64(), if fractal { 1 } else { 0 }, if stitch.is_some() { 1 } else { 0 }, sw.to_i64(), sh.to_i64()] { card_int(mut c, v) }
+            for v in grid.lattice { c.data.push(v.to_u32()) }
+            for v in grid.slopes { card_real(mut c, v) }
+            out
+        }
+        .Convolve { cols, rows, kernel, bias, tx, ty, edge, keep_alpha } => {
+            if w * h * cols * rows > CARD_READS { return .None }
+            let a = card_input(mut c, source, done, st.a, st.linear)
+            let out = card_step(mut c, CARD_CONVOLVE, a, -1i32, w, h, keep)
+            for v in [cols, rows, tx, ty, edge, if keep_alpha { 1 } else { 0 }] { card_int(mut c, v.to_i64()) }
+            card_real(mut c, bias)
+            for k in kernel { card_real(mut c, k) }
+            out
+        }
+        .Displace { x, y, across, down } => {
+            let a = card_input(mut c, source, done, st.a, st.linear)
+            let map = card_input(mut c, source, done, st.b, st.linear_b)
+            let out = card_step(mut c, CARD_DISPLACE, a, map.at, w, h, keep)
+            card_double(mut c, x)
+            card_double(mut c, y)
+            c.data.push(across)
+            c.data.push(down)
+            out
+        }
+        .Light { lamp, surface, strength, shine, color } => {
+            let a = card_input(mut c, source, done, st.a, st.linear)
+            let out = card_step(mut c, CARD_LIGHT, a, -1i32, w, h, keep)
+            let (left, top) = (here.x0.to_f64(), here.y0.to_f64())
+            let (kind, v): (i64, [f64; 8]) = match lamp {
+                .Far { x, y, z } => (0, [x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                .Point { x, y, z } => (1, [x - left, y - top, z, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                .Spot { x, y, z, dx, dy, dz, focus, edge } => (2, [x - left, y - top, z, dx, dy, dz, focus, edge]),
+            }
+            card_int(mut c, kind)
+            for k in v { card_real(mut c, k) }
+            for k in [surface, strength, shine ?? -1.0, light_part(color, 0u32, st.linear), light_part(color, 8u32, st.linear), light_part(color, 16u32, st.linear)] { card_real(mut c, k) }
+            out
+        }
+        .Drawn { from, to } => {
+            let drawn: Option<i32> = try card_nested(id, mut p, from, to, here)
+            let slot = drawn ?? { return .None }
+            c.lent.push(slot)
+            let s = card_cut(mut c, Planned { at: -2i32 - slot, w, h }, keep)
+            card_tinted(mut c, s, st.linear)
+        }
+    }
+    .Some(out)
+}

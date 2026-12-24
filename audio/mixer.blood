@@ -121,6 +121,9 @@ pub struct Mixer {
     priv placed: Vec<Placed>,
     priv limiter: Limiter,
     priv next: u64,
+    /// The highest sample before the limiter, and how many were above full scale there.
+    pub loud_peak: f64 = 0.0,
+    pub loud_over: u64 = 0,
 }
 
 priv fn samples_of(seconds: f64, rate: u64) -> u64 { std.f64.round(at_least(seconds, 0.0) * rate.to_f64()).to_u64() }
@@ -258,6 +261,15 @@ priv fn Mixer.sum(m: Mixer, start: u64, mut left: Vec<f64>, mut right: Vec<f64>)
     }
 }
 
+/// Notes the level of sample `at` before the limiter.
+priv fn note_level(mut m: Mixer, at: u64, left: f64, right: f64) {
+    if at >= m.last { return }
+    for v in [std.f64.abs(left), std.f64.abs(right)] {
+        if v > m.loud_peak { m.loud_peak = v }
+        if v > 1.0 { m.loud_over += 1 }
+    }
+}
+
 /// The next `n` finished samples (fewer at the end, then none), left and right in turn.
 pub fn Mixer.read(mut m: Mixer, n: u64) -> Vec<f32> {
     let start = m.first + m.next
@@ -269,13 +281,14 @@ pub fn Mixer.read(mut m: Mixer, n: u64) -> Vec<f32> {
     if m.next == 0 && ahead > 0 {
         let (l, r) = (Vec.filled<f64>(ahead, 0.0), Vec.filled<f64>(ahead, 0.0))
         m.sum(start, mut l, mut r)
-        for i in 0..ahead { limited(mut m.limiter, l[i], r[i]) }
+        for i in 0..ahead { note_level(mut m, start + i, l[i], r[i]); limited(mut m.limiter, l[i], r[i]) }
     }
     let (l, r) = (Vec.filled<f64>(len, 0.0), Vec.filled<f64>(len, 0.0))
     m.sum(start + ahead, mut l, mut r)
     let edge = (DECLICK * m.rate.to_f64()).to_u64()
     for i in 0..len {
         let at = start + i
+        note_level(mut m, at + ahead, l[i], r[i])
         let (a, b) = if m.master.limit { limited(mut m.limiter, l[i], r[i]) } else { (l[i], r[i]) }
         let gain = 1.0
         if m.master.declick && m.first > 0 && at < m.first + edge { gain *= (at - m.first).to_f64() / edge.to_f64() }

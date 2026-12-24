@@ -8,6 +8,22 @@ pub struct Picture {
     pub pixels: Vec<u8>,
     /// Halved again and again, for drawing the picture small. Filled when first needed.
     priv smaller: Vec<Picture> = [],
+    /// Set while `pixels` still are a video frame in 4:2:0. The card takes it like that.
+    priv film: Option<YuvMatrix> = .None,
+    /// For the card: a number that stands for the pixels, and whether none of them lets anything through. 0: not looked at yet.
+    priv key: u64 = 0,
+    priv solid: bool = false,
+}
+
+/// Turns a video frame into colours, for drawing on the processor.
+priv fn develop(mut p: Painter, at: u64) {
+    let .Some(matrix) = p.album.list[at].film else { return }
+    let (w, h) = (p.album.list[at].width, p.album.list[at].height)
+    let out = p.spare.try_pop() ?? []
+    if out.len() != w * h * 4 { out.clear(); out.resize_u8(w * h * 4, 0u8) }
+    yuv420_to_rgba(p.album.list[at].pixels, w, h, matrix, mut out.slice_mut(0, w * h * 4))
+    p.album.list[at].pixels = out
+    p.album.list[at].film = .None
 }
 
 /// Takes ordinary RGBA, where colours are not multiplied by their alpha.

@@ -1,0 +1,190 @@
+/// What was measured about a finished mix, with a plain verdict on each part, as text and as JSON.
+/// The names in the JSON are those of fframes' `audio analyze`.
+namespace bloodyframes
+
+/// A named stretch of a mix, in samples.
+pub struct Section { pub name: str, pub from: u64, pub to: u64 }
+
+pub struct Verdict { pub ok: bool, pub words: str }
+
+/// How loud one scene is. `integrated` is nothing when it is too short to measure.
+pub struct SectionLevel { pub name: str, pub from: f64, pub to: f64, pub integrated: Option<f64>, pub true_peak: f64, pub verdict: Verdict }
+
+/// A stretch without sound, in seconds of the film. `played` when there are tracks in it all the same.
+pub struct Silence { pub from: f64, pub to: f64, pub played: bool }
+
+/// Levels in LUFS and dB, minus infinity for silence. Times are seconds of the film.
+pub struct SoundReport {
+    pub from: f64,
+    pub to: f64,
+    pub rate: u64,
+    /// Nothing below 0.4 seconds.
+    pub integrated: Option<f64>,
+    /// Nothing below 6 seconds: it compares stretches of 3 seconds.
+    pub range: Option<f64>,
+    pub momentary: f64,
+    pub short_term: f64,
+    pub sample_peak: f64,
+    pub true_peak: f64,
+    pub clipped: u64,
+    /// The same before the limiter, which keeps the finished mix below full scale.
+    pub raw_peak: f64,
+    pub raw_clipped: u64,
+    pub silences: Vec<Silence>,
+    pub sections: Vec<SectionLevel>,
+}
+
+/// What sites play films at, in LUFS, and how far off is still fine.
+priv const WEB_LUFS: f64 = -14.0
+priv const WEB_SLACK: f64 = 2.0
+/// The highest true peak that survives being encoded, in dB.
+priv const PEAK_LIMIT: f64 = -1.0
+
+priv fn report_loudness(loud: Loudness, from: u64, to: u64) -> Option<f64> {
+    if to / loud.hop < from / loud.hop + 4 { .None } else { .Some(loud.integrated(from, to)) }
+}
+
+priv fn report_peak(mix: Sound, from: u64, to: u64) -> f64 { db_of(std.f64.max(true_peak(mix.left, from, to), true_peak(mix.right, from, to))) }
+
+priv fn report_plays(m: Mixer, from: u64, to: u64) -> bool {
+    for p in m.placed { if p.from < to && p.to > from { return true } }
+    false
+}
+
+/// Measures `mix`, which `m` has just given.
+pub fn SoundReport.of(m: Mixer, mix: Sound, sections: Vec<Section>) -> SoundReport {
+    let (n, rate) = (mix.left.len(), mix.rate.to_f64())
+    let start = m.first.to_f64() / rate
+    let loud = Loudness.measure(mix.left, mix.right, mix.rate)
+    let (peak, clipped): (f64, u64) = (0.0, 0)
+    for i in 0..n {
+        for v in [mix.left[i], mix.right[i]] {
+            let a = std.f64.abs(v.to_f64())
+            peak = std.f64.max(peak, a)
+            if a > 1.0 { clipped += 1 }
+        }
+    }
+    let integrated = report_loudness(loud, 0, n)
+    let silences: Vec<Silence> = []
+    for s in loud.silences() {
+        silences.push(Silence { from: start + s.0, to: start + s.1, played: report_plays(m, m.first + samples_of(s.0, mix.rate), m.first + samples_of(s.1, mix.rate)) })
+    }
+    let levels: Vec<SectionLevel> = []
+    for s in sections {
+        let (from, to) = (std.num.min<u64>(s.from, n), std.num.min<u64>(s.to, n))
+        let level = report_loudness(loud, from, to)
+        levels.push(SectionLevel { name: s.name.clone(), from: start + from.to_f64() / rate, to: start + to.to_f64() / rate, integrated: level, true_peak: report_peak(mix, from, to), verdict: section_verdict(level, integrated) })
+    }
+    SoundReport {
+        from: start, to: start + n.to_f64() / rate, rate: mix.rate, integrated, range: if n / loud.hop < 60 { .None } else { .Some(loud.range()) },
+        momentary: loud.loudest(4), short_term: loud.loudest(30), sample_peak: db_of(peak), true_peak: report_peak(mix, 0, n), clipped,
+        raw_peak: db_of(m.loud_peak), raw_clipped: m.loud_over, silences, sections: levels,
+    }
+}
+
+/// One decimal, and never a minus before zero.
+priv fn tenth(x: f64) -> str {
+    let r = std.f64.round(x * 10.0) / 10.0
+    std.text.fmt_f64_fixed(if r == 0.0 { 0.0 } else { r }, 1)
+}
+
+priv fn level_text(x: f64, unit: str) -> str { if std.f64.is_finite(x) { "${tenth(x)} $unit" } else { "silent" } }
+
+priv fn fine(words: str) -> Verdict { Verdict { ok: true, words: words.clone() } }
+
+priv fn amiss(words: str) -> Verdict { Verdict { ok: false, words: words.clone() } }
+
+/// A scene compared with everything that was measured.
+priv fn section_verdict(level: Option<f64>, whole: Option<f64>) -> Verdict {
+    let .Some(own) = level else { return fine("too short to measure") }
+    if !std.f64.is_finite(own) { return amiss("nothing can be heard") }
+    let away = own - (whole ?? own)
+    if away > WEB_SLACK { amiss("${tenth(away)} LU louder than the average") }
+    else if away < -WEB_SLACK { amiss("${tenth(-away)} LU quieter than the average") }
+    else { fine("even with the rest") }
+}
+
+pub fn SoundReport.loudness_verdict(r: SoundReport) -> Verdict {
+    let .Some(level) = r.integrated else { return fine("too short to measure") }
+    if !std.f64.is_finite(level) { return amiss("nothing can be heard") }
+    let away = level - WEB_LUFS
+    if away > WEB_SLACK { return amiss("loud: sites want about -14 and turn it down. Lower the tracks by about ${tenth(away)} dB") }
+    if away < -WEB_SLACK { return amiss("quiet for the web, where about -14 is usual (podcasts -16, television -23). Raise the tracks by about ${tenth(-away)} dB") }
+    fine("good for the web, where about -14 is usual")
+}
+
+pub fn SoundReport.range_verdict(r: SoundReport) -> Verdict {
+    let .Some(range) = r.range else { return fine("needs 6 seconds of sound") }
+    if range > 15.0 { return amiss("wide: the quiet parts get lost beside the loud ones") }
+    fine(if range < 4.0 { "even, with little between quiet and loud" } else { "good" })
+}
+
+pub fn SoundReport.peak_verdict(r: SoundReport) -> Verdict {
+    if r.true_peak > 0.0 { return amiss("too high: it distorts on many players. Lower the loudest tracks") }
+    // Rounded as it is shown, so that -1.0 is never called too high.
+    if std.f64.round(r.true_peak * 10.0) / 10.0 > PEAK_LIMIT { return amiss("a little high: above -1 it can distort once it is encoded. Lower the loudest tracks") }
+    fine("good, -1 or less")
+}
+
+pub fn SoundReport.clip_verdict(r: SoundReport) -> Verdict {
+    if r.clipped > 0 { return amiss("${r.clipped} samples are above full scale and distort") }
+    if r.raw_clipped > 0 { return amiss("the tracks add up to ${tenth(r.raw_peak)} dB above full scale. The limiter holds them down, which squashes the sound. Lower the tracks") }
+    fine("none")
+}
+
+pub fn SoundReport.silence_verdict(r: SoundReport) -> Verdict {
+    if r.silences.len() == 0 { return fine("none of a second or more") }
+    for s in r.silences { if s.played { return amiss("tracks play in some of it, but cannot be heard") } }
+    amiss("no track plays there. Fine if that is meant")
+}
+
+priv fn report_wide(s: str, n: u64) -> str { "$s${std.text.repeat(" ", if s.len() < n { n - s.len() } else { 0 })}" }
+
+/// For a terminal.
+pub fn SoundReport.text(r: SoundReport) -> str {
+    let out = ""
+    let whole = if r.integrated is .Some(x) { level_text(x, "LUFS") } else { "-" }
+    let spread = if r.range is .Some(x) { level_text(x, "LU") } else { "-" }
+    let quiet: f64 = 0.0
+    for s in r.silences { quiet += s.to - s.from }
+    let clips = r.clipped + r.raw_clipped
+    for (name, value, verdict) in [
+        ("Loudness", whole, r.loudness_verdict()),
+        ("Loudness range", spread, r.range_verdict()),
+        ("True peak", level_text(r.true_peak, "dBTP"), r.peak_verdict()),
+        ("Clipping", if clips > 0 { "$clips samples" } else { "0 samples" }, r.clip_verdict()),
+        ("Silence", seconds_text(quiet), r.silence_verdict()),
+    ] { out.push("${report_wide(name, 16)}${report_wide(value, 14)}${verdict.words}\n") }
+    for s in r.silences { out.push("  ${seconds_text(s.from)}..${seconds_text(s.to)}${if s.played { ", with tracks that cannot be heard" } else { "" }}\n") }
+    out.push("${report_wide("Loudest", 16)}${level_text(r.momentary, "LUFS")} over 0.4 seconds${if r.to - r.from >= 3.0 { ", ${level_text(r.short_term, "LUFS")} over 3 seconds" } else { "" }}\n")
+    let longest: u64 = 0
+    for s in r.sections { longest = std.num.max(longest, s.name.len()) }
+    for s in r.sections {
+        let level = if s.integrated is .Some(x) { level_text(x, "LUFS") } else { "-" }
+        out.push("${report_wide(s.name, longest + 2)}${report_wide("${seconds_text(s.from)}..${seconds_text(s.to)}", 18)}${report_wide(level, 13)}${report_wide("peak ${level_text(s.true_peak, "dBTP")}", 18)}${s.verdict.words}\n")
+    }
+    out
+}
+
+priv fn json_maybe(x: Option<f64>) -> str { if x is .Some(v) { json_number(v) } else { "null" } }
+
+priv fn json_verdict(v: Verdict) -> str { "{\"ok\":${v.ok},\"text\":${std.json.encode(v.words)}}" }
+
+/// The fields of a JSON object, without the braces around them.
+pub fn SoundReport.json(r: SoundReport) -> str {
+    let out = "\"startSeconds\":${json_number(r.from)},\"durationSeconds\":${json_number(r.to - r.from)},\"sampleRate\":${r.rate}"
+    out.push(",\"integratedLufs\":${json_maybe(r.integrated)},\"loudnessRangeLu\":${json_maybe(r.range)}")
+    out.push(",\"maxMomentaryLufs\":${json_number(r.momentary)},\"maxShortTermLufs\":${json_number(r.short_term)}")
+    out.push(",\"samplePeakDbfs\":${json_number(r.sample_peak)},\"truePeakDbtp\":${json_number(r.true_peak)},\"clippedSamples\":${r.clipped}")
+    out.push(",\"beforeLimiter\":{\"samplePeakDbfs\":${json_number(r.raw_peak)},\"clippedSamples\":${r.raw_clipped}}")
+    let silences: Vec<str> = ["[${json_number(s.from)},${json_number(s.to)}]" for s in r.silences]
+    out.push(",\"silentRanges\":[${std.text.join(silences, ",")}],\"sections\":[")
+    for i in 0..r.sections.len() {
+        let s = r.sections[i]
+        out.push("${if i > 0 { "," } else { "" }}{\"name\":${std.json.encode(s.name)},\"startSeconds\":${json_number(s.from)},\"endSeconds\":${json_number(s.to)}")
+        out.push(",\"integratedLufs\":${json_maybe(s.integrated)},\"truePeakDbtp\":${json_number(s.true_peak)},\"verdict\":${json_verdict(s.verdict)}}")
+    }
+    out.push("],\"verdicts\":{\"loudness\":${json_verdict(r.loudness_verdict())},\"loudnessRange\":${json_verdict(r.range_verdict())},\"truePeak\":${json_verdict(r.peak_verdict())}")
+    out.push(",\"clipping\":${json_verdict(r.clip_verdict())},\"silence\":${json_verdict(r.silence_verdict())}}")
+    out
+}

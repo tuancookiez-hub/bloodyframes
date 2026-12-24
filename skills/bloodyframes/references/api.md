@@ -238,7 +238,9 @@ bf.svg"""
 | `font.metrics()` | `ascent`, `descent`, `x_height`, `cap_height` |
 
 Fonts in `media` are found by their family name, not by the name of the file. System fonts work too, but may be missing on another
-computer. `text-anchor='middle'` centres a line on its `x`. `\u{a0}` between two words keeps them on one line. Emoji are drawn in one colour.
+computer. `text-anchor='middle'` centres a line on its `x`. `\u{a0}` between two words keeps them on one line. Emoji are drawn in colour, with the
+system's emoji font. `font-size` and `fill-opacity` count for them, `fill` and `stroke` do not. On Windows flags are two letters: put a font with
+flags and `COLR` colours into `media` for them.
 
 ## Colours, transforms, chance
 
@@ -566,5 +568,20 @@ bf render NAME out.mp4                  # the film
 | `--alpha` | keeps a see-through background, not in `.mp4` |
 | `--silent` | without sound |
 | `--encoder auto` | the graphics card when it can; or `nvenc`, `x264` |
-| `--draw processor` | or `card`, which only pays for thousands of plain shapes |
+| `--draw auto` | draws on the NVIDIA card when it encodes there; or `card`, `processor` |
 | `--jobs N`, `--ffmpeg PATH` | frames at once; which FFmpeg to use |
+
+## Looking closer and listening
+
+```sh
+bf still NAME 2s --crop 100,200,640,360 # a part, drawn anew; also 25%,25%,50%,50%, --around ID, --zoom 4
+bf still NAME 2s --ids                  # outlines and names of all elements, and a list with places; --json
+bf onion NAME 1s..2s --out onion.png    # a movement in one picture; --count 6, --scale 1, --json
+bf inspect NAME --pops                  # also what appears, vanishes, jumps or changes size in one frame
+bf audio NAME                           # how loud it is, in whole and per scene, and what to do about it; --json
+bf audio NAME Intro --waveform w.png    # wave, loudness, scenes, where tracks start; --width 1600
+bf audio NAME 3.2s --out moment.wav     # the second before and after a moment, and which tracks play there
+bf audio NAME --out sound.mp3           # the sound alone: .wav, .mp3, .m4a, .flac; --bitrate 192k
+```
+
+An element is called by its `id`, or by its tag and number, as in `text 2`. `--around` takes both.

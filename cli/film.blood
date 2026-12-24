@@ -90,10 +90,11 @@ priv fn sized(doc: str, info: SceneInfo, w: u64, h: u64) -> str {
     let open = (doc.find(">") ?? 0) + 1
     let close = doc.rfind("</svg>") ?? 0
     if close < open { return doc.clone() }
-    let (kx, ky) = (w.to_f64() / info.width.to_f64(), h.to_f64() / info.height.to_f64())
-    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\"><g transform=\"scale($kx $ky)\">"
+    // A frame inside a frame, so that a width of 100% is still that of the film.
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" preserveAspectRatio=\"none\" viewBox=\"0 0 ${info.width} ${info.height}\" width=\"$w\" height=\"$h\">"
+    out.push("<svg overflow=\"visible\" viewBox=\"0 0 ${info.width} ${info.height}\" x=\"0\" y=\"0\" width=\"${info.width}\" height=\"${info.height}\">")
     out.push(doc[open..close])
-    out.push("</g></svg>")
+    out.push("</svg></svg>")
     out
 }
 

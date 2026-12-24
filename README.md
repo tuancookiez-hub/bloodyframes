@@ -47,7 +47,7 @@ This film, the banner and every other picture on this page are bloodyframes scen
 |---|---|
 | Scenes | Blood files, easing, springs, timelines, several scenes with transitions |
 | Drawing | SVG shapes, strokes, gradients, patterns, clips, masks, filters, blend modes, pictures |
-| Text | Fonts by family and weight, from the scene's folder or from the system, line breaking, right-to-left text, one-colour emoji |
+| Text | Fonts by family and weight, from the scene's folder or from the system, line breaking, right-to-left text, emoji in colour |
 | Captions | WebVTT, SRT, Whisper files and timed words, with four ways to mark the spoken word |
 | Footage | Clips inside a film: cut, slowed down, sped up, looped, backwards |
 | Sound | Several tracks, fades, ducking, effects, and bars that follow the sound |
@@ -56,7 +56,7 @@ This film, the banner and every other picture on this page are bloodyframes scen
 | 3D | Lights, soft shadows, reflections, extruded text, `.glb` models, depth of field, films on surfaces |
 | Export | MP4, MOV, MKV, WebM, GIF, WebP and pictures. H.264, H.265, AV1, VP9 and ProRes, transparent films |
 | Tools | Live preview in a window or in the browser, single frames, contact sheets, a check for mistakes |
-| **Planned** | macOS, gradients and filters on the graphics card, shaders and 3D without one |
+| **Planned** | macOS, shaders and 3D without a graphics card |
 
 The goal is everything fframes does. [PARITY.md](PARITY.md) tracks each piece.
 
@@ -125,7 +125,7 @@ More to copy from: [`hello`](examples/hello/scene.blood) moves things, [`dots`](
 
 ## Speed
 
-About 1.3 times as fast as fframes at a real film.
+At a real film, 2.4 times as fast as fframes with an NVIDIA card, and 1.4 times without one.
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/assets/speed-mobile.png">
@@ -134,15 +134,22 @@ About 1.3 times as fast as fframes at a real film.
 
 <!-- The numbers are here and in examples/brand/numbers.blood, nowhere else. Change both, then draw speed and explainer again. -->
 
-| Seconds to export | bloodyframes | fframes |
-|---|---|---|
-| A real film, encoded on the graphics card | **6.0** | 7.8 |
-| The same film, encoded with x264 | **10.7** | 13.9 |
-| From an edit to a new still of that film | about 2 | not measured |
+| The same film | bloodyframes, card | fframes, card | bloodyframes, x264 | fframes, x264 |
+|---|---|---|---|---|
+| Seconds to export | **3.3** | 8.0 | **9.8** | 13.3 |
+| Seconds of processor time | 16.4 | **14.8** | **65.3** | 90.0 |
+| Most memory | **1.4 GB** | 1.7 GB | **2.3 GB** | 3.1 GB |
+| Most memory of the card | **0.9 GB** | 1.7 GB | - | - |
+| Size of the file | 15.4 MB | **12.5 MB** | **5.2 MB** | 6.2 MB |
+| Quality after encoding (PSNR, higher is better) | **58.2 dB** | 53.3 dB | **52.8 dB** | 51.4 dB |
 
-- **The film** is a real one: 1080x1920, 836 frames, with captions, footage and sound. bloodyframes won all
-  seven rounds, both ways, although fframes was handed its frames as finished SVG, a small head start.
-- **Each time is the middle of seven runs,** on a busy 6-core desktop PC with an RTX 3070. The two took turns.
+"Card" draws and encodes on the graphics card, "x264" does both on the processor. From an edit to a new still takes about 2 seconds here;
+that was not measured for fframes.
+
+- **The film** is a real one: 1080x1920, 836 frames, with captions, footage and sound. fframes was handed its frames as finished SVG.
+- **Each number is the middle of seven runs,** in turns, on a 6-core desktop PC in everyday use with an RTX 3070. A run counted only when the
+  PC was fairly quiet before and after it. It is one film on one PC: others can turn out differently.
+- **Quality** compares each file with the same program's own drawing, stored without loss.
 - **This compares two designs, not two languages.** The code that draws on the graphics card is C.
 
 ## Install
@@ -151,11 +158,15 @@ There is no ready-made download yet. You build it from source.
 
 **Windows 10 or 11, 64-bit**
 
-1. Get Blood 0.0.19. It has no Windows download, so follow Blood's
-   [Windows guide](https://github.com/anomalyco/blood/blob/HEAD/docs/windows-bootstrap.md) to build it. This is the slow part: one step
-   needs Linux, macOS or WSL2.
-2. The same guide has you install Clang and the Visual Studio Build Tools. bloodyframes was built with Clang 21.1.8 and
-   `BLOOD_WIN_DIRECT_LLD=1` set.
+1. Install Clang 16 or newer with `lld-link`, for example [LLVM](https://github.com/llvm/llvm-project/releases), and the
+   [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with the C++ workload and a Windows SDK.
+2. Install Blood 0.0.22, in PowerShell:
+
+```powershell
+curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1 -Version 0.0.22
+```
+
 3. Get [FFmpeg](https://ffmpeg.org/download.html). It does the encoding.
 4. Build:
 
@@ -168,7 +179,7 @@ blood build -o bf.exe
 
 An NVIDIA card is optional. Without one, the processor does the work.
 
-**Linux, x86-64:** get Blood 0.0.19 from its [releases](https://github.com/anomalyco/blood/releases), Clang and FFmpeg, then the same steps with `-o bf`.
+**Linux, x86-64:** get Blood 0.0.22 from its [releases](https://github.com/anomalyco/blood/releases), Clang and FFmpeg, then the same steps with `-o bf`.
 `preview` opens in the browser there. Only tried in Ubuntu under WSL2.
 
 **macOS:** the build settings are there, but nobody has tried them.
@@ -190,7 +201,7 @@ These commands are for a Bash window such as Git Bash. In PowerShell, write `.\b
 ./bf.exe render my-film quick.mp4 --draft --range 1s..2s
 ```
 
-`render` encodes on the graphics card when it can, and on the processor otherwise. `./bf.exe help render` lists the options. FFmpeg has to be on
+`render` draws and encodes on the graphics card when it can, and on the processor otherwise. `./bf.exe help render` lists the options. FFmpeg has to be on
 your PATH, or give it with `--ffmpeg PATH`.
 
 Fonts, pictures, footage and sound go in a folder named `media` beside the scene.
@@ -245,11 +256,12 @@ Then make the film and tell me where it is:
 - Only NVIDIA cards can draw SVG or encode. Shaders and 3D run on any card with OpenGL 3.3.
 - Making a film needs the Blood compiler, not only `bf.exe`.
 - When a clip starts in the middle of a long recording, the preview can stand still for a moment.
-- Drawing on the graphics card (`--draw card`) only pays off with a great many plain shapes. Gradients, masks and filters are still drawn by the processor.
+- Films encoded on an NVIDIA card are drawn there too, filters included. `--draw processor` turns that off. A frame the card cannot draw is
+  drawn by the processor. `preview`, `still` and `strip` use the processor.
 
 ## Developing
 
-- After changing `kit/` or `web/`, run `python tools/embed.py`. After changing `gpu_kernel.c`, run `python tools/kernel.py`.
+- After changing `kit/` or `web/`, run `python tools/embed.py`. After changing `gpu_kernel.c` or `gpu_filter_kernel.c`, run `python tools/kernel.py`.
 - To draw the pictures on this page again, see [`examples/brand`](examples/brand/README.md).
 - fframes' speed test with 99,000 circles: `./bf.exe bench export FONT.ttf 300 out path/to/ffmpeg.exe nvenc gpu 4`
 

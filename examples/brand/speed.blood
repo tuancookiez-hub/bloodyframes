@@ -21,7 +21,7 @@ fn wide() -> Chart {
             Group { words: "a real film, encoded on the graphics card", y: 132.0, times: numbers.GPU },
             Group { words: "the same film, encoded with x264", y: 306.0, times: numbers.PROCESSOR },
         ],
-        notes: [("the film: 28 s, 1080x1920, 836 frames, with captions, footage and sound.", 462.0), ("middle of seven runs on a busy PC with an RTX 3070.", 496.0)],
+        notes: [("the film: 28 s, 1080x1920, 836 frames, with captions, footage and sound.", 462.0), ("middle of seven runs on a desktop PC with an RTX 3070.", 496.0)],
     }
 }
 

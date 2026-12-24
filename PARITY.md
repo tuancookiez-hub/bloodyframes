@@ -7,7 +7,7 @@ Compared with fframes 1.5.0 (`71b9259`). A box is ticked when it works and has a
 - [x] Gradients, patterns, clips, masks, opacity groups, blend modes, filters
 - [x] Pictures: png, jpeg, webp, gif, svg
 - [x] Fonts by family and weight, fallback, right-to-left text, line breaking, text on a path
-- [ ] Colour emoji (drawn in one colour)
+- [x] Colour emoji, from fonts with `COLR` colours such as Segoe UI Emoji
 - [x] Shader layers, from Shadertoy or Skia source, on graphics cards with OpenGL 3.3
 - [ ] Shaders without a graphics card (fframes can)
 - [x] 3D scenes with lights, shadows, models and text, on graphics cards with OpenGL 3.3
@@ -44,5 +44,10 @@ Compared with fframes 1.5.0 (`71b9259`). A box is ticked when it works and has a
 - [ ] macOS: the settings are there, nobody has built it yet
 
 **The graphics card**
-- [x] Encoding, and drawing plain shapes, strokes and text on NVIDIA cards
-- [ ] Gradients, pictures, layers and filters on the card (the processor draws them)
+- [x] Encoding, and drawing whole frames on NVIDIA cards: shapes, text, gradients, pictures, footage, groups, clips, masks, blend modes
+- [x] SVG and CSS filters on the card
+- [ ] Drawing on cards that are not NVIDIA's (fframes uses Vulkan)
+
+**Checking a film**
+- [x] Close-ups with names of elements, a movement in one picture (`onion`), a search for sudden changes (`inspect --pops`)
+- [x] Loudness report, a picture of the wave, and the sound of a film, a part or a moment as a file (`audio`)

@@ -1,18 +1,44 @@
 /// Draws a recorded frame on an NVIDIA card. Blood decides what is visible and sorts it into tiles;
 /// the card colours the pixels and converts them to the encoder's format.
+///
+/// Every group becomes a sheet on the card, which the runs around it show like a picture. Work is only listed while a frame
+/// is gone through; it leaves in few pieces, and the one wait is for the finished frame.
 namespace bloodyframes
 
 pub shareable extern service GpuSys {
+    /// 1 when there is a card this program can draw on.
+    priv fn there() -> i32 = "bf_gpu_there";
     priv fn open(w: u32, h: u32) -> u64 = "bf_gpu_open";
     priv fn close(id: u64) = "bf_gpu_close";
-    priv fn draw(id: u64, back: u32, fresh: u32, heads: [u32], nodes: [u32], items: [f32], fills: [u32], edges: [u32]) -> i32 = "bf_gpu_draw";
-    priv fn over(id: u64, rows: [u8], y0: u32) -> i32 = "bf_gpu_over";
-    priv fn pixels(id: u64, mut out: [u8]) -> i32 = "bf_gpu_pixels";
-    priv fn yuv(id: u64, mut out: [u8]) -> i32 = "bf_gpu_yuv";
+    /// Gives up a frame.
+    priv fn drop(id: u64) = "bf_gpu_drop";
+    /// How many frames were given up, and how often the card had no memory left.
+    priv fn missed() -> u64 = "bf_gpu_missed";
+    priv fn crowded() -> u64 = "bf_gpu_crowded";
+    /// Sheets are known by their slot; -1 says that there is none.
+    priv fn sheet(id: u64, w: u32, h: u32) -> i32 = "bf_gpu_sheet";
+    priv fn sheet_free(id: u64, slot: i32) = "bf_gpu_sheet_free";
+    priv fn keep(id: u64, slot: i32) = "bf_gpu_keep";
+    priv fn upload(id: u64, w: u32, h: u32, pixels: [u8]) -> i32 = "bf_gpu_upload";
+    priv fn part(id: u64, from: i32, x: u32, y: u32, w: u32, h: u32) -> i32 = "bf_gpu_part";
+    priv fn draw(id: u64, slot: i32, back: u32, fresh: u32, heads: [u32], nodes: [u32], items: [f32], fills: [u32], edges: [u32], shades: [u32]) -> i32 = "bf_gpu_draw";
+    priv fn matte(id: u64, slot: i32, matte: i32, luminance: u32) -> i32 = "bf_gpu_matte";
+    priv fn blend(id: u64, under: i32, top: i32, x: u32, y: u32, alpha: u32, mode: u32) -> i32 = "bf_gpu_blend";
+    /// Pictures of the frame being drawn have numbers of their own.
+    priv fn picture(id: u64, key: u64, table: u32, w: u32, h: u32, pixels: [u8]) -> i32 = "bf_gpu_picture";
+    priv fn footage(id: u64, w: u32, h: u32, hd: u32, yuv: [u8]) -> i32 = "bf_gpu_footage";
+    /// Runs filters on the sheet `source`, by the lists that paint/card_effect.blood makes. Gives a slot, or -1.
+    priv fn filter(id: u64, source: i32, steps: [i32], data: [u32]) -> i32 = "bf_gpu_filter";
+    priv fn pixels(id: u64, slot: i32, mut out: [u8]) -> i32 = "bf_gpu_pixels";
+    priv fn yuv(id: u64, slot: i32, hd: u32, mut out: [u8]) -> i32 = "bf_gpu_yuv";
+    priv fn again(id: u64, mut out: [u8]) -> i32 = "bf_gpu_again";
 }
 
 @derive(Copy, Eq, Show)
 pub enum GpuError { NoCard, Failed }
+
+/// Whether there is a card to draw on.
+pub fn gpu_there() -> bool needs { GpuSys } { GpuSys.there() == 1i32 }
 
 /// Opens the card for one worker. Give the result back to `gpu_close`.
 pub fn gpu_open(w: u64, h: u64) -> u64 needs { GpuSys } fails { GpuError } {
@@ -25,57 +51,44 @@ pub fn gpu_close(id: u64) needs { GpuSys } { GpuSys.close(id) }
 
 priv fn went(code: i32) fails { GpuError } { if code != 0i32 { fail .Failed } }
 
-/// Draws everything `p` has recorded and writes the frame to `out` as 4:2:0.
-pub fn gpu_frame(id: u64, mut p: Painter, mut out: [u8]) needs { GpuSys } fails { GpuError } {
-    gpu_draw(id, mut p)?
-    went(GpuSys.yuv(id, mut out))?
+/// A slot or the number of a picture.
+priv fn given(code: i32) -> i32 fails { GpuError } { if code < 0i32 { fail .Failed }; code }
+
+/// Draws everything `p` has recorded and writes the frame to `out` as 4:2:0. When that fails the recording is still there,
+/// so `flush` can draw it.
+pub fn gpu_frame(id: u64, mut p: Painter, mut out: [u8], matrix: YuvMatrix = .Bt601) needs { GpuSys } fails { GpuError } {
+    try {
+        let slot = gpu_draw(id, mut p)?
+        went(GpuSys.yuv(id, slot, if matrix is .Bt709 { 1u32 } else { 0u32 }, mut out))?
+    } catch { _ => { give_up(id, mut p); fail .Failed } }
+    card_next(mut p.card)
+    forget(mut p)
+}
+
+/// The same as premultiplied RGBA.
+priv fn gpu_pixels(id: u64, mut p: Painter, mut out: [u8]) needs { GpuSys } fails { GpuError } {
+    try {
+        let slot = gpu_draw(id, mut p)?
+        went(GpuSys.pixels(id, slot, mut out))?
+    } catch { _ => { give_up(id, mut p); fail .Failed } }
+    card_next(mut p.card)
+    forget(mut p)
 }
 
 /// Like `Painter.flush`, but drawn on the card: leaves the picture in `p.canvas`.
 pub fn gpu_flush(id: u64, mut p: Painter) needs { GpuSys } fails { GpuError } {
-    gpu_draw(id, mut p)?
-    went(GpuSys.pixels(id, mut p.canvas.pixels.slice_mut(0, p.canvas.pixels.len())))?
+    let pixels = std.mem.replace(mut p.canvas.pixels, [])
+    let ok = true
+    gpu_pixels(id, mut p, mut pixels.slice_mut(0, pixels.len())) catch { _ => { ok = false } }
+    p.canvas.pixels = move pixels
+    if !ok { fail .Failed }
 }
 
-/// Whether the card can draw `run`. Anything else is drawn by the processor and laid over the picture.
-priv fn on_card(run: Run) -> bool { !run.text || (run.ink is .Solid && !run.crisp) }
-
-/// Neighbouring runs the card can draw share one upload and one launch.
-priv fn gpu_draw(id: u64, mut p: Painter) needs { GpuSys } fails { GpuError } {
-    let n = p.runs.len()
-    let from: u64 = 0
-    let fresh = true
-    while from < n || fresh {
-        let to = from
-        while to < n && on_card(p.runs[to]) { to += 1 }
-        if to > from || fresh {
-            let b = bin_runs(p, from, to)
-            went(GpuSys.draw(id, p.back, if fresh { 1u32 } else { 0u32 }, b.heads.view_of(), b.nodes.view_of(), b.items.view_of(), b.fills.view_of(), b.edges.view_of()))?
-            fresh = false
-        }
-        if to < n { lay_over(id, mut p, p.runs[to])?; to += 1 }
-        from = to
-    }
-    forget(mut p)
+priv fn give_up(id: u64, mut p: Painter) needs { GpuSys } {
+    GpuSys.drop(id)
+    card_next(mut p.card)
 }
 
-/// Draws one run on the processor and sends only the rows it may touch.
-priv fn lay_over(id: u64, mut p: Painter, run: Run) needs { GpuSys } fails { GpuError } {
-    let (y0, y1) = text_layer(mut p, run)
-    let row = p.canvas.width * 4
-    went(GpuSys.over(id, p.canvas.pixels.view_of()[y0 * row..y1 * row], y0.to_u32()))?
-}
-
-/// Sorts runs `from..to` into tiles, last drawn first.
-priv fn bin_runs(p: Painter, from: u64, to: u64) -> Bins {
-    let b = Bins.new(p.canvas.width, p.canvas.height)
-    for back in 0..to - from {
-        let run = p.runs[to - 1 - back]
-        if run.text { b.fill(p.texts[run.from], run.view, run.rule, run.color); continue }
-        for i in 0..run.to - run.from {
-            let d = p.waiting[run.to - 1 - i]
-            b.disc(d.cx, d.cy, d.r, d.view, d.color)
-        }
-    }
-    b
+priv fn gpu_draw(id: u64, mut p: Painter) -> i32 needs { GpuSys } fails { GpuError } {
+    card_runs(id, mut p, false, 0, p.runs.len(), Area { x0: 0, y0: 0, x1: p.canvas_w.to_i64(), y1: p.canvas_h.to_i64() }, p.back)?
 }

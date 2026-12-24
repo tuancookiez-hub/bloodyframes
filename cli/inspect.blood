@@ -29,12 +29,19 @@ priv fn print_timeline(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.s
 }
 
 /// One kind of problem and the frames it was seen in.
-@derive(Eq, Show)
-priv struct Finding { error: bool, text: str, first: u64, count: u64 }
+priv struct Finding {
+    error: bool, text: str, first: u64, last: u64 = 0, count: u64,
+    /// The tag it is about as the frame has it, and a word of it, to find where the scene writes it.
+    tag: str = "", word: str = "",
+    /// Where that is, or line 0. `placed`: the text says so already.
+    file: str = "", line: u64 = 0, placed: bool = false,
+    /// For a sudden change: which scene and element, how far it goes, and where it is.
+    scene: str = "", element: str = "", far: f64 = 0.0, box: svg.BBox = svg.BBox { valid: false, min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 },
+}
 
 priv fn note(mut list: Vec<Finding>, error: bool, text: str, frame: u64) {
-    for f in mut list { if f.text == text { if f.first != frame { f.count += 1 }; return } }
-    list.push(Finding { error, text: text.clone(), first: frame, count: 1 })
+    for f in mut list { if f.text == text { if f.last != frame { f.count += 1; f.last = frame }; return } }
+    list.push(Finding { error, text: text.clone(), first: frame, last: frame, count: 1 })
 }
 
 /// `inspect SCENE [RANGE]`: 2 when an error was found, otherwise 0.
@@ -57,35 +64,49 @@ priv fn inspect(a: Args) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std.sy
             if !m.has_file(t.file) { note(mut list, true, "There is no ${t.file} in ${m.dir}", 0); continue }
             let _ = m.sound(t.file) catch { SceneError { message } => { note(mut list, true, message, 0); continue } }
         }
-    } catch { SceneError { message } => note(mut list, true, told(explain(message, r.files, path)), 0) }
+    } catch { SceneError { message } => note_told(mut list, explain(message, r.files, path), 0) }
     // Holds the pictures, so that each is read once.
     let p = Painter.new(16, 16) catch { _ => { fail SceneError { message: "There is not enough memory" } } }
+    let checks = new_checks()
+    let clips = Clips.new()
+    defer clips.close()
+    for file in fonts.skipped { note(mut list, false, "$file in ${m.dir} is not a font that can be read", 0) }
     let checked: u64 = 0
     let ended = false
     for f in frames {
         if ended { break }
         checked += 1
         let doc = scene_markup(r.id, f, mut fonts, m) catch { SceneError { message } => {
-            note(mut list, true, told(explain(message, r.files, path)), f)
+            note_told(mut list, explain(message, r.files, path), f)
             ended = was_given_up(message)
             if ended && f != frames[frames.len() - 1] { note(mut list, false, "The frames after this one were not checked", f) }
             continue
         } }
-        let tree = Tree.of_frame(doc) catch { SceneError { message } => { note(mut list, true, told(explain(message, r.files, path)), f); continue } }
-        check_tree(tree, r.info, fonts, media_of(path), f, mut list)
+        let tree = Tree.of_frame(doc) catch { SceneError { message } => { note_told(mut list, explain(message, r.files, path), f); continue } }
+        check_tree(tree, doc, r.info, fonts, media_of(path), f, mut list)
+        check_names(mut checks, tree, doc, fonts, f, mut list)
+        check_shaders(mut checks, tree, m, mut clips, mut p, r.files, path, f, mut list)
         for name in tree.pictures() { if name.starts_with("bf-") || clip_name(name) is .Some(_) { p.lend_picture(name, Picture { width: 0, height: 0, pixels: [] }) } }
         load_pictures(tree, m.dir, mut p) catch { SceneError { message } => note(mut list, true, message, f) }
     }
+    if a.has("pops") && !ended { find_pops(r, mut fonts, m, from, to, mut list)? }
     scene_close(r.id)
+    check_places(mut list, r.files, path)
     let errors: u64 = 0
     let out = ""
     for x in list {
         if x.error { errors += 1 }
         if a.has("json") {
-            out.push("${if out == "" { "[" } else { "," }}{\"error\":${x.error},\"message\":${std.json.encode(x.text)},\"frame\":${x.first},\"count\":${x.count}}")
+            out.push("${if out == "" { "[" } else { "," }}{\"error\":${x.error},\"message\":${std.json.encode(x.text)},\"frame\":${x.first},\"count\":${x.count}")
+            if x.line > 0 { out.push(",\"file\":${std.json.encode(x.file)},\"line\":${x.line}") }
+            if x.scene != "" { out.push(",\"scene\":${std.json.encode(x.scene)}") }
+            if x.element != "" { out.push(",\"element\":${std.json.encode(x.element)},\"far\":${std.text.fmt_f64_fixed(x.far, 1)},${look_json(x.box)}") }
+            out.push("}")
         } else {
             let more = if x.count > 1 { ", and ${x.count - 1} more" } else { "" }
-            out.push("${if x.error { "error" } else { "warning" }}, frame ${x.first}$more: ${x.text}\n")
+            let scene = if x.scene != "" { ", scene ${x.scene}" } else { "" }
+            let place = if x.line > 0 && !x.placed { "${x.file}, line ${x.line}: " } else { "" }
+            out.push("${if x.error { "error" } else { "warning" }}, frame ${x.first}$more$scene: $place${x.text}\n")
         }
     }
     if a.has("json") { out.push(if out == "" { "[]\n" } else { "]\n" }) }
@@ -94,13 +115,13 @@ priv fn inspect(a: Args) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std.sy
     if errors > 0 { 2u8 } else { 0u8 }
 }
 
-priv fn check_tree(t: Tree, info: SceneInfo, fonts: Fonts, media: str, frame: u64, mut list: Vec<Finding>) needs { std.sys.Fs } {
+priv fn check_tree(t: Tree, doc: str, info: SceneInfo, fonts: Fonts, media: str, frame: u64, mut list: Vec<Finding>) needs { std.sys.Fs } {
     for n in t.nodes {
         for x in n.attrs {
             if x.value.contains("NaN") || x.value.contains("undefined") || x.value.contains("Infinity") {
                 note(mut list, true, "<${n.tag}> has ${x.name}=\"${x.value}\"", frame)
             }
-            if (x.name == "fill" || x.name == "stroke") && !paint_known(x.value) { note(mut list, false, "<${n.tag}> has a ${x.name} that is not a colour: ${x.value}", frame) }
+            if (x.name == "fill" || x.name == "stroke") && !paint_known(x.value) { note_at(mut list, "<${n.tag}> has a ${x.name} that is not a colour: ${x.value}", frame, tag_at(doc, n.at), x.value) }
         }
         if n.tag != "image" { continue }
         let link = n.attr("href") ?? n.attr("xlink:href") ?? ""
@@ -108,7 +129,7 @@ priv fn check_tree(t: Tree, info: SceneInfo, fonts: Fonts, media: str, frame: u6
         let file = (std.text.split_once(link, "#") ?? std.text.Pair { before: link.clone(), after: "" }).before
         if !(std.sys.Fs.exists("$media/$file") ?? false) { note(mut list, true, "There is no $file in $media", frame) }
     }
-    if t.nodes.len() > 0 { check_text(t, 0, TextPlace { view: svg.tf_identity(), size: 16.0, anchor: "start" }, info, fonts, frame, mut list) }
+    if t.nodes.len() > 0 { check_text(t, 0, TextPlace { view: svg.tf_identity(), size: 16.0, anchor: "start" }, doc, info, fonts, frame, mut list) }
 }
 
 priv fn paint_known(v: str) -> bool {
@@ -120,7 +141,7 @@ priv fn paint_known(v: str) -> bool {
 priv struct TextPlace { view: svg.Transform, size: f64, anchor: str }
 
 /// Warns about text that is partly outside the picture. Text wholly outside is usually on its way in or out.
-priv fn check_text(t: Tree, at: u64, from: TextPlace, info: SceneInfo, fonts: Fonts, frame: u64, mut list: Vec<Finding>) {
+priv fn check_text(t: Tree, at: u64, from: TextPlace, doc: str, info: SceneInfo, fonts: Fonts, frame: u64, mut list: Vec<Finding>) {
     let n = t.nodes[at]
     if n.tag == "defs" || n.tag == "" || n.tag == "clipPath" || n.tag == "mask" || n.tag == "pattern" { return }
     let here = TextPlace { view: from.view, size: n.number("font-size", from.size), anchor: n.attr("text-anchor") ?? from.anchor.clone() }
@@ -129,7 +150,7 @@ priv fn check_text(t: Tree, at: u64, from: TextPlace, info: SceneInfo, fonts: Fo
         here.view = svg.tf_mul(from.view, svg.parse_transform(b.view_of(), whole(b)))
     }
     if n.tag != "text" {
-        for c in n.children { check_text(t, c, here, info, fonts, frame, mut list) }
+        for c in n.children { check_text(t, c, here, doc, info, fonts, frame, mut list) }
         return
     }
     let words = ""
@@ -142,7 +163,7 @@ priv fn check_text(t: Tree, at: u64, from: TextPlace, info: SceneInfo, fonts: Fo
     let (x0, x1) = (v.a * left + v.c * y + v.e, v.a * (left + wide) + v.c * y + v.e)
     let (low, high) = (std.num.min(x0, x1), std.num.max(x0, x1))
     let edge = info.width.to_f64()
-    if high > 0.0 && low < edge && (low < -1.0 || high > edge + 1.0) { note(mut list, false, "The text \"${words.trim()}\" is cut by the edge of the picture", frame) }
+    if high > 0.0 && low < edge && (low < -1.0 || high > edge + 1.0) { note_at(mut list, "The text \"${words.trim()}\" is cut by the edge of the picture", frame, tag_at(doc, n.at), "") }
 }
 
 /// All text inside a node, in reading order.

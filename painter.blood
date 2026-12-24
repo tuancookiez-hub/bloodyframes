@@ -43,6 +43,7 @@ pub struct Painter {
     // Finished filters of earlier frames, see paint/keep.blood.
     priv kept: Vec<KeptLayer>,
     priv clock: u64,
+    priv card: CardSide,
 }
 
 @derive(Copy)
@@ -74,7 +75,7 @@ pub fn Painter.new(w: u64, h: u64) -> Painter fails { svg.Error } {
         heads: [], tails: [], nodes: [], placed: [],
         cols: (w + TILE - 1) / TILE, rows: (h + TILE - 1) / TILE,
         nested: [], layers: [], mattes: [], effects: [], shades: [], luts: [], album: Album.new(),
-        floor: 0, spare: [], row: [], kept: [], clock: 0,
+        floor: 0, spare: [], row: [], kept: [], clock: 0, card: card_side(),
     }
 }
 

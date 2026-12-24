@@ -37,18 +37,24 @@ priv fn help_text(command: str) -> str {
               --crf 18                quality instead of a bitrate, with --preset slow and the like
               --silent                without the scene's sound
               --encoder auto          or nvenc (NVIDIA), x264
-              --draw processor        or card, for very many plain shapes
+              --draw auto             or card (NVIDIA), processor. auto draws on the card when it encodes there
               --jobs N                frames drawn at once
               --ffmpeg PATH           otherwise FFMPEG, then the one on PATH
 
             The ending of OUT chooses the kind of file: .mp4, .mov, .mkv, .webm, .gif, .webp, or .png
-            pictures. auto encodes on the graphics card when there is one with room, and on the processor otherwise.
+            pictures. auto draws and encodes on the graphics card when there is one with room, and on the processor otherwise.
 
             """,
         "still" => """
             still SCENE [TIME] [OUT.png]    one frame as a picture
 
               --scale 2
+              --draw processor        or card
+              --crop X,Y,W,H  only this part, in pixels of the film or as in 25%,25%,50%,50%
+              --around ID     only this element and a little around it
+              --zoom 4        so many times larger, drawn anew
+              --ids           an outline and the name of every element, and a list of them
+              --json
 
             """,
         "strip" => """
@@ -58,6 +64,16 @@ priv fn help_text(command: str) -> str {
               --columns 4
               --width 480     of one frame
               --out FILE
+
+            """,
+        "onion" => """
+            onion SCENE RANGE    a movement in one picture: moments over each other, earlier ones fainter,
+                                 with the way of each element. Where dots are close, it is slow.
+
+              --count 6       how many moments
+              --scale 1
+              --out FILE
+              --json
 
             """,
         "svg" => """
@@ -72,12 +88,28 @@ priv fn help_text(command: str) -> str {
               --json
 
             """,
+        "audio" => """
+            audio SCENE [RANGE]    how loud the sound is, in whole and in each scene, and what to do about it
+
+              --waveform FILE.png   a picture: the wave, its loudness, the scenes, and where tracks start
+              --width 1600          of that picture
+              --out FILE            the sound itself, as .wav, .mp3, .m4a or .flac
+              --bitrate 192k        for .mp3 and .m4a
+              --json
+              --ffmpeg PATH         the one that reads and writes sound files
+
+            A single moment such as 3.2s stands for the second before and the second after it, and
+            tells which tracks play there, how loud, and where in their files.
+
+            """,
         "inspect" => """
             inspect SCENE [RANGE]    look for mistakes without drawing: crashes, missing pictures,
-                                     numbers that are not numbers, unknown colours, text cut by the edge
+                                     numbers that are not numbers, unknown colours, tags and attributes,
+                                     missing fonts, wrong shaders, text cut by the edge
 
               --every 250ms     how far apart the checked frames are
               --every-frame
+              --pops            also what appears, vanishes or jumps from one frame to the next
               --json
 
             The exit status is 2 when there is an error.
@@ -97,7 +129,7 @@ priv fn help_text(command: str) -> str {
             """,
         _ => { return MAIN_HELP.clone() }
     }
-    match command { "preview" | "still" | "strip" | "svg" | "render" | "inspect" => { own.push("\n$TIMES") }, _ => {} }
+    match command { "preview" | "still" | "strip" | "onion" | "svg" | "render" | "audio" | "inspect" => { own.push("\n$TIMES") }, _ => {} }
     own
 }
 
@@ -109,8 +141,10 @@ priv const MAIN_HELP: str = """
       render SCENE [OUT]      make the film
       still SCENE [TIME]      one frame as a picture
       strip SCENE [RANGE]     many frames on one sheet
+      onion SCENE RANGE       a movement in one picture
       svg SCENE [TIME]        one frame as SVG text
       timeline SCENE          size, length and scenes
+      audio SCENE [RANGE]     how loud it is, a picture of the sound, or the sound as a file
       inspect SCENE           look for mistakes
       bench                   the speed tests
       help COMMAND            the options of a command

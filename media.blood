@@ -41,7 +41,7 @@ pub fn Media.rest(m: Media) needs { MediaSys, std.sys.Process } {
 /// When the frames of a video file are shown, and its size.
 pub fn Media.clip(m: Media, file: str) -> ClipIndex needs { std.sys.Process } fails { SceneError } {
     // Not the lock of the sounds: a long one takes a while to read, and pictures need not wait for that.
-    m.films.with_try { mut films =>
+    m.films.with { mut films =>
         for f in films { if f.0 == file { return f.1.clone() } }
         let fresh = ClipIndex.read(m.ffmpeg, "${m.dir}/$file")?
         films.push((file.clone(), fresh.clone()))
@@ -61,7 +61,7 @@ pub fn Media.has_file(m: Media, file: str) -> bool needs { std.sys.Fs } { std.sy
 
 /// A copy of the decoded sound of `file`.
 pub fn Media.sound(m: Media, file: str) -> Sound needs { std.sys.Process } fails { SceneError } {
-    m.shelf.with_try { mut s =>
+    m.shelf.with { mut s =>
         let at = shelve(mut s, m, file)?
         s.sounds[at].1.clone()
     }
@@ -105,10 +105,10 @@ pub fn Media.ask(m: Media, question: str) -> str needs { std.sys.Process } fails
 priv fn answered(m: Media, question: str) -> str needs { std.sys.Process } fails { SceneError, std.json.Bad } {
     let bytes = std.bytes.of_str(question)
     let c = std.json.Cursor.new(bytes.view_of())
-    if c.opt_str("about")? is .Some(file) { return m.shelf.with_try { mut s => facts_of(mut s, m, file)? } }
+    if c.opt_str("about")? is .Some(file) { return m.shelf.with { mut s => facts_of(mut s, m, file)? } }
     if c.opt_str("samples")? is .Some(file) {
         let (from, count) = (c.u64_or("from", 0)?, c.u64_or("count", 0)?)
-        return m.shelf.with_try { mut s =>
+        return m.shelf.with { mut s =>
             let at = shelve(mut s, m, file)?
             let out = Vec.with_capacity<f64>(count)
             for i in from..from + count { out.push(s.sounds[at].1.middle(i)) }
@@ -120,7 +120,7 @@ priv fn answered(m: Media, question: str) -> str needs { std.sys.Process } fails
     let name = std.text.ascii_lower_str(c.str_or("window", "none")?)
     let window: Window = match name { "hann" => .Hann, "hamming" => .Hamming, "none" | "" => .None, _ => { fail SceneError { message: "Unknown window function: $name" } } }
     if size < 2 || size > 16384 || (size & (size - 1)) != 0 || fps == 0 { fail SceneError { message: "The size of a spectrum must be a power of two from 2 to 16384, not $size, and fps above 0" } }
-    m.shelf.with_try { mut s =>
+    m.shelf.with { mut s =>
         let at = shelve(mut s, m, file)?
         number_list(spectrum(s.sounds[at].1, frame, fps, size, smooth, window))
     }
