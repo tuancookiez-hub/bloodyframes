@@ -1,0 +1,29 @@
+/// A film whose frames are Blood code: the renderer asks the type for each frame and encodes it like any other.
+namespace bloodyframes
+
+priv struct Dots {}
+impl Draw for Dots {
+    fn frame(index: u64) -> str {
+        let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"16\" viewBox=\"0 0 32 16\">".clone()
+        out.push("<rect width=\"32\" height=\"16\" fill=\"#123456\"/>")
+        out.push("<circle cx=\"${8 + index * 3}\" cy=\"8\" r=\"4\" fill=\"#ff0000\"/>")
+        out.push("</svg>")
+        out
+    }
+}
+
+test "a film drawn by Blood code is exported" {
+    provide { MediaSys, ScriptSys, GpuSys, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            let info = SceneInfo { width: 32u64, height: 16u64, fps: 30u64, frames: 6u64, background: "#000000" }
+            let e = Export { width: 32, height: 16, fps: 30, first: 0, frames: 6, media: "", options: ["-crf", "10"] }
+            export_blood<Dots>(e, info, Fonts { list: [] }, "$at/parts", "$at/out.mp4")?
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            assert m.clip("out.mp4")?.frames() == 6
+        }
+    }
+}

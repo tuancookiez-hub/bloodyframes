@@ -8,6 +8,15 @@ description: Use when making or changing a video with bloodyframes. Scenes in JS
 A video is one `scene.jsx`. Every frame is SVG, returned by a function of the frame. There is nothing to
 compile: save the file and look at it again.
 
+### A film in Blood
+
+A scene can also be a Blood program: implement `bloodyframes.Draw` (static `fn frame(index: u64) -> str` giving SVG) on a
+type, and call `bloodyframes.native_main<Type>(info, sound_json, media_dir)` from `main` inside `provide { std.sys.Host,
+std.tasks.PoolTasks, bloodyframes.GpuSys, bloodyframes.ScriptSys, bloodyframes.MediaSys, bloodyframes.PreviewSys }`.
+The package depends on `bloodyframes` and allows FFI: `Dep { name: "bloodyframes", source: .Path { path: "..." }, allow_ffi: true }`.
+Build with `blood build --release -o hello.exe`; commands are `hello.exe render OUT` and `hello.exe still TIME OUT`, with
+`--range --scale --draft --encoder --jobs --ffmpeg --silent --crf --preset`. See `examples/blood-hello`. No preview yet.
+
 ## Order of work
 
 1. `bloodyframes new NAME` makes a folder with a scene to change. Fonts, sounds, clips and pictures go in

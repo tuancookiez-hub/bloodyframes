@@ -1,0 +1,5 @@
+Package {
+    name: "blood-hello"
+    entry: "hello.main"
+    deps: [Dep { name: "bloodyframes", source: .Path { path: "../.." }, allow_ffi: true }]
+}

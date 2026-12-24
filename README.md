@@ -100,6 +100,28 @@ More to copy from: [`hello`](examples/hello/scene.jsx) moves things, [`scenes`](
 (run `python examples/media/make_media.py` first, it makes the files),
 [`lottie`](examples/lottie/scene.jsx), [`shaders`](examples/shaders/scene.jsx) and [`three`](examples/three/scene.jsx) has 3D.
 
+### A scene in Blood
+
+The renderer is Blood, and a scene can be too. Implement `bloodyframes.Draw` on a type of your own: its `frame(index)`
+returns that frame's SVG. Your `main` calls `bloodyframes.native_main<YourType>(info, sound, media)` inside the usual
+`provide` block, and the program is its own scene and its own renderer.
+
+[`examples/blood-hello`](examples/blood-hello/main.blood) is a whole 3 second film in Blood:
+
+```sh
+cd examples/blood-hello
+blood pkg lock
+blood build --release -o hello.exe
+./hello.exe still 1.2s hello.png
+./hello.exe render hello.mp4
+```
+
+It draws through the same engine as a JSX scene, so fonts, footage, shaders, 3D and every export format work the same.
+The difference is when the scene becomes code: Blood is compiled, so the first build takes about a minute (most of it the
+engine and its C files) and an edit needs `blood build` again; JSX needs no build and has the live `preview`.
+Blood scenes have `render` and `still` so far.
+
+
 ## Speed
 
 About 1.3 times as fast as fframes at a real film.
