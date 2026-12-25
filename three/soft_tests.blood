@@ -1,0 +1,162 @@
+/// 3D on the processor. These tests need neither a window nor a graphics card.
+namespace bloodyframes
+
+/// Draws moments of a scene of the kit without tone mapping.
+priv fn soft_shown(moments: Vec<(bf3.Scene, bf3.Camera)>, w: u64, h: u64, view: bf3.View) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
+    let address = provide { Unasked } { bf3.motion_href(bf.begin(bf.Film { width: w, height: h }, 0), moments, bf3.View { tone_mapping: .Linear, ..view }) }
+    three_drawn(address[6..address.len()].clone(), "", false, { _ => .Ok(.None) })?
+}
+/// Two metres from top to bottom, seen from the front.
+priv fn soft_front() -> bf3.Camera { bf3.Camera.orthographic(2.0).at(0.0, 0.0, 5.0).look_at(bf3.ZERO) }
+priv fn soft_card(mut s: bf3.Scene, x: f64, z: f64, size: f64, m: bf3.Material) { let _ = s.add(bf3.Node.mesh(bf3.Geometry.plane(size, size), m.clone()).at(x, 0.0, z)) }
+
+/// The pixel at `x`, `y` is `want`, give or take one.
+priv fn soft_is(p: Picture, x: u64, y: u64, want: [u8; 4]) -> bool needs { std.sys.Stdio } {
+    for i in 0u64..4 {
+        let (a, b) = (p.pixels[(y * p.width + x) * 4 + i].to_i64(), want[i].to_i64())
+        if a - b > 1 || b - a > 1 { std.sys.Stdio.eprintln("Pixel $x, $y has $a, not $b, at $i"); return false }
+    }
+    true
+}
+
+test "what is nearer hides the rest, and what lets light through is mixed with what lies behind" {
+    provide { std.sys.Host, SceneSys } {
+        for samples in [1u64, 4] {
+            let s = bf3.Scene {}
+            soft_card(mut s, 0.0, 1.0, 0.5, bf3.Material.unlit("#00f"))
+            soft_card(mut s, 0.25, 2.0, 0.5, bf3.Material.unlit("#fff").opacity(0.5))
+            soft_card(mut s, 0.0, 0.0, 1.5, bf3.Material.unlit("#f00"))
+            let p = soft_shown([(s, soft_front())], 32, 32, bf3.View { samples })?
+            assert soft_is(p, 0, 0, [0u8, 0, 0, 0]) && soft_is(p, 6, 16, [255u8, 0, 0, 255]) && soft_is(p, 14, 16, [0u8, 0, 255, 255])
+            assert soft_is(p, 18, 16, [188u8, 188, 255, 255]) && soft_is(p, 22, 16, [255u8, 188, 188, 255])
+        }
+    }
+}
+
+test "an edge in the middle of a pixel covers half of it, and two triangles meet without a seam" {
+    provide { std.sys.Host, SceneSys } {
+        for samples in [2u64, 4, 8] {
+            let s = bf3.Scene {}
+            soft_card(mut s, 0.0, 0.0, 11.0 / 16.0, bf3.Material.unlit("#f00"))
+            let p = soft_shown([(s, soft_front())], 32, 32, bf3.View { samples })?
+            assert soft_is(p, 20, 16, [255u8, 0, 0, 255]) && soft_is(p, 21, 16, [128u8, 0, 0, 128]) && soft_is(p, 22, 16, [0u8, 0, 0, 0])
+        }
+        let s = bf3.Scene {}
+        s.add(bf3.Node.mesh(bf3.Geometry.plane(4.0, 4.0), bf3.Material.unlit("#fff").opacity(0.5)).euler(0.0, 0.0, 0.3))
+        let p = soft_shown([(s, soft_front())], 40, 40, bf3.View {})?
+        for y in 0..p.height { for x in 0..p.width { assert soft_is(p, x, y, [128u8, 128, 128, 128]) } }
+    }
+}
+
+test "a box keeps the sun from the floor beside it" {
+    provide { std.sys.Host, SceneSys } {
+        let s = bf3.Scene {}
+        s.add(bf3.Node.light(bf3.Light.ambient("#fff", 0.2)))
+        s.add(bf3.Node.light(bf3.Light.sun("#fff", 2.0, bf3.vec3(1.0, 1.0, 0.0))))
+        s.add(bf3.Node.mesh(bf3.Geometry.floor(20.0, 20.0), bf3.Material.standard("#fff")))
+        s.add(bf3.Node.mesh(bf3.Geometry.cuboid(1.0, 1.0, 1.0), bf3.Material.standard("#fff")).at(0.0, 0.5, 0.0))
+        let p = soft_shown([(s, bf3.Camera.orthographic(4.0).at(0.0, 8.0, 0.01).look_at(bf3.ZERO))], 40, 40, bf3.View {})?
+        // The box ends at 0.5 metres, 5 pixels from the middle, and its shadow at 1.5.
+        let (far, shade, light) = (p.pixels[(20 * 40 + 2) * 4], p.pixels[(20 * 40 + 10) * 4], p.pixels[(20 * 40 + 30) * 4])
+        assert shade < 90u8 && light > 150u8 && far == light
+    }
+}
+
+test "fog, mirror, glow, focus and moments go together at any size" {
+    provide { std.sys.Host, SceneSys } {
+        let moments: Vec<(bf3.Scene, bf3.Camera)> = []
+        for o in bf3.shutter(3) {
+            let s = bf3.Scene { environment: bf3.Environment.studio(), background: .Color(bf3.WHITE), fog: .Exp2 { color: bf3.WHITE, density: 0.1 }, reflector: .Some(bf3.Reflector {}) }
+            s.add(bf3.Node.light(bf3.Light.sun("#fff", 1.0, bf3.UP)))
+            s.add(bf3.Node.light(bf3.Light.spot("#fff")).at(0.0, 3.0, 0.0))
+            s.add(bf3.Node.mesh(bf3.Geometry.floor(20.0, 20.0), bf3.Material.standard("#888").reflection(1.0)))
+            s.add(bf3.Node.mesh(bf3.Geometry.sphere(0.5), bf3.Material.standard("#c00").clearcoat(1.0)).at(o, 0.5, 0.0))
+            s.add(bf3.Node.mesh(bf3.Geometry.sphere(0.3), bf3.Material.standard("#fff").opacity(0.4)).at(0.0, 0.5, 1.0))
+            s.add(bf3.Node.particles([bf3.Particle { position: bf3.UP }]))
+            moments.push((move s, bf3.Camera.perspective(40.0).at(0.0, 1.0, 4.0).look_at(bf3.vec3(0.0, 0.5, 0.0)).focus(4.0, 30.0)))
+        }
+        for (w, h) in [(37u64, 21u64), (1, 1), (64, 33)] {
+            let p = soft_shown(moments, w, h, bf3.View { bloom: .Some(bf3.Bloom {}) })?
+            assert p.pixels.len() == w * h * 4
+            for i in 0..w * h { assert p.pixels[i * 4 + 3] == 255u8 && p.pixels[i * 4] > 20u8 }
+        }
+    }
+}
+
+/// One of eight equal numbers.
+priv fn soft_one(v: simd<f32, 8>) -> f64 { std.simd.f32x8.to_array(v)[3].to_f64() }
+
+test "smaller copies of a texture hold its mean, and it goes on at the other side" {
+    // Two white columns, then two black ones.
+    let b: Vec<u8> = []
+    for v in [4u32, 4, 1] { b.push_u32_le(v) }
+    for i in 0u64..16 { b.push_u32_le(if i % 4 < 2 { 0xFFFF_FFFFu32 } else { 0xFF00_0000u32 }) }
+    let bytes = sheet_of_texture(b.view_of())
+    let s = sheet_of(bytes.view_of())
+    assert s.levels == 3
+    for (u, lod, want) in [(0.125f32, 0.0f32, 1.0f32), (0.875f32, 0.0f32, 0.0f32), (0.0f32, 0.0f32, 0.5f32), (0.5f32, 0.0f32, 0.5f32), (-0.875f32, 0.0f32, 1.0f32), (0.25f32, 1.0f32, 1.0f32), (0.3f32, 2.0f32, 0.5f32)] {
+        assert (soft_one(sheet_seen(s, v8(u), v8(0.4f32), v8(lod)).r) - want.to_f64()).abs() < 1e-3
+    }
+}
+
+/// A number from 0 to 1.
+priv fn soft_chance(mut rng: std.rand.Rng) -> f32 { (rng.next() >> 40u32).to_f32() / 16777216.0f32 }
+
+test "soft comparisons with a shadow give the same in both ways" {
+    let rng: std.rand.Rng = std.rand.seeded(7u64)
+    let (size, wide): (u64, u64) = (64, 72)
+    let map = Vec.filled<f32>(wide * size, 1.0f32)
+    for y in 0..size { for x in 0..size { if (x / 9 + y / 7) % 3 != 0 { map[y * wide + x] = soft_chance(mut rng) } } }
+    let (low, high) = (Vec.filled<f32>(256, 1.0f32), Vec.filled<f32>(256, 1.0f32))
+    soft_shadow_blocks(mut low.slice_mut(0, 256), mut high.slice_mut(0, 256), map.view_of(), size, 16)
+    for soft in [0.0f32, 1.5f32, 4.0f32, 7.0f32, 12.0f32] {
+        let s = SoftShadow { way: [0.0f32; 3], row: [[0.0f32; 4]; 3], size, texel: 1.0f32, bias: 0.0f32, soft, strength: 1.0f32, map: map.clone(), low: low.clone(), high: high.clone() }
+        for _i in 0..200 {
+            let (x, y, z) = (soft_chance(mut rng) * 63.0f32, soft_chance(mut rng) * 63.0f32, soft_chance(mut rng))
+            assert (soft_share(s, x, y, z) - soft_share_wide(s, x, y, z)).abs() < 1e-3f32
+        }
+    }
+}
+
+test "math on eight numbers is as good as on one" {
+    for i in 0u64..400 {
+        let k = i.to_f64() / 400.0
+        let (x, y) = (k * 40.0 - 20.0, 0.001 + k * k * 900.0)
+        assert (soft_one(v8_exp2(v8(x.to_f32()))) / std.f64.exp2(x) - 1.0).abs() < 1e-5
+        assert (soft_one(v8_log2(v8(y.to_f32()))) - std.f64.log2(y)).abs() < 1e-4
+        let turn = (k - 0.5) * 6.28
+        assert (soft_one(v8_atan2(v8(turn.sin().to_f32()), v8(turn.cos().to_f32()))) - turn).abs() < 1e-4
+        assert (soft_one(v8_asin(v8((k * 2.0 - 1.0).to_f32()))) - (k * 2.0 - 1.0).asin()).abs() < 1e-3
+        assert soft_one(v8_floor(v8(x.to_f32()))) == x.to_f32().to_f64().floor() && soft_one(std.simd.u32x8.to_f32(v8_whole(v8(i.to_f32())))) == i.to_f64()
+    }
+}
+
+/// The box around all of a scene, as its scene gets it.
+priv fn box_told(s: bf3.Scene) -> str needs { SceneSys, std.sys.Fs } fails { SceneError } {
+    let address = provide { Unasked } { s.href(bf.begin(bf.Film { width: 8, height: 8 }, 0), soft_front()) }
+    three_answer("{\"around\":${std.json.encode(address[6..address.len()])}}", "")?
+}
+
+test "the box around things holds every copy, and shapes as bones and morphs have them" {
+    provide { std.sys.Host, SceneSys } {
+        // Two metres high, its upper end pulled by the second bone and nearer in its other form.
+        let strip = bf3.Triangles {
+            positions: [bf3.ZERO, bf3.vec3(1.0, 0.0, 0.0), bf3.vec3(0.0, 2.0, 0.0)],
+            bones: [[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0]], weights: [[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0]],
+            morphs: [[bf3.ZERO, bf3.ZERO, bf3.vec3(0.0, 0.0, 1.0)]],
+        }
+        let s = bf3.Scene {}
+        let low = s.add(bf3.Node.group().at(5.0, 0.0, 0.0))
+        let high = s.add_to(low, bf3.Node.group().at(0.0, 1.0, 0.0))
+        let leaf = s.add(bf3.Node.mesh(bf3.Geometry.custom(strip), bf3.Material.unlit("#f00")).at(5.0, 0.0, 0.0))
+        s.nodes[leaf].morph = [0.5]
+        s.bind(leaf, [low, high])
+        assert box_told(s)? == "{\"min\":[5.0,0.0,0.0],\"max\":[6.0,2.0,0.5]}"
+        s.nodes[high].position = bf3.vec3(-3.0, 1.0, 0.0)
+        s.nodes[low].scale = bf3.vec3(2.0, 1.0, 1.0)
+        assert box_told(s)? == "{\"min\":[-1.0,0.0,0.0],\"max\":[7.0,2.0,0.5]}"
+        let copies = bf3.Scene {}
+        copies.add(bf3.Node.instanced(bf3.Geometry.cuboid(), bf3.Material.unlit("#f00"), [bf3.Place {}, bf3.Place { position: bf3.vec3(4.0, 0.0, 0.0) }]).scaled(2.0))
+        assert box_told(copies)? == "{\"min\":[-1.0,-1.0,-1.0],\"max\":[9.0,1.0,1.0]}"
+    }
+}

@@ -3,10 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
+<meta name="key" content="">
 <title>bloodyframes</title>
 <link rel="icon" href="data:image/png;base64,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">
 <link rel="stylesheet" href="/style.css">
+<!-- Before the page is shown, because it knows which look was chosen. -->
+<script src="/base.js"></script>
+<script src="/player.js" defer></script>
+<script src="/stage.js" defer></script>
+<script src="/timeline.js" defer></script>
+<script src="/text.js" defer></script>
+<script src="/media.js" defer></script>
+<script src="/notes.js" defer></script>
+<script src="/dock.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -18,92 +28,141 @@
   <symbol id="i-loop" viewBox="0 0 16 16"><path d="M10 0l4 3-4 3V4H5a3 3 0 0 0-3 3v1H0V7a5 5 0 0 1 5-5h5zM6 16l-4-3 4-3v2h5a3 3 0 0 0 3-3V8h2v1a5 5 0 0 1-5 5H6z"/></symbol>
   <symbol id="i-sound" viewBox="0 0 16 16"><path d="M1 5h3l4-4v14l-4-4H1zM10 4.5a4 4 0 0 1 0 7V9.8a2 2 0 0 0 0-3.6zM10 1.2a7 7 0 0 1 0 13.6v-1.7a5.4 5.4 0 0 0 0-10.2z"/></symbol>
   <symbol id="i-mute" viewBox="0 0 16 16"><path d="M1 5h3l4-4v14l-4-4H1zM10 5.4 11.4 4 13 5.6 14.6 4 16 5.4 14.4 7l1.6 1.6-1.4 1.4L13 8.4 11.4 10 10 8.6 11.6 7z"/></symbol>
+  <symbol id="i-look" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM8 3v10a5 5 0 0 0 0-10z"/></symbol>
   <symbol id="i-full" viewBox="0 0 16 16"><path d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/></symbol>
 </svg>
 
-<header>
+<header id="top">
   <h1 id="name"></h1>
   <p id="facts"></p>
   <p id="link" hidden>not connected</p>
+  <nav id="parts" aria-label="Parts of the page">
+    <button data-part="text" title="The text of the scene (E)">text</button>
+    <button data-part="media" title="The files in media/ (B)">media</button>
+    <button data-part="comments" title="All comments (N)">comments</button>
+    <button data-part="pick" title="Show what an element is (P)">pick</button>
+    <button data-part="render" title="Make the film (G)">render</button>
+    <button data-part="time" title="The time line (T)">time line</button>
+  </nav>
+  <button id="look" title="Light, dark, or as the system has it (D)" aria-label="Light or dark"><svg><use href="&#35;i-look"/></svg></button>
   <button id="help-open" title="Keys (H)">keys</button>
 </header>
 
-<main>
+<main id="desk">
+  <aside id="left" class="dock" aria-label="Left side"></aside>
+  <div class="edge" id="edge-left" role="separator" aria-orientation="vertical" aria-label="Width of the left side" tabindex="0"></div>
+
   <section id="stage" aria-label="Picture">
-    <div id="paper"><canvas id="picture"></canvas><div id="outline" hidden><b></b></div></div>
-    <div id="mistake" role="alert" hidden><h2>mistake</h2><p class="what"></p><p class="where"></p><pre></pre></div>
+    <div id="paper">
+      <canvas id="picture"></canvas>
+      <svg id="marks" aria-hidden="true"></svg>
+      <div id="outline" hidden><b></b></div>
+    </div>
+    <div id="cards"></div>
+    <form id="note" hidden>
+      <textarea id="note-text" rows="1" placeholder="Comment on this picture" aria-label="Comment on this picture"></textarea>
+      <p><span id="note-hint">Enter sends, drag to draw</span><button id="note-send" class="red">send</button></p>
+    </form>
+    <div id="mistake" role="alert" hidden><h2>mistake</h2><p class="what"></p><p><button class="where"></button></p><pre></pre></div>
+    <p id="wait">Reading the scene</p>
     <p id="toast" role="status"></p>
   </section>
-  <aside id="side" hidden>
-    <button id="side-close" title="Close (Esc)">close</button>
-    <div id="picked" hidden>
-      <h2>element</h2>
+
+  <div class="edge" id="edge-right" role="separator" aria-orientation="vertical" aria-label="Width of the right side" tabindex="0"></div>
+  <aside id="right" class="dock" aria-label="Right side"></aside>
+
+  <footer id="foot">
+    <div class="edge" id="edge-time" role="separator" aria-orientation="horizontal" aria-label="Height of the time line" tabindex="0"></div>
+    <nav id="controls" aria-label="Controls">
+      <div>
+        <button id="back" title="Back one frame (Left)"><svg><use href="&#35;i-back"/></svg></button>
+        <button id="play" class="red" title="Play or pause (Space)"><svg><use href="&#35;i-play"/></svg></button>
+        <button id="next" title="On one frame (Right)"><svg><use href="&#35;i-next"/></svg></button>
+      </div>
+      <p id="clock"><b>0:00.00</b><span></span></p>
+      <div>
+        <button id="loop" aria-pressed="false" title="Loop (L)"><svg><use href="&#35;i-loop"/></svg></button>
+        <button id="piece" hidden title="Play everything again (X)"></button>
+        <button id="mute" title="Sound (M)"><svg><use href="&#35;i-sound"/></svg></button>
+        <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
+      </div>
+      <p id="speed"></p>
+      <div class="end">
+        <button id="comment" title="Comment on this picture (C, or a right click)">comment</button>
+        <button id="still" title="Save this frame as a picture (S)">still</button>
+        <button id="zoom" title="Fit or actual size (Ctrl+0, Ctrl+1)">fit</button>
+        <button id="full" title="Full screen (F)"><svg><use href="&#35;i-full"/></svg></button>
+      </div>
+    </nav>
+    <section id="timeline" aria-label="Time line">
+      <div id="tracks" role="slider" tabindex="0" aria-label="Time" aria-valuemin="0">
+        <canvas id="ruler"></canvas>
+        <div id="rows">
+          <canvas id="strip"></canvas>
+          <div id="scenes" class="lane"></div>
+          <div id="sounds" class="lane"><canvas id="waves"></canvas></div>
+          <canvas id="mix" hidden></canvas>
+        </div>
+        <div id="piece-band" hidden><i data-end="from"></i><i data-end="to"></i></div>
+        <div id="ghost" hidden></div>
+        <div id="head"></div>
+        <div id="flags"></div>
+      </div>
+      <div id="map">
+        <div id="overview"><canvas></canvas><div id="pane"><i data-end="from"></i><i data-end="to"></i></div></div>
+        <button id="farther" title="See more of the film (Shift+Z)">-</button>
+        <button id="closer" title="See less, but larger (Z)">+</button>
+        <button id="whole" title="See the whole film (A)">all</button>
+      </div>
+    </section>
+  </footer>
+</main>
+
+<div id="peek" hidden><canvas></canvas><p></p></div>
+
+<div id="shelf" hidden>
+  <section class="part" id="part-text">
+    <header><h2>text</h2><select id="file" aria-label="File"></select><button id="save" title="Save (Ctrl+S)" disabled>save</button></header>
+    <div id="clash" hidden><p>Another program has changed this file.</p><button id="theirs">take theirs</button><button id="mine">save mine over it</button></div>
+    <div id="sheet">
+      <div id="gutter" aria-hidden="true"></div>
+      <div id="lines"><pre id="paint" aria-hidden="true"></pre><textarea id="code" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Text of the file"></textarea></div>
+    </div>
+    <button id="wrong" hidden></button>
+  </section>
+
+  <section class="part" id="part-media">
+    <header><h2>media</h2><button id="tiles" aria-pressed="false" title="Large pictures">large</button></header>
+    <div class="inside" id="files"></div>
+  </section>
+
+  <section class="part" id="part-comments">
+    <header><h2>comments</h2><button id="copy" title="Copy all comments for an agent (Ctrl+Shift+C)">Copy all</button></header>
+    <div class="inside"><p id="no-notes">Right-click the picture to write, or drag with the right button to draw.</p><ol id="notes"></ol></div>
+  </section>
+
+  <section class="part" id="part-pick">
+    <header><h2>pick</h2></header>
+    <div class="inside">
       <p id="hint">Click something in the picture.</p>
       <p id="crumbs"></p>
       <p id="words"></p>
       <table><tbody id="attributes"></tbody></table>
     </div>
-    <div id="making" hidden>
-      <h2>render</h2>
+  </section>
+
+  <section class="part" id="part-render">
+    <header><h2>render</h2></header>
+    <div class="inside">
       <label>part <select id="part"></select></label>
       <label>size <select id="size"><option value="0">full size</option><option value="1">half, quicker</option></select></label>
       <button id="make" class="red">make the film</button>
       <div id="progress" hidden><div id="done"><i></i></div><p></p><button id="cancel">cancel</button></div>
       <p id="made"></p>
     </div>
-  </aside>
-</main>
-
-<footer>
-  <nav id="controls" aria-label="Controls">
-    <div>
-      <button id="back" title="Back one frame (Left)"><svg><use href="&#35;i-back"/></svg></button>
-      <button id="play" class="red" title="Play or pause (Space)"><svg><use href="&#35;i-play"/></svg></button>
-      <button id="next" title="On one frame (Right)"><svg><use href="&#35;i-next"/></svg></button>
-    </div>
-    <p id="clock"><b>0:00.00</b><span></span></p>
-    <div>
-      <button id="loop" aria-pressed="false" title="Loop (L)"><svg><use href="&#35;i-loop"/></svg></button>
-      <button id="mute" title="Sound (M)"><svg><use href="&#35;i-sound"/></svg></button>
-      <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
-    </div>
-    <div class="right">
-      <button id="zoom" title="Fit or actual size (0, 1)">fit</button>
-      <button id="pick" aria-pressed="false" title="Show what an element is (P)">pick</button>
-      <button id="still" title="Save this frame as a picture (S)">still</button>
-      <button id="render" aria-pressed="false" title="Make the film">render</button>
-      <button id="full" title="Full screen (F)"><svg><use href="&#35;i-full"/></svg></button>
-    </div>
-  </nav>
-  <section id="timeline" aria-label="Timeline">
-    <div id="tracks" role="slider" tabindex="0" aria-label="Time" aria-valuemin="0">
-      <div id="ruler"></div>
-      <div id="scenes"></div>
-      <canvas id="wave" hidden></canvas>
-      <div id="sounds"></div>
-      <div id="head"></div>
-    </div>
   </section>
-</footer>
+</div>
 
-<dialog id="help">
-  <h2>keys</h2>
-  <dl>
-    <dt>Space</dt><dd>play or pause</dd>
-    <dt>Left, Right</dt><dd>one frame; with Shift one second</dd>
-    <dt>Up, Down</dt><dd>scene before, scene after</dd>
-    <dt>Home, End</dt><dd>start, end</dd>
-    <dt>L</dt><dd>loop</dd>
-    <dt>M</dt><dd>sound on or off</dd>
-    <dt>F</dt><dd>full screen</dd>
-    <dt>S</dt><dd>save a still</dd>
-    <dt>P</dt><dd>pick an element</dd>
-    <dt>R</dt><dd>load the scene again</dd>
-    <dt>0, 1, +, -</dt><dd>fit, actual size, larger, smaller</dd>
-    <dt>H</dt><dd>this list</dd>
-  </dl>
-  <p>The wheel zooms the picture and dragging moves it. Ctrl and the wheel stretch the timeline.</p>
-  <button id="help-close">close</button>
-</dialog>
+<dialog id="help"><header><h2>keys</h2><button id="help-close">close</button></header><div id="keys"></div></dialog>
 </body>
 </html>

@@ -1,30 +1,17 @@
-// The thin layer between Blood and NVIDIA's driver. The driver is loaded at run time, so the program still starts without
-// a card, or on a system that never has one.
+// Workers, sheets, pictures and the drawing of shapes, for cards of every brand. gpu.h says who talks to the driver.
 //
-// Uploads are gathered in memory the driver can read by itself, and launches in a list. Both leave together when a frame is
+// Uploads are gathered in memory the card can read by itself, and launches in a list. Both leave together when a frame is
 // fetched, or earlier when something has to come in between.
 #include "gpu.h"
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
-#define CALL __stdcall
 #else
 #include <dlfcn.h>
 #include <pthread.h>
-#define CALL
 #endif
 #include "gpu_ptx.h"
-#define FNS(X) \
-    X(cuInit, (unsigned)) X(cuDevicePrimaryCtxRetain, (void **, int)) X(cuCtxSetCurrent, (void *)) X(cuMemGetInfo_v2, (size_t *, size_t *)) \
-    X(cuModuleLoadData, (void **, const void *)) X(cuModuleGetFunction, (void **, void *, const char *)) \
-    X(cuMemAlloc_v2, (Dev *, size_t)) X(cuMemFree_v2, (Dev)) X(cuMemHostAlloc, (void **, size_t, unsigned)) X(cuMemFreeHost, (void *)) \
-    X(cuStreamCreate, (void **, unsigned)) X(cuStreamSynchronize, (void *)) X(cuStreamDestroy_v2, (void *)) \
-    X(cuMemcpyHtoD_v2, (Dev, const void *, size_t)) X(cuMemcpyHtoDAsync_v2, (Dev, const void *, size_t, void *)) X(cuMemcpyDtoHAsync_v2, (void *, Dev, size_t, void *)) \
-    X(cuMemsetD32Async, (Dev, unsigned, size_t, void *)) \
-    X(cuLaunchKernel, (void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **))
-#define DECL(n, a) static int(CALL *n) a;
-FNS(DECL)
 #define KERNELS(X) X(bf_draw) X(bf_matte) X(bf_blend) X(bf_part) X(bf_halve) X(bf_footage) X(bf_yuv) X(bf_nv12)
 #define KERNEL(n) static void *n;
 KERNELS(KERNEL)
@@ -34,7 +21,6 @@ static SRWLOCK lock = SRWLOCK_INIT;
 static void enter(void) { AcquireSRWLockExclusive(&lock); }
 static void leave(void) { ReleaseSRWLockExclusive(&lock); }
 void *gpu_library(const char *name) { return (void *)LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); }
-#define DRIVER "nvcuda.dll"
 void *gpu_symbol(void *lib, const char *name) { return (void *)GetProcAddress((HMODULE)lib, name); }
 #else
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -45,18 +31,17 @@ void *gpu_library(const char *name) {
     void *lib = dlopen(name, RTLD_NOW);
     return lib ? lib : dlopen(strncat(wsl, name, sizeof wsl - strlen(wsl) - 1), RTLD_NOW);
 }
-#define DRIVER "libcuda.so.1"
 void *gpu_symbol(void *lib, const char *name) { return dlsym(lib, name); }
 #endif
 
-// Left for the encoder and for other programs.
-#define RESERVE ((size_t)256 << 20)
 // Frames an unused sheet stays allocated.
 #define IDLE 90
 #define CELLS 14
 #define STEPS 256
 #define KEPT 512
-// Words of a shade, see gpu_kernel.c.
+// The least staging memory of a worker that brings pictures for all.
+#define PIECE ((size_t)4 << 20)
+// Words of a shade, see gpu_kernel.glsl.
 #define SHADE 28
 
 typedef struct { Dev at; size_t cap; uint32_t w, h, used, keep; uint64_t last; } Slot;
@@ -73,6 +58,8 @@ struct Gpu {
     char *staging, *out;
     // Of the staging memory: how much there is, how much is filled, and how much of that has left.
     size_t cap, used, sent, out_cap;
+    // Whether the card reads the staging memory in place. `lists` is then where it sees it.
+    int shared;
     Slot *slots;
     Shown *shown;
     uint32_t nslots, slots_cap, nshown, shown_cap, nsteps;
@@ -80,29 +67,27 @@ struct Gpu {
     Step steps[STEPS];
 };
 
-static void *ctx;
+static const Maker *card;  // NULL when there is none
 static int state;  // 0: not tried, 1: ready, 2: no card
 static size_t still_limit, still_bytes;
 static Still *stills[KEPT];
 static uint32_t nstills;
 static uint64_t ticks, missed, crowded;
-static struct { const char *ptx; void *module; } modules[8];
+static uint32_t workers;  // how many are open
 
-static int start(void) {
-    void *lib = gpu_library(DRIVER), *mod;
-    if (!lib) return 0;
-#define LOAD(n, a) if (!(n = (int(CALL *) a)gpu_symbol(lib, #n))) return 0;
-    FNS(LOAD)
-    // Threads that wait for the card sleep meanwhile, instead of keeping a processor core busy each. Old drivers cannot do that.
-    int(CALL *flags)(int, unsigned) = (int(CALL *)(int, unsigned))gpu_symbol(lib, "cuDevicePrimaryCtxSetFlags_v2");
-    if (cuInit(0)) return 0;
-    if (flags) flags(0, 4);
-    if (cuDevicePrimaryCtxRetain(&ctx, 0) || cuCtxSetCurrent(ctx) || cuModuleLoadData(&mod, bf_ptx)) return 0;
-#define FIND(n) if (cuModuleGetFunction(&n, mod, #n)) return 0;
+static int has_kernels(const Maker *m) {
+#define FIND(n) if (!(n = m->kernel(bf_ptx, #n))) return 0;
     KERNELS(FIND)
-    size_t left, total;
-    if (cuMemGetInfo_v2(&left, &total)) return 0;
-    still_limit = total / 8;
+    return 1;
+}
+// CUDA, which has an encoder too, then Vulkan. BF_CARD in the environment allows only the one it names.
+static int start(void) {
+    const Maker *makers[] = {&gpu_cuda, &gpu_vulkan};
+    const char *name = getenv("BF_CARD");
+    int asked = name && *name;
+    for (int i = 0; i < 2 && !card; i++) if ((!asked || !strcmp(name, makers[i]->name)) && makers[i]->start(asked) && has_kernels(makers[i])) card = makers[i];
+    if (!card) return 0;
+    still_limit = card->size() / 8;
     if (still_limit > (size_t)1 << 30) still_limit = (size_t)1 << 30;
     return 1;
 }
@@ -114,15 +99,9 @@ static int ready(void) {
 }
 
 void *gpu_kernel(const char *ptx, const char *name) {
-    void *f = NULL;
     if (!ready()) return NULL;
     enter();
-    for (int i = 0; i < 8; i++) {
-        if (modules[i].ptx && modules[i].ptx != ptx) continue;
-        if (!modules[i].ptx && !cuCtxSetCurrent(ctx) && !cuModuleLoadData(&modules[i].module, ptx)) modules[i].ptx = ptx;
-        if (modules[i].ptx && cuModuleGetFunction(&f, modules[i].module, name)) f = NULL;
-        break;
-    }
+    void *f = card->kernel(ptx, name);
     leave();
     return f;
 }
@@ -132,7 +111,7 @@ static int forget_still(void) {
     uint32_t old = nstills;
     for (uint32_t i = 0; i < nstills; i++) if (!stills[i]->users && (old == nstills || stills[i]->last < stills[old]->last)) old = i;
     if (old == nstills) return 1;
-    cuMemFree_v2(stills[old]->at);
+    card->give(stills[old]->at);
     still_bytes -= stills[old]->bytes;
     free(stills[old]);
     stills[old] = stills[--nstills];
@@ -141,9 +120,8 @@ static int forget_still(void) {
 // Memory of the card, unless that would leave too little for others. Only with the lock held.
 static Dev take(size_t n) {
     Dev at;
-    size_t left, total;
     do {
-        if (!cuMemGetInfo_v2(&left, &total) && left >= n + RESERVE && !cuMemAlloc_v2(&at, n)) return at;
+        if ((at = card->take(n))) return at;
     } while (!forget_still());
     crowded++;
     return 0;
@@ -151,15 +129,13 @@ static Dev take(size_t n) {
 
 // Sends what is gathered.
 static int commit(Gpu *g) {
-    if (g->used > g->sent && cuMemcpyHtoDAsync_v2(g->lists + g->sent, g->staging + g->sent, g->used - g->sent, g->stream)) return 1;
+    if (g->used > g->sent && !g->shared && card->up(g->stream, g->lists + g->sent, g->staging + g->sent, g->used - g->sent)) return 1;
     g->sent = g->used;
     uint32_t n = g->nsteps;
     g->nsteps = 0;
     for (uint32_t i = 0; i < n; i++) {
         Step *s = &g->steps[i];
-        void *args[CELLS];
-        for (uint32_t k = 0; k < s->n; k++) args[k] = &s->cell[k];
-        if (cuLaunchKernel(s->kernel, (s->w + 15) / 16, (s->h + 15) / 16, 1, 16, 16, 1, 0, g->stream, args, NULL)) return 1;
+        if (card->run(g->stream, s->kernel, s->w, s->h, s->n, s->cell)) return 1;
     }
     return 0;
 }
@@ -173,25 +149,31 @@ static int later(Gpu *g, void *kernel, uint32_t w, uint32_t h, uint32_t n, const
 }
 #define LATER(g, f, w, h, ...) later(g, f, w, h, sizeof((uint64_t[]){__VA_ARGS__}) / 8, (uint64_t[]){__VA_ARGS__})
 
+// Gives the worker `cap` bytes of staging memory, or with 0 none. The stream must be idle.
+static int restage(Gpu *g, size_t cap) {
+    if (g->cap && !g->shared) card->give(g->lists);
+    if (g->cap) card->host_give(g->staging);
+    g->cap = g->used = g->sent = 0;
+    if (!cap) return 0;
+    if (!(g->staging = card->host(cap, 0))) return 1;
+    g->lists = card->seen(g->staging);
+    g->shared = g->lists != 0;
+    if (!g->shared) {
+        enter();
+        g->lists = take(cap);
+        leave();
+        if (!g->lists) { card->host_give(g->staging); return 1; }
+    }
+    g->cap = cap;
+    return 0;
+}
 // Room for `n` bytes of an upload; `*at` is where they will be on the card.
 static char *stage(Gpu *g, size_t n, Dev *at) {
     size_t from = (g->used + 15) & ~(size_t)15;
     if (from + n > g->cap) {
         // What is on its way must have left before its memory is used again.
-        if (commit(g) || cuStreamSynchronize(g->stream)) return NULL;
-        if (n > g->cap) {
-            size_t cap = n + n / 2 + (1 << 20);
-            if (g->cap) { cuMemFree_v2(g->lists); cuMemFreeHost(g->staging); }
-            g->cap = 0;
-            enter();
-            g->lists = take(cap);
-            leave();
-            if (!g->lists) return NULL;
-            void *host;
-            if (cuMemHostAlloc(&host, cap, 0)) { cuMemFree_v2(g->lists); return NULL; }
-            g->staging = host;
-            g->cap = cap;
-        }
+        if (commit(g) || card->wait(g->stream)) return NULL;
+        if (n > g->cap && restage(g, n + n / 2 + (1 << 20))) return NULL;
         g->used = g->sent = from = 0;
     }
     g->used = from + n;
@@ -201,17 +183,16 @@ static char *stage(Gpu *g, size_t n, Dev *at) {
 
 void gpu_lock(void) { enter(); }
 void gpu_unlock(void) { leave(); }
-void *gpu_context(void) { return ready() && !cuCtxSetCurrent(ctx) ? ctx : NULL; }
+void *gpu_context(void) { return ready() && card->context && !card->enter() ? card->context() : NULL; }
 Dev gpu_memory(size_t n) {
     enter();
     Dev at = take(n);
     leave();
     return at;
 }
-void gpu_memory_free(Dev at) { cuMemFree_v2(at); }
-int gpu_write(Dev to, const void *from, size_t n) { return cuMemcpyHtoD_v2(to, from, n); }
+void gpu_memory_free(Dev at) { card->give(at); }
 
-Gpu *gpu_of(uint64_t id) { return id && !cuCtxSetCurrent(ctx) ? (Gpu *)(uintptr_t)id : NULL; }
+Gpu *gpu_of(uint64_t id) { return id && !card->enter() ? (Gpu *)(uintptr_t)id : NULL; }
 
 int gpu_put(Gpu *g, Dev to, const void *from, size_t n) {
     Dev unused;
@@ -223,16 +204,22 @@ int gpu_put(Gpu *g, Dev to, const void *from, size_t n) {
     int bad = commit(g);
     g->used += n;
     g->sent = g->used;
-    return bad || cuMemcpyHtoDAsync_v2(to, host, n, g->stream);
+    return bad || card->up(g->stream, to, host, n);
 }
-int gpu_launch(Gpu *g, void *kernel, uint32_t w, uint32_t h, void **args) {
-    return !kernel || commit(g) || (w && h && cuLaunchKernel(kernel, (w + 15) / 16, (h + 15) / 16, 1, 16, 16, 1, 0, g->stream, args, NULL));
+// The same in as many pieces as it takes to need no more staging memory.
+static int put_in_pieces(Gpu *g, Dev to, const uint8_t *from, size_t n) {
+    for (size_t at = 0, piece; at < n; at += piece) {
+        piece = n - at < g->cap ? n - at : g->cap;
+        if (gpu_put(g, to + at, from + at, piece)) return 1;
+    }
+    return 0;
 }
+int gpu_launch(Gpu *g, void *kernel, uint32_t w, uint32_t h, uint32_t n, const uint64_t *args) { return !kernel || n > CELLS || later(g, kernel, w, h, n, args); }
 
-static void let_go(Gpu *g, Slot *s) { if (s->at) cuMemFree_v2(s->at); memset(s, 0, sizeof *s); (void)g; }
+static void let_go(Slot *s) { if (s->at) card->give(s->at); memset(s, 0, sizeof *s); }
 // Gives back the memory of sheets nobody uses. The stream must be idle.
 static void tidy(Gpu *g, uint64_t idle) {
-    for (uint32_t i = 0; i < g->nslots; i++) if (g->slots[i].at && !g->slots[i].used && g->frame - g->slots[i].last >= idle) let_go(g, &g->slots[i]);
+    for (uint32_t i = 0; i < g->nslots; i++) if (g->slots[i].at && !g->slots[i].used && g->frame - g->slots[i].last >= idle) let_go(&g->slots[i]);
 }
 int gpu_sheet_raw(Gpu *g, uint32_t w, uint32_t h) {
     size_t need = (size_t)w * h * 4;
@@ -264,7 +251,7 @@ int gpu_sheet_raw(Gpu *g, uint32_t w, uint32_t h) {
         Dev at = take(cap);
         leave();
         if (!at) {
-            if (commit(g) || cuStreamSynchronize(g->stream)) return -1;
+            if (commit(g) || card->wait(g->stream)) return -1;
             tidy(g, 0);
             enter();
             at = take(cap);
@@ -282,7 +269,7 @@ int gpu_sheet_raw(Gpu *g, uint32_t w, uint32_t h) {
 int gpu_sheet(Gpu *g, uint32_t w, uint32_t h) {
     int slot = gpu_sheet_raw(g, w, h);
     if (slot < 0 || !w || !h) return slot;
-    if (commit(g) || cuMemsetD32Async(g->slots[slot].at, 0, (size_t)w * h, g->stream)) { gpu_sheet_free(g, slot); return -1; }
+    if (commit(g) || card->clear(g->stream, g->slots[slot].at, (size_t)w * h * 4)) { gpu_sheet_free(g, slot); return -1; }
     return slot;
 }
 static Slot *slot_of(Gpu *g, int slot) { return slot >= 0 && (uint32_t)slot < g->nslots && g->slots[slot].used ? &g->slots[slot] : NULL; }
@@ -304,36 +291,54 @@ static void end_frame(Gpu *g) {
 }
 
 int32_t bf_gpu_there(void) { return ready(); }
+// The maker of the card by its number on the PCI bus, 0 without a card.
+uint32_t bf_gpu_brand(void) { return ready() ? card->brand() : 0; }
 // Frames the processor had to draw, and how often the card's memory was the reason.
 uint64_t bf_gpu_missed(void) { enter(); uint64_t n = missed; leave(); return n; }
 uint64_t bf_gpu_crowded(void) { enter(); uint64_t n = crowded; leave(); return n; }
 
+static void count_worker(int by) { enter(); workers += (uint32_t)by; leave(); }
 void bf_gpu_close(uint64_t id) {
     Gpu *g = gpu_of(id);
     if (!g) return;
-    if (g->stream) cuStreamSynchronize(g->stream);
+    card->wait(g->stream);
     end_frame(g);
-    for (uint32_t i = 0; i < g->nslots; i++) let_go(g, &g->slots[i]);
-    if (g->cap) { cuMemFree_v2(g->lists); cuMemFreeHost(g->staging); }
-    if (g->out) cuMemFreeHost(g->out);
-    if (g->stream) cuStreamDestroy_v2(g->stream);
+    for (uint32_t i = 0; i < g->nslots; i++) let_go(&g->slots[i]);
+    restage(g, 0);
+    if (g->out) card->host_give(g->out);
+    card->close(g->stream);
     free(g->slots);
     free(g->shown);
     free(g);
+    count_worker(-1);
 }
 uint64_t bf_gpu_open(uint32_t w, uint32_t h) {
-    Gpu *g;
-    if (!w || !h || !ready() || cuCtxSetCurrent(ctx) || !(g = calloc(1, sizeof *g))) return 0;
-    g->w = w; g->h = h;
-    if (cuStreamCreate(&g->stream, 0)) { free(g); return 0; }
+    Gpu *g = NULL;
+    // Counted before the card is looked at, so that bf_gpu_rest does not take it away meanwhile.
+    count_worker(1);
+    if (w && h && ready() && !card->enter() && (g = calloc(1, sizeof *g))) {
+        g->w = w; g->h = h;
+        if (!(g->stream = card->open())) { free(g); g = NULL; }
+    }
+    if (!g) count_worker(-1);
     return (uintptr_t)g;
+}
+// Gives back everything the program holds of the card, unless a worker is open. Whoever needs the card next starts it again. Not to be
+// called by a program that also encodes or decodes there.
+void bf_gpu_rest(void) {
+    enter();
+    if (state == 1 && !workers && !card->enter()) {
+        while (!forget_still()) {}
+        if (card->stop) { card->stop(); card = NULL; state = 0; }
+    }
+    leave();
 }
 // Gives a frame up; the processor will draw it. `id` may be 0.
 void bf_gpu_drop(uint64_t id) {
     Gpu *g = gpu_of(id);
     if (g) {
         g->nsteps = 0;
-        cuStreamSynchronize(g->stream);
+        card->wait(g->stream);
         end_frame(g);
         tidy(g, 0);
     }
@@ -424,7 +429,8 @@ int32_t bf_gpu_picture(uint64_t id, uint64_t key, uint32_t table, uint32_t w, ui
         s.at = g->slots[slot].at;
         return gpu_put(g, s.at, pixels, own) ? -1 : show(g, s);
     }
-    if (commit(g)) return -1;
+    // Nothing may ask for more staging memory while the lock is held.
+    if (commit(g) || (g->cap < PIECE && (card->wait(g->stream) || restage(g, PIECE)))) return -1;
     enter();
     Still *k = NULL;
     for (uint32_t i = 0; i < nstills; i++) if (stills[i]->key == key && stills[i]->w == w && stills[i]->h == h) k = stills[i];
@@ -435,9 +441,9 @@ int32_t bf_gpu_picture(uint64_t id, uint64_t key, uint32_t table, uint32_t w, ui
         k->at = take(bytes);
         s.at = k->at;
         // Finished before the lock is given back: other workers may use it at once. This happens once for each picture.
-        int bad = !k->at || cuMemcpyHtoDAsync_v2(k->at, pixels, own, g->stream) || halve(g, &s, levels) || commit(g) || cuStreamSynchronize(g->stream);
+        int bad = !k->at || put_in_pieces(g, k->at, pixels, own) || halve(g, &s, levels) || commit(g) || card->wait(g->stream);
         if (bad) {
-            if (k->at) { cuStreamSynchronize(g->stream); cuMemFree_v2(k->at); }
+            if (k->at) { card->wait(g->stream); card->give(k->at); }
             free(k);
             leave();
             return -1;
@@ -468,7 +474,7 @@ int32_t bf_gpu_footage(uint64_t id, uint32_t w, uint32_t h, uint32_t hd, const u
     return show(g, s);
 }
 
-// Draws tile lists over plain `back`, or over what the sheet holds if not `fresh`. gpu_kernel.c describes the lists.
+// Draws tile lists over plain `back`, or over what the sheet holds if not `fresh`. gpu_kernel.glsl describes the lists.
 // A shade begins with what it shows instead of an address: 1 and a sheet, or 2 and a picture, whose level is in `spare`.
 int32_t bf_gpu_draw(uint64_t id, int32_t slot, uint32_t back, uint32_t fresh, const uint32_t *heads, size_t nh, const uint32_t *nodes, size_t nn,
                     const float *items, size_t ni, const uint32_t *fills, size_t nf, const uint32_t *edges, size_t ne, const uint32_t *shades, size_t ns) {
@@ -488,12 +494,14 @@ int32_t bf_gpu_draw(uint64_t id, int32_t slot, uint32_t back, uint32_t fresh, co
         if (bytes[i]) memcpy(host + (at[i] - at[0]), parts[i], bytes[i]);
     }
     for (size_t i = 0; i + SHADE <= ns; i += SHADE) {
-        uint32_t *word = (uint32_t *)host + i;
+        // Only written there. Memory that the card reaches can be very slow to read.
+        uint32_t *word = (uint32_t *)host + i, size[2] = {shades[i + 4], shades[i + 5]};
         Dev from = 0;
-        if (word[0] == 1) { Slot *t = slot_of(g, (int)word[1]); if (t) { from = t->at; word[4] = t->w; word[5] = t->h; } }
-        if (word[0] == 2) from = level_at(&g->shown[word[1]], word[15], &word[4], &word[5]);
+        if (shades[i] == 1) { Slot *t = slot_of(g, (int)shades[i + 1]); if (t) { from = t->at; size[0] = t->w; size[1] = t->h; } }
+        if (shades[i] == 2) from = level_at(&g->shown[shades[i + 1]], shades[i + 15], &size[0], &size[1]);
         if (!from) return 1;
         memcpy(word, &from, 8);
+        memcpy(word + 4, size, 8);
     }
     s = &g->slots[slot];
     return LATER(g, bf_draw, s->w, s->h, s->at, at[1], at[2], at[3], at[4], at[5], at[0], s->w, s->h, (s->w + 15) / 16, back, fresh);
@@ -501,15 +509,12 @@ int32_t bf_gpu_draw(uint64_t id, int32_t slot, uint32_t back, uint32_t fresh, co
 
 static int fetch(Gpu *g, Dev from, uint8_t *to, size_t n) {
     if (g->out_cap < n) {
-        if (g->out) cuMemFreeHost(g->out);
-        g->out = NULL;
+        if (g->out) card->host_give(g->out);
         g->out_cap = 0;
-        void *host;
-        if (cuMemHostAlloc(&host, n, 0)) return 1;
-        g->out = host;
+        if (!(g->out = card->host(n, 1))) return 1;
         g->out_cap = n;
     }
-    if (commit(g) || cuMemcpyDtoHAsync_v2(g->out, from, n, g->stream) || cuStreamSynchronize(g->stream)) return 1;
+    if (commit(g) || card->down(g->stream, g->out, from, n) || card->wait(g->stream)) return 1;
     g->bytes_out = (uint32_t)n;
     memcpy(to, g->out, n);
     end_frame(g);
@@ -527,12 +532,14 @@ int32_t bf_gpu_yuv(uint64_t id, int32_t slot, uint32_t hd, uint8_t *out, size_t 
     if (!g || !slot_of(g, slot)) return 1;
     uint32_t w = g->slots[slot].w, h = g->slots[slot].h;
     size_t want = (size_t)w * h * 3 / 2;
-    int to = n < want ? -1 : gpu_sheet_raw(g, (uint32_t)((want + 3) / 4), 1);
-    return to < 0 || LATER(g, bf_yuv, w, h, g->slots[slot].at, g->slots[to].at, w, h, hd) || fetch(g, g->slots[to].at, out, want);
+    // Every item writes four bytes.
+    uint32_t words = (uint32_t)((want + 3) / 4), across = (w + 3) / 4;
+    int to = n < want ? -1 : gpu_sheet_raw(g, words, 1);
+    return to < 0 || LATER(g, bf_yuv, across, (words + across - 1) / across, g->slots[slot].at, g->slots[to].at, w, h, hd, across, words) || fetch(g, g->slots[to].at, out, want);
 }
 int gpu_nv12(Gpu *g, int slot, Dev to, uint32_t w, uint32_t h, uint32_t pitch, uint32_t hd) {
     Slot *s = slot_of(g, slot);
-    if (!s || s->w != w || s->h != h || LATER(g, bf_nv12, w, h, s->at, to, w, h, pitch, hd) || commit(g) || cuStreamSynchronize(g->stream)) return 1;
+    if (!s || s->w != w || s->h != h || LATER(g, bf_nv12, (w + 3) / 4, h + h / 2, s->at, to, w, h, pitch, hd) || commit(g) || card->wait(g->stream)) return 1;
     // What was fetched last is older than this frame.
     g->bytes_out = 0;
     end_frame(g);
@@ -545,3 +552,19 @@ int32_t bf_gpu_again(uint64_t id, uint8_t *out, size_t n) {
     memcpy(out, g->out, n);
     return 0;
 }
+
+// For clips decoded on the card, see gpu_decode.c.
+int32_t gpu_shown(Gpu *g, uint32_t w, uint32_t h, Dev *at) {
+    size_t all;
+    levels_of(w, h, &all);
+    int slot = w && h ? gpu_sheet_raw(g, (uint32_t)all, 1) : -1;
+    if (slot < 0) return -1;
+    *at = g->slots[slot].at;
+    return show(g, (Shown){*at, w, h, 0, NULL});
+}
+Dev gpu_shown_at(Gpu *g, int32_t number, uint32_t *w, uint32_t *h) {
+    if (number < 0 || (uint32_t)number >= g->nshown) return 0;
+    *w = g->shown[number].w; *h = g->shown[number].h;
+    return g->shown[number].at;
+}
+void *gpu_stream(Gpu *g) { return g->stream; }

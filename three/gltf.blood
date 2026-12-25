@@ -6,7 +6,17 @@ priv struct Gltf { root: std.json.Value, buffers: Vec<Vec<u8>>, file: str }
 priv fn js_item(v: std.json.Value, list: str, i: u64) -> Option<view std.json.Value> { if v.get_view(list) is .Some(l) { l.at_view(i) } else { .None } }
 priv fn js_len(v: std.json.Value, list: str) -> u64 { if v.get_view(list) is .Some(l) { l.len() } else { 0 } }
 priv fn js_num(v: std.json.Value, key: str, other: f64) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? other } else { other } }
-priv fn js_index(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(x) { x.as_u64() } else { .None } }
+/// A place in a list, a size or a count. One that is below 0, broken or beyond every file is TOO_FAR, so that whoever uses it finds nothing
+/// there, and sums of a few such numbers still fit.
+priv fn js_index(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(x) { if x.is_null() { .None } else { .Some(js_place(x.as_f64() ?? -1.0)) } } else { .None } }
+priv const TOO_FAR: u64 = 1 << 40
+priv fn js_place(v: f64) -> u64 { if v >= 0.0 && v < 1e12 && v == std.f64.floor(v) { v.to_u64() } else { TOO_FAR } }
+/// A list of places.
+priv fn js_places(v: std.json.Value, key: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if v.get_view(key) is .Some(l) { for i in 0..l.len() { out.push(js_place(if l.at_view(i) is .Some(x) { x.as_f64() ?? -1.0 } else { -1.0 })) } }
+    out
+}
 priv fn js_text(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
 priv fn js_yes(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
 /// A list of at least as many numbers as `other`, or `other`.
@@ -17,6 +27,11 @@ priv fn js_nums(v: std.json.Value, key: str, other: Vec<f64>) -> Vec<f64> {
 }
 priv fn damaged(file: str, what: str) -> SceneError { SceneError { message: "$file cannot be read as a 3D model: $what" } }
 priv const SHORT: str = "a list of numbers is missing or too short"
+priv const NO_PLACE: str = "it counts on something that is not there"
+/// All buffers together, in bytes, and all lists that are read from them, in numbers. A small file can ask for one list many times.
+priv const GLTF_BYTES: u64 = 1 << 30
+priv const GLTF_NUMBERS: u64 = 200_000_000
+priv const GLTF_LARGE: str = "it is larger than 1 GB when it is read"
 
 priv fn open_gltf(d: Vec<u8>, dir: str, file: str) -> Gltf needs { std.sys.Fs } fails { SceneError } {
     let inner: Vec<u8> = []
@@ -38,10 +53,13 @@ priv fn open_gltf(d: Vec<u8>, dir: str, file: str) -> Gltf needs { std.sys.Fs } 
             if name == "KHR_draco_mesh_compression" || name == "EXT_meshopt_compression" || name == "KHR_texture_basisu" { fail damaged(file, "it is packed with $name. Save it without compression") }
         }
     }
-    let buffers: Vec<Vec<u8>> = []
+    let (buffers, bytes): (Vec<Vec<u8>>, u64) = ([], 0)
     for i in 0..js_len(root, "buffers") {
         let uri = if js_item(root, "buffers", i) is .Some(b) { js_text(b, "uri") } else { "" }
-        buffers.push(if uri == "" { inner.clone() } else { linked_file(uri, dir, file)? })
+        // Only the first can be the one inside a .glb file.
+        buffers.push(if uri != "" { linked_file(uri, dir, file)? } else if i == 0 { std.mem.replace(mut inner, []) } else { fail damaged(file, "one of its buffers has no address") })
+        bytes += buffers[i].len()
+        if bytes > GLTF_BYTES { fail damaged(file, GLTF_LARGE) }
     }
     Gltf { root, buffers, file: file.clone() }
 }
@@ -72,26 +90,32 @@ priv fn gltf_value(d: Vec<u8>, at: u64, kind: u64, unit: bool) -> f64 {
         5122 => { let v = d[at].to_i64() + d[at + 1].to_i64() * 256; let s = (if v > 32767 { v - 65536 } else { v }).to_f64(); if unit { std.f64.max(s / 32767.0, -1.0) } else { s } }
         5123 => { let v = (d[at].to_u64() + d[at + 1].to_u64() * 256).to_f64(); if unit { v / 65535.0 } else { v } }
         5125 => std.bytes.load_u32_le(d, at).to_f64(),
-        _ => f_at(d, at),
+        _ => { let v = f_at(d, at); if v.is_finite() { v } else { 0.0 } }
     }
 }
 priv fn kind_size(kind: u64) -> u64 { match kind { 5120 | 5121 => 1, 5122 | 5123 => 2, _ => 4 } }
 
-/// All numbers of list (accessor) `i`, and how many belong together.
-priv fn gltf_list(g: Gltf, i: u64) -> (Vec<f64>, u64) fails { SceneError } {
+/// All numbers of list (accessor) `i`, and how many belong together. `left` is how many numbers the rest of the file may still have.
+priv fn gltf_list(g: Gltf, mut left: u64, i: u64) -> (Vec<f64>, u64) fails { SceneError } {
     let a = js_item(g.root, "accessors", i) ?? { fail damaged(g.file, SHORT) }
     let (count, kind) = (js_index(a, "count") ?? 0, js_index(a, "componentType") ?? 5126)
     let wide: u64 = match js_text(a, "type") { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16, _ => { fail damaged(g.file, SHORT) } }
     let (unit, size) = (js_yes(a, "normalized"), kind_size(kind))
+    if count > left / wide { fail damaged(g.file, GLTF_LARGE) }
+    left -= count * wide
     let out: Vec<f64> = []
     if js_index(a, "bufferView") is .Some(v) {
         let (b, from, n, gap) = gltf_view(g, v) ?? { fail damaged(g.file, SHORT) }
         let start = js_index(a, "byteOffset") ?? 0
         let step = if gap == 0 { wide * size } else { gap }
-        if count > 0 && start + (count - 1) * step + wide * size > n { fail damaged(g.file, SHORT) }
+        // Compared one after the other, so that no product is too large for a number.
+        if count > n || (count > 1 && step > n) || (count > 0 && start + (count - 1) * step + wide * size > n) { fail damaged(g.file, SHORT) }
         for k in 0..count { for c in 0..wide { out.push(gltf_value(g.buffers[b], from + start + k * step + c * size, kind, unit)) } }
     } else {
-        if count > 100_000_000 { fail damaged(g.file, SHORT) }
+        // Nothing but zeros. What they are for has a buffer, with at least a byte for each.
+        let bytes: u64 = 0
+        for b in g.buffers { bytes += b.len() }
+        if count > bytes { fail damaged(g.file, SHORT) }
         for _k in 0..count * wide { out.push(0.0) }
     }
     if a.get_view("sparse") is .Some(s) {
@@ -103,50 +127,60 @@ priv fn gltf_list(g: Gltf, i: u64) -> (Vec<f64>, u64) fails { SceneError } {
         let v = gltf_view(g, js_index(values, "bufferView") ?? 0) ?? { fail damaged(g.file, SHORT) }
         let place_kind = js_index(places, "componentType") ?? 5123
         let (p0, v0) = (js_index(places, "byteOffset") ?? 0, js_index(values, "byteOffset") ?? 0)
-        if p0 + n * kind_size(place_kind) > p.2 || v0 + n * wide * size > v.2 { fail damaged(g.file, SHORT) }
+        if n > count || !is_whole(place_kind) || p0 + n * kind_size(place_kind) > p.2 || v0 + n * wide * size > v.2 { fail damaged(g.file, SHORT) }
         for k in 0..n {
-            let at = gltf_value(g.buffers[p.0], p.1 + p0 + k * kind_size(place_kind), place_kind, false).to_u64()
-            if at < count { for c in 0..wide { out[at * wide + c] = gltf_value(g.buffers[v.0], v.1 + v0 + (k * wide + c) * size, kind, unit) } }
+            let at = js_place(gltf_value(g.buffers[p.0], p.1 + p0 + k * kind_size(place_kind), place_kind, false))
+            if at >= count { fail damaged(g.file, NO_PLACE) }
+            for c in 0..wide { out[at * wide + c] = gltf_value(g.buffers[v.0], v.1 + v0 + (k * wide + c) * size, kind, unit) }
         }
     }
     (out, wide)
 }
 
+/// Only these kinds of numbers can be places in a list.
+priv fn is_whole(kind: u64) -> bool { kind == 5121 || kind == 5123 || kind == 5125 }
+/// The places in list `i`.
+priv fn gltf_places(g: Gltf, mut left: u64, i: u64) -> Vec<f64> fails { SceneError } {
+    if js_item(g.root, "accessors", i) is .Some(a) { if !is_whole(js_index(a, "componentType") ?? 5126) { fail damaged(g.file, "a list of places has numbers that are not whole") } }
+    gltf_list(g, mut left, i)?.0
+}
+
 priv fn small_list(list: Vec<f64>) -> Vec<f32> { [v.to_f32() for v in list] }
 
-priv fn gltf_solid(g: Gltf, p: std.json.Value) -> Solid fails { SceneError } {
+priv fn gltf_solid(g: Gltf, mut left: u64, p: std.json.Value) -> Solid fails { SceneError } {
     let s = Solid {}
     let have = p.get_view("attributes") ?? { fail damaged(g.file, "a shape has no points") }
     let places = js_index(have, "POSITION") ?? { fail damaged(g.file, "a shape has no points") }
-    s.at = small_list(gltf_list(g, places)?.0)
+    s.at = small_list(gltf_list(g, mut left, places)?.0)
     let n = s.points()
     if js_index(p, "indices") is .Some(i) {
-        for c in gltf_list(g, i)?.0 { if c >= n.to_f64() { fail damaged(g.file, "a triangle uses a point that is not there") }; s.corners.push(c.to_u32()) }
+        for c in gltf_places(g, mut left, i)? { if js_place(c) >= n { fail damaged(g.file, "a triangle uses a point that is not there") }; s.corners.push(c.to_u32()) }
     } else { for i in 0..n { s.corners.push(i.to_u32()) } }
     s.corners.truncate(s.corners.len() / 3 * 3)
-    if js_index(have, "NORMAL") is .Some(i) { s.normals = small_list(gltf_list(g, i)?.0) }
+    if js_index(have, "NORMAL") is .Some(i) { s.normals = small_list(gltf_list(g, mut left, i)?.0) }
     if s.normals.len() != s.at.len() { round_normals(mut s) }
-    if js_index(have, "TEXCOORD_0") is .Some(i) { s.uvs = small_list(gltf_list(g, i)?.0) }
+    if js_index(have, "TEXCOORD_0") is .Some(i) { s.uvs = small_list(gltf_list(g, mut left, i)?.0) }
     if js_index(have, "COLOR_0") is .Some(i) {
-        let (c, wide) = gltf_list(g, i)?
+        let (c, wide) = gltf_list(g, mut left, i)?
         if c.len() == n * wide && wide > 2 { for k in 0..n { for j in 0u64..4 { s.colors.push(if j < wide { c[k * wide + j].to_f32() } else { 1.0f32 }) } } }
     }
     if js_index(have, "JOINTS_0") is .Some(i) {
         if js_index(have, "WEIGHTS_0") is .Some(j) {
-            let (bones, pulls) = (gltf_list(g, i)?.0, gltf_list(g, j)?.0)
+            let (bones, pulls) = (gltf_places(g, mut left, i)?, gltf_list(g, mut left, j)?.0)
             if bones.len() == n * 4 && pulls.len() == n * 4 {
-                for k in 0..n {
-                    let sum = pulls[k * 4] + pulls[k * 4 + 1] + pulls[k * 4 + 2] + pulls[k * 4 + 3]
-                    for c in 0u64..4 { s.bones.push(bones[k * 4 + c].to_u32()); s.pulls.push((if sum > 0.0 { pulls[k * 4 + c] / sum } else if c == 0 { 1.0f64 } else { 0.0 }).to_f32()) }
-                }
+                // A bone that does not pull may have any number.
+                for k in 0..n * 4 { let b = if pulls[k] > 0.0 { js_place(bones[k]) } else { 0 }; if b > 65535 { fail damaged(g.file, NO_PLACE) }; s.bones.push(b.to_u32()); s.pulls.push(pulls[k].to_f32()) }
+                even_pulls(mut s)
             }
         }
     }
     for t in 0..js_len(p, "targets") {
         let target = js_item(p, "targets", t) ?? { break }
         let (moves, turns): (Vec<f64>, Vec<f64>) = ([], [])
-        if js_index(target, "POSITION") is .Some(i) { moves = gltf_list(g, i)?.0 }
-        if js_index(target, "NORMAL") is .Some(i) { turns = gltf_list(g, i)?.0 }
+        if js_index(target, "POSITION") is .Some(i) { moves = gltf_list(g, mut left, i)?.0 }
+        if js_index(target, "NORMAL") is .Some(i) { turns = gltf_list(g, mut left, i)?.0 }
+        if n * 6 > left { fail damaged(g.file, GLTF_LARGE) }
+        left -= n * 6
         let m: Vec<f32> = []
         for k in 0..n {
             for c in 0u64..3 { m.push(if moves.len() == n * 3 { moves[k * 3 + c].to_f32() } else { 0.0f32 }) }
@@ -227,31 +261,32 @@ priv fn gltf_part(n: std.json.Value, inside: i64) -> ModelPart {
 }
 
 /// The parts of the scene that is shown, from the outside in: them, which node of the file each is, and the part each node became.
-priv fn gltf_parts(g: Gltf) -> (Vec<ModelPart>, Vec<u64>, Vec<i64>) {
+priv fn gltf_parts(g: Gltf) -> (Vec<ModelPart>, Vec<u64>, Vec<i64>) fails { SceneError } {
     let total = js_len(g.root, "nodes")
     let place = Vec.filled<i64>(total, -1)
     let (parts, nodes): (Vec<ModelPart>, Vec<u64>) = ([], [])
     let open: Vec<(u64, i64)> = []
-    if js_item(g.root, "scenes", js_index(g.root, "scene") ?? 0) is .Some(s) { for r in js_nums(s, "nodes", []) { open.push((r.to_u64(), -1)) } }
+    if js_item(g.root, "scenes", js_index(g.root, "scene") ?? 0) is .Some(s) { for r in js_places(s, "nodes") { open.push((r, -1)) } }
     else {
         let owned: Set<u64> = Set.new()
-        for i in 0..total { if js_item(g.root, "nodes", i) is .Some(n) { for c in js_nums(n, "children", []) { owned.insert(c.to_u64()) } } }
+        for i in 0..total { if js_item(g.root, "nodes", i) is .Some(n) { for c in js_places(n, "children") { owned.insert(c) } } }
         for i in 0..total { if !owned.contains(i) { open.push((i, -1)) } }
     }
     open.reverse()
     while open.len() > 0 {
         let (i, inside) = open[open.len() - 1]
         open.truncate(open.len() - 1)
+        if i >= total { fail damaged(g.file, NO_PLACE) }
         // A broken file whose node is inside itself would go round for ever.
-        if i >= total || place[i] >= 0 { continue }
+        if place[i] >= 0 { continue }
         let n = js_item(g.root, "nodes", i) ?? { continue }
         let own = parts.len().to_i64()
         place[i] = own
         parts.push(gltf_part(n, inside))
         nodes.push(i)
-        let inner = js_nums(n, "children", [])
+        let inner = js_places(n, "children")
         inner.reverse()
-        for c in inner { open.push((c.to_u64(), own)) }
+        for c in inner { open.push((c, own)) }
     }
     (parts, nodes, place)
 }
@@ -269,10 +304,13 @@ priv fn gltf_light(g: Gltf, n: std.json.Value, part: u64) -> Option<PartLight> {
 /// Reads a model, gives three.c its shapes and textures, and keeps the rest as words under the key of `stamp`.
 priv fn load_model(dir: str, file: str, stamp: str) needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let g = open_gltf(three_read(dir, file)?, dir, file)?
-    let (parts, nodes, place) = gltf_parts(g)
+    let (parts, nodes, place) = gltf_parts(g)?
+    let left = GLTF_NUMBERS
     let rest = part_poses(parts)
     let shapes: Map<(u64, u64), u64> = Map.new()
     let textures: Vec<(u64, bool)> = []
+    // The last bone that each shape needs, and its points, for the box around all parts that show it.
+    let (reach, points): (Vec<u64>, Vec<Vec<f32>>) = ([], [])
     let uses: Vec<PartShape> = []
     let lights: Vec<PartLight> = []
     let (low, high) = (v3(1e30, 1e30, 1e30), v3(-1e30, -1e30, -1e30))
@@ -280,24 +318,31 @@ priv fn load_model(dir: str, file: str, stamp: str) needs { SceneSys, std.sys.Fs
         let n = js_item(g.root, "nodes", nodes[part]) ?? { continue }
         if gltf_light(g, n, part) is .Some(l) { lights.push(l) }
         let mesh = js_index(n, "mesh") ?? { continue }
-        let m = js_item(g.root, "meshes", mesh) ?? { continue }
+        let m = js_item(g.root, "meshes", mesh) ?? { fail damaged(file, NO_PLACE) }
         let skin = if js_index(n, "skin") is .Some(s) { s.to_i64() } else { -1 }
+        if skin >= js_len(g.root, "skins").to_i64() { fail damaged(file, NO_PLACE) }
         for k in 0..js_len(m, "primitives") {
             let p = js_item(m, "primitives", k) ?? { continue }
             if (js_index(p, "mode") ?? 4) != 4 { continue }
             let bare = if p.get_view("attributes") is .Some(a) { a.get_view("NORMAL") is .None } else { true }
             let at = shapes.lookup((mesh, k)) ?? shapes.len()
             if at == shapes.len() {
-                let s = gltf_solid(g, p)?
+                let s = gltf_solid(g, mut left, p)?
                 shapes.insert((mesh, k), at)
-                for i in 0..s.points() {
-                    let q = pose_point(rest[part], three_of(s.at, i))
-                    low = v3(std.f64.min(low.x, q.x), std.f64.min(low.y, q.y), std.f64.min(low.z, q.z))
-                    high = v3(std.f64.max(high.x, q.x), std.f64.max(high.y, q.y), std.f64.max(high.z, q.z))
-                }
+                let most: u64 = 0
+                for b in s.bones { most = std.num.max<u64>(most, b.to_u64()) }
+                reach.push(most)
                 keep_solid(key_of("$stamp shape $at"), s)?
+                points.push(std.mem.replace(mut s.at, []))
+            }
+            for i in 0..points[at].len() / 3 {
+                let q = pose_point(rest[part], three_of(points[at], i))
+                low = v3(std.f64.min(low.x, q.x), std.f64.min(low.y, q.y), std.f64.min(low.z, q.z))
+                high = v3(std.f64.max(high.x, q.x), std.f64.max(high.y, q.y), std.f64.max(high.z, q.z))
             }
             let weights = js_nums(n, "weights", js_nums(m, "weights", []))
+            if skin >= 0 { if js_item(g.root, "skins", skin.to_u64()) is .Some(s) { if reach[at] > 0 && reach[at] >= js_len(s, "joints") { fail damaged(file, NO_PLACE) } } }
+            weights.truncate(js_len(p, "targets"))
             while weights.len() < js_len(p, "targets") { weights.push(0.0) }
             uses.push(PartShape { part, shape: at, look: gltf_look(g, js_index(p, "material"), bare, mut textures), skin, weights })
         }
@@ -308,19 +353,20 @@ priv fn load_model(dir: str, file: str, stamp: str) needs { SceneSys, std.sys.Fs
     let skins: Vec<Skin> = []
     for i in 0..js_len(g.root, "skins") {
         let s = js_item(g.root, "skins", i) ?? { fail damaged(file, "a skin is missing") }
-        let bones = js_nums(s, "joints", [])
-        let back: Vec<f64> = if js_index(s, "inverseBindMatrices") is .Some(a) { gltf_list(g, a)?.0 } else { [] }
+        let bones = js_places(s, "joints")
+        let back: Vec<f64> = if js_index(s, "inverseBindMatrices") is .Some(a) { gltf_list(g, mut left, a)?.0 } else { [] }
         let own = Skin { bones: [], back: [] }
         for k in 0..bones.len() {
-            let (b, m) = (bones[k].to_u64(), k * 16)
-            own.bones.push(if b < place.len() && place[b] >= 0 { place[b].to_u64() } else { 0 })
+            let (b, m) = (bones[k], k * 16)
+            if b >= place.len() { fail damaged(file, NO_PLACE) }
+            own.bones.push(if place[b] >= 0 { place[b].to_u64() } else { 0 })
             own.back.push(if back.len() < m + 16 { pose_still() } else { Pose { x: v3(back[m], back[m + 1], back[m + 2]), y: v3(back[m + 4], back[m + 5], back[m + 6]), z: v3(back[m + 8], back[m + 9], back[m + 10]), at: v3(back[m + 12], back[m + 13], back[m + 14]) } })
         }
         skins.push(own)
     }
     let clips = Packet { b: [] }
     put_u(mut clips, js_len(g.root, "animations"))
-    for i in 0..js_len(g.root, "animations") { if js_item(g.root, "animations", i) is .Some(a) { put_clip(mut clips, g, a, place)? } }
+    for i in 0..js_len(g.root, "animations") { if js_item(g.root, "animations", i) is .Some(a) { put_clip(mut clips, g, mut left, a, place)? } }
     let words = model_words(shapes.len(), textures.len(), low, high, parts, uses, skins, lights, clips)
     keep_words(key_of(stamp), words.b.view_of())?
 }
@@ -337,19 +383,20 @@ priv fn keep_model_picture(g: Gltf, picture: u64, color: bool, key: u64, dir: st
 }
 
 /// Adds a clip in the form `open_model` reads.
-priv fn put_clip(mut out: Packet, g: Gltf, a: std.json.Value, place: Vec<i64>) fails { SceneError } {
+priv fn put_clip(mut out: Packet, g: Gltf, mut left: u64, a: std.json.Value, place: Vec<i64>) fails { SceneError } {
     let inner = Packet { b: [] }
     let (seconds, count): (f64, u64) = (0.0, 0)
     for i in 0..js_len(a, "channels") {
         let c = js_item(a, "channels", i) ?? { continue }
         let target = c.get_view("target") ?? { continue }
         let node = js_index(target, "node") ?? { continue }
-        if node >= place.len() || place[node] < 0 { continue }
+        if node >= place.len() { fail damaged(g.file, NO_PLACE) }
+        if place[node] < 0 { continue }
         let (what, wide): (u64, u64) = match js_text(target, "path") { "translation" => (0, 3), "rotation" => (1, 4), "scale" => (2, 3), "weights" => (3, 0), _ => { continue } }
         let s = js_item(a, "samplers", js_index(c, "sampler") ?? 0) ?? { continue }
         let how: u64 = match js_text(s, "interpolation") { "STEP" => 1, "CUBICSPLINE" => 2, _ => 0 }
         let (from, to) = (js_index(s, "input") ?? { continue }, js_index(s, "output") ?? { continue })
-        let (times, values) = (gltf_list(g, from)?.0, gltf_list(g, to)?.0)
+        let (times, values) = (gltf_list(g, mut left, from)?.0, gltf_list(g, mut left, to)?.0)
         if times.len() == 0 { continue }
         let group: u64 = if how == 2 { 3 } else { 1 }
         if what == 3 { wide = values.len() / times.len() / group }

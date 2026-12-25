@@ -165,6 +165,38 @@ priv fn add_strip(s: Strip, mut out: svg.PathBuf) {
     if s.closed { out.close() }
 }
 
+/// Adds what `miter-clip` leaves of the points that are longer than `limit` allows: they are cut off straight, `limit` times `half` from
+/// the corner. `half` is half the width of the line, whose outline ends flat there.
+priv fn clip_miters(s: Strip, half: f64, limit: f64, mut out: svg.PathBuf) {
+    let p: Vec<svg.Pt> = []
+    for q in s.points { if p.len() == 0 || std.f64.hypot(q.x - p[p.len() - 1].x, q.y - p[p.len() - 1].y) > half * 1e-6 { p.push(q) } }
+    if s.closed && p.len() > 1 && std.f64.hypot(p[0].x - p[p.len() - 1].x, p[0].y - p[p.len() - 1].y) <= half * 1e-6 { p.truncate(p.len() - 1) }
+    let n = p.len()
+    if n < 3 { return }
+    for i in 0..n {
+        if !s.closed && (i == 0 || i + 1 == n) { continue }
+        let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n])
+        let (long, next) = (std.f64.hypot(b.x - a.x, b.y - a.y), std.f64.hypot(c.x - b.x, c.y - b.y))
+        let (ux, uy, vx, vy) = ((b.x - a.x) / long, (b.y - a.y) / long, (c.x - b.x) / next, (c.y - b.y) / next)
+        // Short enough points are there already.
+        if limit * limit * (1.0 + ux * vx + uy * vy) >= 2.0 { continue }
+        // From the corner to the outer side of the line before it and of the one after it.
+        let side = if ux * vy - uy * vx > 0.0 { half } else { -half }
+        let (x0, y0, x1, y1) = (uy * side, -ux * side, vy * side, -vx * side)
+        // The cut stands across the way out of the corner. This is how far along both edges it is.
+        let out_long = std.f64.hypot(ux - vx, uy - vy)
+        let (cos, sin) = ((uy * (ux - vx) - ux * (uy - vy)) * side / (half * out_long), (ux * (ux - vx) + uy * (uy - vy)) / out_long)
+        let far = (limit - cos) / sin * half
+        let ends: [svg.Pt; 4] = [
+            svg.Pt { x: b.x + x0, y: b.y + y0 }, svg.Pt { x: b.x + x0 + ux * far, y: b.y + y0 + uy * far },
+            svg.Pt { x: b.x + x1 - vx * far, y: b.y + y1 - vy * far }, svg.Pt { x: b.x + x1, y: b.y + y1 },
+        ]
+        // Around in the same direction as the outline, or the two would cancel each other out.
+        for k in 0u64..4 { let q = ends[if side > 0.0 { 3 - k } else { k }]; if k == 0 { out.move_to(q.x, q.y) } else { out.line_to(q.x, q.y) } }
+        out.close()
+    }
+}
+
 /// The CSS shapes `clip-path` takes: inset, circle, ellipse, polygon and path, measured in `b`.
 priv fn css_shape(v: str, b: svg.BBox, em: f64, mut out: svg.PathBuf) -> bool {
     let calls = calls_of(v)
@@ -226,6 +258,18 @@ test "dashes cover the right share, and one through the start of a closed shape 
     for s in strips { sum += length_along(s.points) }
     assert std.f64.abs(sum - 20.0) < 1e-6
     assert strips[0].points.len() == 3
+}
+
+test "a clipped point ends straight, where the limit is" {
+    // Two lines of width 2 that meet at 0, 0 in a point upwards, 8 times as long as the line is wide.
+    let strip = Strip { points: [svg.Pt { x: -1.0, y: 7.94 }, svg.Pt { x: 0.0, y: 0.0 }, svg.Pt { x: 1.0, y: 7.94 }], closed: false }
+    let out = svg.path_buf_new(8)
+    clip_miters(strip, 1.0, 3.0, mut out)
+    let b = tight_box(out, svg.tf_identity())
+    assert out.cmds.len() == 5 && std.f64.abs(b.min_y + 3.0) < 1e-9 && std.f64.abs(b.min_x + b.max_x) < 1e-9
+    let whole = svg.path_buf_new(8)
+    clip_miters(strip, 1.0, 9.0, mut whole)
+    assert whole.is_empty()
 }
 
 test "a curve's box ends where it turns, not at its handles" {

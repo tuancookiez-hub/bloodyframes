@@ -26,26 +26,26 @@ priv struct ShapedGlyph {
 
 priv struct ShapeRun { list: Vec<ShapedGlyph>, joins: u64 }
 
-/// A lookup to apply, only to glyphs with one of `forms` unless that is 0.
+/// A lookup to apply, only to glyphs with one of `forms` unless that is 0. `pick` is which of several choices it takes, from 1.
 @derive(Copy)
-priv struct LookupUse { index: u64, forms: u64 }
+priv struct LookupUse { index: u64, forms: u64, pick: u64 }
 
 /// What a rule needs to know about the font. `sub` picks between `GSUB` and `GPOS`.
 @derive(Copy)
-priv struct RuleBook { table: u64, sub: bool }
+priv struct RuleBook { table: u64, sub: bool, pick: u64 = 1 }
 
 priv fn shape_plain(f: Font, s: str) -> Vec<ShapedGlyph> {
     let run: Vec<ShapedGlyph> = []
     let at: u64 = 0
     for cp in s.chars() { run.push(ShapedGlyph { id: 0, cp: cp.to_u64(), at }); at += utf8_len(cp.to_u64()) }
-    shape_run(f, move run, [], false, false)
+    shape_run(f, move run, [], plain_look(), false, false)
 }
 
 priv fn utf8_len(cp: u64) -> u64 { if cp < 0x80 { 1 } else if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 } }
 
-/// Shapes characters of one script and direction. The result is in drawing order, left to right.
-/// `spaced`: letter spacing is on, which switches optional ligatures off.
-priv fn shape_run(f: Font, move chars: Vec<ShapedGlyph>, axes: [f64], rtl: bool, spaced: bool) -> Vec<ShapedGlyph> {
+/// Shapes characters of one script and direction. The result is in drawing order, left to right. `st` says which features are on.
+/// With `standing` the letters stand in a line that runs down.
+priv fn shape_run(f: Font, move chars: Vec<ShapedGlyph>, axes: [f64], st: TextStyle, rtl: bool, standing: bool) -> Vec<ShapedGlyph> {
     let d = f.data.view_of()
     let script: u64 = 0
     let run = ShapeRun { list: move chars, joins: 0 }
@@ -56,25 +56,23 @@ priv fn shape_run(f: Font, move chars: Vec<ShapedGlyph>, axes: [f64], rtl: bool,
     }
     if script == 0x6172_6162 { join_letters(mut run.list) }
     if f.at.gsub != 0 {
-        let (uses, _kerns) = lookups_for(d, f.at.gsub, script, axes, true, spaced)
-        let book = RuleBook { table: f.at.gsub, sub: true }
-        for u in uses { apply_lookup(f, book, u, axes, mut run) }
-    }
-    for g in mut run.list { g.advance = advance_units(f, g.id, axes) }
-    let kerned = run.list.len() < 2
+        let (uses, _kerns) = lookups_for(d, f.at.gsub, script, axes, true, st, standing)
+        for u in uses { apply_lookup(f, RuleBook { table: f.at.gsub, sub: true, pick: u.pick }, u, axes, mut run) }
+    } else if f.at.morx != 0 && !rtl { apply_states(f, mut run) }
+    for g in mut run.list { g.advance = if standing { standing_room(f, g.id).0 } else { advance_units(f, g.id, axes) } }
+    let kerned = run.list.len() < 2 || feature_pick(TAG_KERN, false, st, standing) == 0
     if f.at.gpos != 0 {
-        let (uses, kerns) = lookups_for(d, f.at.gpos, script, axes, false, spaced)
-        let book = RuleBook { table: f.at.gpos, sub: false }
-        for u in uses { apply_lookup(f, book, u, axes, mut run) }
+        let (uses, kerns) = lookups_for(d, f.at.gpos, script, axes, false, st, standing)
+        for u in uses { apply_lookup(f, RuleBook { table: f.at.gpos, sub: false }, u, axes, mut run) }
         if kerns { kerned = true }
     }
     if !kerned && f.at.kern != 0 { old_kerning(d, f.at.kern, mut run.list) }
     for g in mut run.list { if g.kind == 3 || hidden(g) { g.advance = 0.0 } }
-    settle(move run.list, rtl)
+    settle(move run.list, rtl, standing)
 }
 
-/// Puts glyphs in drawing order and accents on their letters.
-priv fn settle(move list: Vec<ShapedGlyph>, rtl: bool) -> Vec<ShapedGlyph> {
+/// Puts glyphs in drawing order and accents on their letters. Where letters stand, the pen does not go the way of `dx`.
+priv fn settle(move list: Vec<ShapedGlyph>, rtl: bool, standing: bool) -> Vec<ShapedGlyph> {
     let n = list.len()
     let pens = Vec.filled<f64>(n, 0.0)
     let pen = 0.0
@@ -87,7 +85,7 @@ priv fn settle(move list: Vec<ShapedGlyph>, rtl: bool) -> Vec<ShapedGlyph> {
         let g = list[i]
         if g.holds == 0 { continue }
         let base = list[g.holds - 1]
-        list[i].dx = pens[g.holds - 1] + base.dx + g.dx - pens[i]
+        list[i].dx = base.dx + g.dx + (if standing { 0.0 } else { pens[g.holds - 1] - pens[i] })
         list[i].dy = base.dy + g.dy
     }
     if rtl { list.reverse() }
@@ -151,7 +149,10 @@ priv fn feature_forms(tag: u64) -> u64 {
     match tag { 0x6973_6F6C => 1, 0x6669_6E61 => 2, 0x6D65_6469 => 4, 0x696E_6974 => 8, _ => 0 }
 }
 
-priv fn feature_on(tag: u64, sub: bool, spaced: bool) -> bool {
+priv fn feature_on(tag: u64, sub: bool, spaced: bool, standing: bool) -> bool {
+    // Kerning is for letters side by side.
+    if tag == TAG_VERT { return sub && standing }
+    if tag == TAG_KERN && standing { return false }
     if !sub {
         // kern, mark, mkmk, dist, abvm, blwm
         return tag == 0x6B65_726E || tag == 0x6D61_726B || tag == 0x6D6B_6D6B || tag == 0x6469_7374 || tag == 0x6162_766D || tag == 0x626C_776D
@@ -162,20 +163,24 @@ priv fn feature_on(tag: u64, sub: bool, spaced: bool) -> bool {
     tag == 0x6363_6D70 || tag == 0x6C6F_636C || tag == 0x726C_6967 || tag == 0x7263_6C74 || tag == 0x7276_726E || feature_forms(tag) != 0
 }
 
-/// The lookups that are on for a script, in order, and whether kerning is among them.
-priv fn lookups_for(d: [u8], table: u64, script: u64, axes: [f64], sub: bool, spaced: bool) -> (Vec<LookupUse>, bool) {
-    let out: Vec<LookupUse> = []
+/// Where the features of a script are listed, or 0. One that the font does not know takes those for all scripts, then those for Latin.
+priv fn language_of(d: [u8], table: u64, script: u64) -> u64 {
     let scripts = table + u16_at(d, table + 4)
-    let found: u64 = 0
     for want in [script, 0x4446_4C54, 0x6C61_746E] {
         for i in 0..u16_at(d, scripts) {
-            if found == 0 && u32_at(d, scripts + 2 + i * 6) == want { found = scripts + u16_at(d, scripts + 6 + i * 6) }
+            if u32_at(d, scripts + 2 + i * 6) != want { continue }
+            let found = scripts + u16_at(d, scripts + 6 + i * 6)
+            return if u16_at(d, found) == 0 { 0 } else { found + u16_at(d, found) }
         }
     }
-    if found == 0 { return (out, false) }
-    let usual = u16_at(d, found)
-    if usual == 0 { return (out, false) }
-    let language = found + usual
+    0
+}
+
+/// The lookups that are on for a script, in order, and whether kerning is among them.
+priv fn lookups_for(d: [u8], table: u64, script: u64, axes: [f64], sub: bool, st: TextStyle, standing: bool) -> (Vec<LookupUse>, bool) {
+    let out: Vec<LookupUse> = []
+    let language = language_of(d, table, script)
+    if language == 0 { return (out, false) }
     let features = table + u16_at(d, table + 6)
     let swaps = feature_swaps(d, table, axes)
     let kerns = false
@@ -184,8 +189,9 @@ priv fn lookups_for(d: [u8], table: u64, script: u64, axes: [f64], sub: bool, sp
         let n = if i == 0 { required } else { u16_at(d, language + 4 + i * 2) }
         if n >= u16_at(d, features) { continue }
         let tag = u32_at(d, features + 2 + n * 6)
-        if i != 0 && !feature_on(tag, sub, spaced) { continue }
-        if tag == 0x6B65_726E { kerns = true }
+        let pick = if i == 0 { 1 } else { feature_pick(tag, sub, st, standing) }
+        if pick == 0 { continue }
+        if tag == TAG_KERN { kerns = true }
         let feature = features + u16_at(d, features + 6 + n * 6)
         for s in 0..(if swaps == 0 { 0 } else { u16_at(d, swaps + 4) }) {
             if u16_at(d, swaps + 6 + s * 6) == n { feature = swaps + u32_at(d, swaps + 8 + s * 6) }
@@ -195,7 +201,7 @@ priv fn lookups_for(d: [u8], table: u64, script: u64, axes: [f64], sub: bool, sp
             let forms = feature_forms(tag)
             let known = false
             for u in mut out { if u.index == index { known = true; u.forms = if u.forms == 0 || forms == 0 { 0 } else { u.forms | forms } } }
-            if !known { out.push(LookupUse { index, forms }) }
+            if !known { out.push(LookupUse { index, forms, pick }) }
         }
     }
     out.sort_by { a, b => a.index.cmp(b.index) }
@@ -322,19 +328,23 @@ priv fn apply_at(f: Font, book: RuleBook, n: u64, axes: [f64], i: u64, depth: u6
         let rule = kind
         if rule == (if book.sub { 7 } else { 9 }) { rule = u16_at(d, at + 2); at += u32_at(d, at + 4) }
         let first: u64 = if rule == (if book.sub { 5 } else { 7 }) { 1 } else if rule == (if book.sub { 6 } else { 8 }) { 2 } else { 0 }
-        let next = if first != 0 { context_rule(f, book, first == 2, at, flags, axes, i, depth, mut run) } else if book.sub { swap_rule(f, rule, at, flags, i, mut run) } else { place_rule(f, rule, at, flags, axes, i, mut run) }
+        let next = if first != 0 { context_rule(f, book, first == 2, at, flags, axes, i, depth, mut run) } else if book.sub { swap_rule(f, rule, at, flags, book.pick, i, mut run) } else { place_rule(f, rule, at, flags, axes, i, mut run) }
         if next != 0 { return next }
     }
     0
 }
 
-/// Single, multiple and ligature substitution.
-priv fn swap_rule(f: Font, rule: u64, at: u64, flags: u64, i: u64, mut run: ShapeRun) -> u64 {
+/// Single, multiple, alternate and ligature substitution. `pick` is which alternate, from 1.
+priv fn swap_rule(f: Font, rule: u64, at: u64, flags: u64, pick: u64, i: u64, mut run: ShapeRun) -> u64 {
     let d = f.data.view_of()
     let g = run.list[i]
     let .Some(place) = covered(d, at + u16_at(d, at + 2), g.id) else { return 0 }
-    if rule == 1 {
-        let id = if u16_at(d, at) == 1 { (g.id + u16_at(d, at + 4)) & 0xFFFF } else { u16_at(d, at + 6 + place * 2) }
+    if rule == 1 || rule == 3 {
+        let id = if rule == 3 {
+            let choices = at + u16_at(d, at + 6 + place * 2)
+            if pick == 0 || pick > u16_at(d, choices) { return 0 }
+            u16_at(d, choices + pick * 2)
+        } else if u16_at(d, at) == 1 { (g.id + u16_at(d, at + 4)) & 0xFFFF } else { u16_at(d, at + 6 + place * 2) }
         run.list[i].id = id
         run.list[i].kind = glyph_kind(f, id, g.cp)
         run.list[i].made = true

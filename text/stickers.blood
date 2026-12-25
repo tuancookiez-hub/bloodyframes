@@ -1,0 +1,258 @@
+/// Emoji and letters that a font keeps as pictures: Apple's (`sbix`), Google's (`CBDT`), and fonts with SVG inside (`SVG `). They can
+/// take 180 MB, so only those that a film shows are read.
+namespace bloodyframes
+
+/// The picture of a glyph is a file that starts at byte `from` of the font. Its lower left corner is at (`x`, `y`) from the glyph's
+/// origin, y up, where `size` pixels make an em. SVG has no pixels: `wide` is 0, and `size` is the units of the font.
+@derive(Copy)
+priv struct Sticker { from: u64, wide: u64, high: u64, x: f64, y: f64, size: f64 }
+
+@derive(Copy, Eq)
+priv enum StickerKind { Apple, Google, Drawn }
+
+/// The pictures of the font file `path`: Apple's largest set starts at `at`, Google's table does, or the list of SVG documents, which is
+/// `list` as well.
+priv struct StickerBook {
+    path: str, kind: StickerKind, at: u64, size: f64 = 0.0, list: Vec<u8> = [],
+    have: Map<u64, Sticker> = Map.new(), missing: Set<u64> = Set.new(),
+    /// What was read, by where it starts: one SVG document can hold many glyphs.
+    files: Map<u64, Vec<u8>> = Map.new(),
+}
+
+/// Where the pictures of face `n` of the font file `path` are. Nothing for other fonts, and for those that have `COLR` colours too.
+priv fn sticker_book(path: str, n: u64) -> Option<StickerBook> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let start = face_start(std.sys.Fs.read_exact_at(fd, 0, 16 + n * 4)?.view_of(), n)
+    let tables = file_tables(fd, start)?
+    let (apple, apple_size) = find_table(tables.view_of(), 0, "sbix")
+    if apple_size >= 12 {
+        let sets = std.num.min<u64>(u32_at(std.sys.Fs.read_exact_at(fd, apple, 8)?.view_of(), 4), 64)
+        let list = std.sys.Fs.read_exact_at(fd, apple + 8, sets * 4)?
+        let best = StickerBook { path: path.clone(), kind: .Apple, at: 0 }
+        for i in 0..sets {
+            let from = apple + u32_at(list.view_of(), i * 4)
+            let em = u16_at(std.sys.Fs.read_exact_at(fd, from, 4)?.view_of(), 0).to_f64()
+            if em > best.size { best.at = from; best.size = em }
+        }
+        return if best.size > 0.0 { .Some(best) } else { .None }
+    }
+    if find_table(tables.view_of(), 0, "COLR").1 > 0 { return .None }
+    let (drawn, drawn_size) = find_table(tables.view_of(), 0, "SVG ")
+    if drawn_size >= 12 {
+        let at = drawn + u32_at(std.sys.Fs.read_exact_at(fd, drawn, 10)?.view_of(), 2)
+        let count = u16_at(std.sys.Fs.read_exact_at(fd, at, 2)?.view_of(), 0)
+        return .Some(StickerBook { path: path.clone(), kind: .Drawn, at, list: std.sys.Fs.read_exact_at(fd, at, 2 + count * 12)? })
+    }
+    let (google, google_size) = find_table(tables.view_of(), 0, "CBDT")
+    if google_size > 4 && find_table(tables.view_of(), 0, "CBLC").1 > 8 { .Some(StickerBook { path: path.clone(), kind: .Google, at: google }) } else { .None }
+}
+
+priv fn has_drawings(f: Font) -> bool { if f.stickers is .Some(b) { b.kind is .Drawn } else { false } }
+
+/// Reads the pictures of everything in `text` that are not here yet. `text` may be markup.
+priv fn find_stickers(mut f: Fonts, text: str) needs { std.sys.Fs } {
+    // Which font draws what depends on the style, so every font with pictures is asked.
+    let looks: Vec<TextStyle> = [plain_look()]
+    for font in f.list { if font.stickers.is_some() && font.face.names.len() > 0 { for l in f.looks { looks.push(TextStyle { family: "'${font.face.names[0]}'", ..l.clone() }) } } }
+    for part in new_stickers(f, text) {
+        if !f.sought.insert(part.clone()) { continue }
+        for look in looks { for g in f.shape(look, part) { need_sticker(mut f, g.font, g.id) } }
+    }
+}
+
+/// What in `text` may be a picture and was not looked for before. Nothing when no open font has any.
+priv fn new_stickers(f: Fonts, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !f.list.any({ font => font.stickers.is_some() }) { return out }
+    let whole = if text.contains("&#") { numbers_spelled(text) } else { text.clone() }
+    let b: [u8] = whole
+    // In a font with SVG inside every letter can be one, and the letters beside it can change which.
+    if f.list.any({ font => has_drawings(font) }) {
+        for part in whole.split(">") {
+            let words = part.split("<")[0].trim()
+            if words == "" || f.sought.contains(words) { continue }
+            let at: u64 = 0
+            while at < words.len() { let next = std.text.next_grapheme(words, at); let one = words[at..next].clone(); at = next; if !f.sought.contains(one) && !out.contains(one) { out.push(one) } }
+            out.push(words)
+        }
+    }
+    let at: u64 = 0
+    while at < b.len {
+        // Of emoji all have a character beyond plain letters. A digit is one when a keycap follows.
+        if b[at] < 128u8 && (at + 1 >= b.len || b[at + 1] < 128u8) { at += 1; continue }
+        let next = std.text.next_grapheme(whole, at)
+        let part = whole[at..next].clone()
+        at = next
+        if !f.sought.contains(part) { out.push(part) }
+    }
+    out
+}
+
+/// `text` with `&#128640;` and the like turned into their characters.
+priv fn numbers_spelled(text: str) -> str {
+    let out = ""
+    let parts = text.split("&#")
+    for i in 0..parts.len() {
+        let end = parts[i].find(";") ?? 0
+        let cp = if i > 0 && end > 0 { numbered_char("#${parts[i]}", 0) } else { 0 }
+        if cp == 0 { out.push(parts[i]) } else { std.text.push_scalar(mut out, cp.to_u32()); out.push(parts[i][end + 1..parts[i].len()]) }
+    }
+    out
+}
+
+priv fn need_sticker(mut f: Fonts, font: u64, glyph: u64) needs { std.sys.Fs } {
+    // Out of the font while it changes.
+    let book = std.mem.take(mut f.list[font].stickers)
+    let .Some(b) = move book else { return }
+    if !b.have.contains(glyph) && !b.missing.contains(glyph) {
+        let found = read_sticker(f.list[font], mut b, glyph, 0) catch { std.sys.IoError { .. } => .None }
+        if found is .Some(s) { b.have.insert(glyph, s) } else { let _ = b.missing.insert(glyph) }
+    }
+    f.list[font].stickers = .Some(move b)
+}
+
+/// Finds the picture of a glyph and reads its file, unless that is here.
+priv fn read_sticker(f: Font, mut b: StickerBook, glyph: u64, hops: u64) -> Option<Sticker> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if glyph >= f.glyphs || hops > 4 { return .None }
+    let fd = std.sys.Fs.open(b.path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let s = Sticker { from: 0, wide: 0, high: 0, x: 0.0, y: 0.0, size: b.size }
+    let (size, hangs): (u64, bool) = (0, false)
+    match b.kind {
+        .Apple => {
+            let place = std.sys.Fs.read_exact_at(fd, b.at + 4 + glyph * 4, 8)?
+            let (from, to) = (u32_at(place.view_of(), 0), u32_at(place.view_of(), 4))
+            if to < from + 10 { return .None }
+            let head = std.sys.Fs.read_exact_at(fd, b.at + from, 10)?
+            let d = head.view_of()
+            // "dupe": the same picture as another glyph.
+            if u32_at(d, 4) == 0x6475_7065 { return read_sticker(f, mut b, u16_at(d, 8), hops + 1)? }
+            // Measured from the corner of the outline, which these fonts keep for the size of the glyph.
+            let (left, low) = outline_corner(f, glyph)
+            s = Sticker { from: b.at + from + 8, x: i16_at(d, 0).to_f64() + left * b.size / f.units, y: i16_at(d, 2).to_f64() + low * b.size / f.units, ..s }
+            size = to - from - 8
+        }
+        .Google => {
+            let list = table_view(f.data.view_of(), 0, "CBLC")
+            let set = largest_set(list)
+            let .Some((from, format, shared)) = place_in_set(list, set, glyph) else { return .None }
+            let before: u64 = match format { 17 => 5, 18 => 8, 19 => 0, _ => { return .None } }
+            let head = std.sys.Fs.read_exact_at(fd, b.at + from, before + 4)?
+            // Its measures are in front of the picture, or once for all glyphs of the same size.
+            let (left, top) = if before == 0 { (i8_at(list, shared + 2), i8_at(list, shared + 3)) } else { (i8_at(head.view_of(), 2), i8_at(head.view_of(), 3)) }
+            s = Sticker { from: b.at + from + before + 4, x: left.to_f64(), y: top.to_f64(), size: big_endian(list, set + 45, 1).to_f64(), ..s }
+            hangs = true
+            size = u32_at(head.view_of(), before)
+        }
+        .Drawn => {
+            let list = b.list.view_of()
+            for i in 0..u16_at(list, 0) {
+                let e = 2 + i * 12
+                if glyph >= u16_at(list, e) && glyph <= u16_at(list, e + 2) { s = Sticker { from: b.at + u32_at(list, e + 4), size: f.units, ..s }; size = u32_at(list, e + 8); break }
+            }
+        }
+    }
+    if size == 0 || size > 0x400_0000 || s.size <= 0.0 { return .None }
+    if !b.files.contains(s.from) {
+        let file = std.sys.Fs.read_exact_at(fd, s.from, size)?
+        // SVG may be packed.
+        if u16_at(file.view_of(), 0) == 0x1F8B { let plain: Option<Vec<u8>> = try std.compress.gzip.decompress(file, 0x800_0000); if move plain is .Some(text) { file = text } }
+        b.files.insert(s.from, file)
+    }
+    if b.kind is .Drawn { return .Some(s) }
+    let .Some(file) = b.files.get_view(s.from) else { return .None }
+    // Only PNG says how large it is in the same place each time, and nothing else is common here.
+    if u32_at(file.view_of(), 0) != 0x8950_4E47 { return .None }
+    s.wide = u32_at(file.view_of(), 16)
+    s.high = u32_at(file.view_of(), 20)
+    if hangs { s.y -= s.high.to_f64() }
+    if s.wide == 0 || s.high == 0 { .None } else { .Some(s) }
+}
+
+/// The left and the lower side of a glyph's outline in font units, both 0 without one.
+priv fn outline_corner(f: Font, glyph: u64) -> (f64, f64) {
+    if f.at.glyf == 0 || f.at.loca == 0 { return (0.0, 0.0) }
+    let d = f.data.view_of()
+    let (from, to) = if f.long_loca { (u32_at(d, f.at.loca + glyph * 4), u32_at(d, f.at.loca + glyph * 4 + 4)) } else { (u16_at(d, f.at.loca + glyph * 2) * 2, u16_at(d, f.at.loca + glyph * 2 + 2) * 2) }
+    if to < from + 10 { (0.0, 0.0) } else { (i16_at(d, f.at.glyf + from + 2).to_f64(), i16_at(d, f.at.glyf + from + 4).to_f64()) }
+}
+
+/// Where `CBLC` describes the set with the most pixels.
+priv fn largest_set(d: [u8]) -> u64 {
+    let best: u64 = 8
+    for i in 0..std.num.min<u64>(u32_at(d, 4), d.len / 48) { if big_endian(d, 8 + i * 48 + 45, 1) > big_endian(d, best + 45, 1) { best = 8 + i * 48 } }
+    best
+}
+
+/// Where the picture of a glyph is in `CBDT`, how it is written there, and where `CBLC` has its measures if they are not with it.
+priv fn place_in_set(d: [u8], set: u64, glyph: u64) -> Option<(u64, u64, u64)> {
+    let list = u32_at(d, set)
+    for i in 0..std.num.min<u64>(u32_at(d, set + 8), d.len / 8) {
+        let (first, last) = (u16_at(d, list + i * 8), u16_at(d, list + i * 8 + 2))
+        if glyph < first || glyph > last { continue }
+        let t = list + u32_at(d, list + i * 8 + 4)
+        let (n, start, format) = (glyph - first, u32_at(d, t + 4), u16_at(d, t + 2))
+        match u16_at(d, t) {
+            1 => { if u32_at(d, t + 12 + n * 4) > u32_at(d, t + 8 + n * 4) { return .Some((start + u32_at(d, t + 8 + n * 4), format, 0)) } }
+            2 => { return .Some((start + n * u32_at(d, t + 8), format, t + 12)) }
+            3 => { if u16_at(d, t + 10 + n * 2) > u16_at(d, t + 8 + n * 2) { return .Some((start + u16_at(d, t + 8 + n * 2), format, 0)) } }
+            4 => { for k in 0..std.num.min<u64>(u32_at(d, t + 8), d.len / 4) { if u16_at(d, t + 12 + k * 4) == glyph { return .Some((start + u16_at(d, t + 14 + k * 4), format, 0)) } } }
+            5 => { for k in 0..std.num.min<u64>(u32_at(d, t + 20), d.len / 2) { if u16_at(d, t + 24 + k * 2) == glyph { return .Some((start + k * u32_at(d, t + 8), format, t + 12)) } } }
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// The picture of a glyph as a layer with its origin at (`x`, `y`), or nothing.
+priv fn sticker_layer(f: Font, st: TextStyle, g: Glyph, x: f64, y: f64) -> Option<GlyphLayer> {
+    let .Some(b) = f.stickers else { return .None }
+    let .Some(s) = b.have.get_view(g.id) else { return .None }
+    let place = glyph_place(g, st.size * g.scale / s.size, x, y)
+    let (left, top) = (s.x, s.y + s.high.to_f64())
+    // From its pixels, y down, to the drawing.
+    let view = svg.Transform { a: place.xx, b: place.xy, c: -place.yx, d: -place.yy, e: place_x(place, left, top), f: place_y(place, left, top) }
+    let path = svg.path_buf_new(5)
+    if s.wide > 0 {
+        let box = svg.path_buf_new(5)
+        svg.build_rect_path(mut box, 0.0, 0.0, s.wide.to_f64(), s.high.to_f64(), 0.0, 0.0)
+        add_placed(box, view, mut path)
+    }
+    .Some(GlyphLayer { path, ink: .Picture, color: svg.rgba_black(), stops: [], spread: .Pad, view, fx: 0.0, fy: 0.0, fr: 0.0, sticker: .Some((g.font, g.id)) })
+}
+
+/// Draws the picture of a glyph.
+priv fn paint_sticker(mut p: Painter, d: Doc, s: Style, c: ColoredPart, path: svg.PathBuf) {
+    let .Some((font, glyph)) = c.part.sticker else { return }
+    let .Some(b) = d.fonts.list[font].stickers else { return }
+    let .Some(k) = b.have.get_view(glyph) else { return }
+    let name = "letter ${k.from} of ${b.path}"
+    if !p.has_picture(name) { if b.files.get_view(k.from) is .Some(file) { let _ = keep_file(mut p, name, file) } }
+    if b.kind is .Drawn { paint_drawn_letter(mut p, d, s, svg.tf_mul(svg.tf_mul(s.view, c.place), c.part.view), name, glyph, k.size); return }
+    let at = p.album.names.lookup(name) ?? { return }
+    let .Some(inv) = svg.tf_mul(svg.tf_mul(s.view, c.place), c.part.view).invert() else { return }
+    let shade = add_shade(mut p, Shade { kind: .Picture, inv, picture: at, smooth: true })
+    fill_as(mut p, path, .NonZero, byte_of(s.fill_opacity).to_u32() << 24u32, .Shade, shade, false)
+}
+
+/// Draws the element `glyphN` of an SVG document inside a font, `em` units to an em. What it leaves open has the colour of the text.
+priv fn paint_drawn_letter(mut p: Painter, d: Doc, s: Style, view: svg.Transform, name: str, glyph: u64, em: f64) {
+    if s.hops > 24 { return }
+    // Out of the album while it is drawn, as every drawing is.
+    let drawing = p.album.drawings.remove(name)
+    if drawing is .Some(t) {
+        // Letters with a texture have a picture of their own inside.
+        for inside in t.pictures() { if inside.starts_with("data:") && !p.has_picture(inside) { if data_bytes(inside) is .Some(file) { let _ = keep_file(mut p, inside, file) } } }
+        let style = first_style(em, em)
+        style.view = view
+        style.hops = s.hops + 1
+        if s.fill is .Color(ink) { style.color = ink; style.fill = s.fill; style.outer_fill = s.fill }
+        let sub = Doc { t, fonts: d.fonts }
+        let (root, _own) = styled(sub, t.nodes[0], style)
+        let body = in_viewport(t.nodes[0], root, 0.0, 0.0, em, em)
+        let at = t.ids.lookup("glyph$glyph") ?? NOWHERE
+        if at == 0 { for n in t.nodes[0].children { draw_node(mut p, sub, n, body) } } else if at != NOWHERE { draw_node(mut p, sub, at, body) }
+    }
+    if move drawing is .Some(t) { p.album.drawings.insert(name.clone(), t) }
+}

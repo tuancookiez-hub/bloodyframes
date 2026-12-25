@@ -68,6 +68,19 @@ pub fn ModelInfo.bounds(m: ModelInfo) -> Bounds { Bounds { min: point_in(m.min),
 
 priv fn no_model(file: str) -> str { let f = std.text.ascii_lower_str(file); if f.ends_with(".glb") || f.ends_with(".gltf") { "" } else { "$file is not a .glb or .gltf file. STL and OBJ files are shapes: bf3.Geometry.stl(file), bf3.Geometry.obj(file)" } }
 
+/// The box around a node and all that is in it, as they are drawn now, in the space of the scene. Lamps, particles and what is hidden do
+/// not count.
+pub fn Scene.bounds(s: Scene, node: u64) -> Bounds needs { bf.Renderer } {
+    let w = Writer { plain: true }
+    w.camera(Camera {}, 1.0)
+    w.surroundings(Scene {})
+    let up = s.nodes[node].inside
+    w.node(s, w.kids_of(s), node, if up > 0 { placement_in(s, up - 1) } else { still() })
+    if !w.out.contains(" M ") && !w.out.contains(" G ") { w.fault("${w.here} has nothing in it that has a size") }
+    w.mark(".")
+    bounds_told("around", "1 1 1 1 0 0${w.told(1)}", w.wrong)
+}
+
 /// Where a part of a model is in the scene now, with the clips it plays.
 pub fn Scene.part_position(s: Scene, node: u64, part: str) -> Vec3 needs { bf.Renderer } {
     let w = Writer {}
@@ -86,6 +99,8 @@ priv struct Writer {
     here: str = "A node",
     geometries: Vec<str> = [], textures: Vec<str> = [], copies: Vec<str> = [], materials: Vec<str> = [],
     lamps: u64 = 0, shadows: u64 = 0,
+    /// Only places matter: every material is the same one.
+    plain: bool = false,
 }
 
 /// The place of `text` in `list`, where it is only once.
@@ -140,7 +155,10 @@ priv fn head_of(w: Writer, f: bf.Frame, v: View, moments: u64) -> Writer {
 priv fn Writer.address(w: Writer, f: bf.Frame, v: View, moments: u64) -> str needs { bf.Renderer } {
     let head = head_of(w, f, v, moments)
     if head.wrong != "" { bf.stop(head.wrong) }
-    let out = "bf-3d:${head.out}"
+    "bf-3d:${head.out}${w.told(moments)}"
+}
+priv fn Writer.told(w: Writer, moments: u64) -> str {
+    let out = ""
     push_list(mut out, w.geometries)
     push_list(mut out, w.textures)
     push_list(mut out, w.copies)
@@ -157,17 +175,21 @@ priv fn push_moment(mut w: Writer, s: Scene, c: Camera, aspect: f64) {
     w.shadows = 0
     w.camera(c, aspect)
     w.surroundings(s)
-    let kids: Vec<Vec<u64>> = [[] for _ in s.nodes]
-    let first: Vec<u64> = []
-    for i in 0..s.nodes.len() {
-        let up = s.nodes[i].inside
-        if up == 0 { first.push(i) }
-        else if up <= i { kids[up - 1].push(i) }
-        else { w.fault("Node $i was put into node ${up - 1}, which is not in the scene. `add_to` takes the number that `add` gave for the same scene") }
-    }
-    for i in first { w.node(s, kids, i, Placement { turn: Rotation {}, at: ZERO }) }
+    let kids = w.kids_of(s)
+    for i in 0..s.nodes.len() { if s.nodes[i].inside == 0 { w.node(s, kids, i, still()) } }
     w.mark(".")
 }
+/// The nodes inside each node.
+priv fn Writer.kids_of(mut w: Writer, s: Scene) -> Vec<Vec<u64>> {
+    let kids: Vec<Vec<u64>> = [[] for _ in s.nodes]
+    for i in 0..s.nodes.len() {
+        let up = s.nodes[i].inside
+        if up > i { w.fault("Node $i was put into node ${up - 1}, which is not in the scene. `add_to` takes the number that `add` gave for the same scene") }
+        else if up > 0 { kids[up - 1].push(i) }
+    }
+    kids
+}
+priv fn still() -> Placement { Placement { turn: Rotation {}, at: ZERO } }
 
 priv fn Writer.camera(mut w: Writer, c: Camera, aspect: f64) {
     w.here = "The camera"
@@ -248,11 +270,13 @@ priv fn Writer.surroundings(mut w: Writer, s: Scene) {
 
 priv fn Writer.node(mut w: Writer, s: Scene, kids: Vec<Vec<u64>>, i: u64, outer: Placement) {
     let n = s.nodes[i]
+    if n.wrong != "" { w.fault(n.wrong) }
     if !n.visible { return }
     w.here = if n.name == "" { "Node $i" } else { "\"${n.name}\"" }
     let at = nested(placement_of(n), outer)
     if !(n.position.x + n.position.y + n.position.z + n.scale.x + n.scale.y + n.scale.z).is_finite() { w.point(n.position, "position"); w.point(n.scale, "scale") }
-    if n.geometry.text != "" { w.mesh(n, at) }
+    if n.inner.len() > 0 { w.fault("${w.here} is a scene that was not put in with `scene.add`") }
+    if n.geometry.text != "" { w.mesh(s, n, at) }
     if n.light.kind is .None {} else { w.lamp(n.light, at) }
     if n.model != "" {
         w.mark("G")
@@ -277,8 +301,10 @@ priv fn Writer.node(mut w: Writer, s: Scene, kids: Vec<Vec<u64>>, i: u64, outer:
     for k in kids[i] { w.node(s, kids, k, at) }
 }
 
-priv fn Writer.mesh(mut w: Writer, n: Node, at: Placement) {
+priv fn Writer.mesh(mut w: Writer, s: Scene, n: Node, at: Placement) {
     if n.geometry.wrong != "" { w.fault("${w.here}: ${n.geometry.wrong}") }
+    if n.bones.len() > 0 && n.geometry.bones == 0 { w.fault("${w.here} is bound to bones, but its shape does not say what they pull. Give its bf3.Triangles `bones` and `weights`") }
+    if n.bones.len() > 0 && n.geometry.bones > n.bones.len() { w.fault("${w.here}: its shape has a bone ${n.geometry.bones - 1}, but it is bound to ${n.bones.len()}, counted from 0") }
     if n.material.shading is .FromFile { w.fault("${w.here}: only a model has the materials of a file. Give the mesh one, such as bf3.Material.standard(color)") }
     w.mark("M")
     w.put(index_in(mut w.geometries, n.geometry.text.clone()), "")
@@ -298,6 +324,8 @@ priv fn Writer.mesh(mut w: Writer, n: Node, at: Placement) {
     } else { w.mark("-1") }
     w.put(n.morph.len().to_f64(), "")
     for v in n.morph { w.put(v, "morph") }
+    w.put(n.bones.len().to_f64(), "")
+    for b in n.bones { w.placement(nested(b.back, placement_in(s, b.node))) }
 }
 priv fn Writer.copied(mut w: Writer, mut text: str, v: f64) {
     if !v.is_finite() { w.fault("${w.here}: a place of its instances has $v, it must be a number"); return }
@@ -307,6 +335,7 @@ priv fn Writer.copied(mut w: Writer, mut text: str, v: f64) {
 
 /// The number of a material, or -1 for those of a model's file.
 priv fn Writer.material(mut w: Writer, m: Material) -> f64 {
+    if w.plain { w.plain = false; let n = w.material(Material {}); w.plain = true; return n }
     let before = std.mem.replace(mut w.out, "")
     w.mark(match m.shading { .Standard => "0", .Unlit => "1", .ShadowCatcher => "2", .Normals => "3", .FromFile => { w.out = move before; return -1.0 } })
     w.color(m.color, "the color of its material")
@@ -336,6 +365,7 @@ priv fn Writer.material(mut w: Writer, m: Material) -> f64 {
 }
 priv fn Writer.texture(mut w: Writer, t: Texture, kind: str) {
     if t.source == "" { w.mark("-1"); return }
+    if t.wrong != "" { w.fault("${w.here}: ${t.wrong}") }
     w.put(index_in(mut w.textures, "$kind${t.source}"), "")
     for v in [t.repeat.x, t.repeat.y, t.offset.x, t.offset.y] { w.put(v, "repeat or offset of a texture") }
 }

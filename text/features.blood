@@ -1,0 +1,133 @@
+/// Features of a font and axes of a variable one, by the four letters that name them: `'smcp' 1`, `'GRAD' 80`. The short names of
+/// CSS, such as `font-variant` and `font-kerning`, stand for features. Small capitals are made where a font has none.
+namespace bloodyframes
+
+/// `tag` is the name as fonts keep it, four letters in one number. A feature is 0 for off, 1 for on or the number of a choice.
+@derive(Copy, Eq)
+pub struct FontSetting { pub tag: u64, pub value: f64 }
+
+priv const TAG_SMCP: u64 = 0x736D_6370
+priv const TAG_C2SC: u64 = 0x6332_7363
+priv const TAG_KERN: u64 = 0x6B65_726E
+priv const TAG_VERT: u64 = 0x7665_7274
+
+/// How large small capitals are that are made of large ones, as in browsers.
+priv const SMALL_CAPS: f64 = 0.7
+
+/// Reads `'GRAD' 80, 'wdth' 75`. A name alone is 1, as is `on`, and `off` is 0. Of two with one name the last counts.
+pub fn settings_of(v: str) -> Vec<FontSetting> {
+    let out: Vec<FontSetting> = []
+    for part in v.split(",") {
+        let words = part.replace("\"", "").replace("'", "").split_whitespace()
+        if words.len() == 0 || words[0].len() != 4 { continue }
+        let value = if words.len() < 2 || words[1] == "on" { 1.0 } else if words[1] == "off" { 0.0 } else { std.num.parse_f64(words[1]) ?? continue }
+        // No font goes that far, and what is no number is not smaller either.
+        if !(std.f64.abs(value) < 1e6) { continue }
+        let name = std.bytes.of_str(words[0])
+        out.push(FontSetting { tag: u32_at(name.view_of(), 0), value })
+    }
+    out
+}
+
+priv fn setting(list: Vec<FontSetting>, tag: u64) -> Option<f64> {
+    let out: Option<f64> = .None
+    for s in list { if s.tag == tag { out = .Some(s.value) } }
+    out
+}
+
+/// The settings of `first` and then those of `second`, which win.
+priv fn both_lists(first: Vec<FontSetting>, second: Vec<FontSetting>) -> Vec<FontSetting> {
+    let out = first.clone()
+    for s in second { out.push(s) }
+    out
+}
+
+/// Changes `list` by `font-variant`, one of its longer names or `font-kerning`. Each takes back what the same name said further out.
+priv fn set_variant(name: str, v: str, mut list: Vec<FontSetting>) {
+    let own = settings_of(match name {
+        "font-kerning" => "kern"
+        "font-variant-caps" => "smcp,c2sc,unic,titl"
+        "font-variant-numeric" => "tnum,pnum,onum,lnum,frac,afrc,ordn,zero"
+        "font-variant-ligatures" => "liga,clig,dlig,hlig,calt"
+        _ => "smcp,c2sc,unic,titl,tnum,pnum,onum,lnum,frac,afrc,ordn,zero,liga,clig,dlig,hlig,calt"
+    })
+    list.retain { s => !own.any({ o => o.tag == s.tag }) }
+    for word in v.split_whitespace() {
+        let more = match word {
+            "small-caps" | "petite-caps" => "smcp"
+            "all-small-caps" | "all-petite-caps" => "smcp,c2sc"
+            "unicase" => "unic"
+            "titling-caps" => "titl"
+            "tabular-nums" => "tnum"
+            "proportional-nums" => "pnum"
+            "oldstyle-nums" => "onum"
+            "lining-nums" => "lnum"
+            "diagonal-fractions" => "frac"
+            "stacked-fractions" => "afrc"
+            "ordinal" => "ordn"
+            "slashed-zero" => "zero"
+            "discretionary-ligatures" => "dlig"
+            "historical-ligatures" => "hlig"
+            "no-common-ligatures" => "liga 0,clig 0"
+            "no-contextual" => "calt 0"
+            "none" => if name == "font-kerning" { "kern 0" } else { "liga 0,clig 0,calt 0" }
+            _ => ""
+        }
+        for s in settings_of(more) { list.push(s) }
+    }
+}
+
+/// 0 when a feature is off, else which of its choices is taken. What the style says wins over what is usual.
+priv fn feature_pick(tag: u64, sub: bool, st: TextStyle, standing: bool) -> u64 {
+    if setting(st.features, tag) is .Some(v) { return if v > 0.0 { v.to_u64() } else { 0 } }
+    if feature_on(tag, sub, st.spacing != 0.0, standing) { 1 } else { 0 }
+}
+
+/// Whether a font swaps glyphs by the feature `tag` in a script.
+priv fn has_feature(f: Font, script: u64, tag: u64) -> bool {
+    if f.at.gsub == 0 { return false }
+    let d = f.data.view_of()
+    let language = language_of(d, f.at.gsub, script)
+    if language == 0 { return false }
+    let features = f.at.gsub + u16_at(d, f.at.gsub + 6)
+    for i in 0..u16_at(d, language + 4) {
+        let n = u16_at(d, language + 6 + i * 2)
+        if n < u16_at(d, features) && u32_at(d, features + 2 + n * 6) == tag { return true }
+    }
+    false
+}
+
+/// Characters of one size. `scale` is 1 for the size that was asked for.
+priv struct SizedChars { chars: Vec<ShapedGlyph>, scale: f64 }
+
+/// A piece of text as it is shaped: whole, or cut where made small capitals begin and end.
+priv fn sized_parts(font: Font, piece: TextPiece, st: TextStyle) -> Vec<SizedChars> {
+    let (small, all) = (feature_pick(TAG_SMCP, true, st, false) != 0, feature_pick(TAG_C2SC, true, st, false) != 0)
+    if !(small || all) || piece.level % 2 == 1 || has_feature(font, piece.script, if small { TAG_SMCP } else { TAG_C2SC }) { return [SizedChars { chars: piece.chars.clone(), scale: 1.0 }] }
+    let out: Vec<SizedChars> = []
+    for c in piece.chars {
+        let own = std.text.from_scalar(c.cp.to_u32())
+        let large = std.text.upper(own)
+        let n = out.len()
+        // An accent goes with its letter.
+        let scale = if n > 0 && cells(c.cp) == 0 { out[n - 1].scale } else if if large != own { small } else { all } { SMALL_CAPS } else { 1.0 }
+        if n == 0 || out[n - 1].scale != scale { out.push(SizedChars { chars: [], scale }) }
+        let last = out.len() - 1
+        if small && large != own { for each in large.chars() { out[last].chars.push(ShapedGlyph { cp: each.to_u64(), ..c }) } } else { out[last].chars.push(c) }
+    }
+    out
+}
+
+test "settings are read as CSS writes them, and short names stand for features" {
+    let read = settings_of("'GRAD' 80, \"wdth\" 75.5,'smcp' ,'kern' off , normal, 'bad' 1, 'liga' x, 'salt' 1e300, 'zero' nan")
+    assert [s.value for s in read] == [80.0, 75.5, 1.0, 0.0] && read[0].tag == 0x4752_4144
+    assert settings_of("normal").len() == 0
+    let list: Vec<FontSetting> = []
+    set_variant("font-variant", "small-caps tabular-nums", mut list)
+    set_variant("font-kerning", "none", mut list)
+    set_variant("font-variant-caps", "normal", mut list)
+    assert setting(list, TAG_SMCP) is .None && setting(list, TAG_KERN) == .Some(0.0) && setting(list, 0x746E_756D) == .Some(1.0)
+    set_variant("font-variant", "normal", mut list)
+    set_variant("font-kerning", "auto", mut list)
+    assert list.len() == 0
+}

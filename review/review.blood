@@ -1,0 +1,145 @@
+/// Comments on a film, written while looking at it: what the preview window and the page in the browser have in common.
+/// Each one is told as a line of JSON, for an agent that reads along, or in words for a person.
+namespace bloodyframes
+
+/// Something drawn on the picture, in pixels of the film from the top left: two corners of a box, or the points of a line.
+@derive(Eq, Show)
+priv struct ReviewMark { boxed: bool, points: Vec<(u64, u64)> }
+
+/// `anchor` is where the comment was started, `image` the file with the marked picture, or nothing.
+priv struct Review { id: u64, text: str, frame: u64, anchor: (u64, u64), marks: Vec<ReviewMark>, image: str }
+
+/// The most numbers one line drawn by hand may have.
+priv const REVIEW_NUMBERS: u64 = 4096
+
+/// Marks as the window and the page write them, one to a line: `box X Y X Y` or `line X Y X Y ...`. Nothing else is taken.
+priv fn review_marks(text: str, info: SceneInfo) -> Vec<ReviewMark> {
+    let out: Vec<ReviewMark> = []
+    for l in text.lines() {
+        let words = l.trim().split(" ")
+        let boxed = words[0] == "box"
+        if !boxed && words[0] != "line" { continue }
+        if words.len() % 2 == 0 || words.len() < 5 || words.len() > REVIEW_NUMBERS || (boxed && words.len() != 5) { continue }
+        let points: Vec<(u64, u64)> = []
+        let n: u64 = 1
+        while n < words.len() {
+            let (x, y) = (std.num.parse_f64(words[n]) ?? -1.0, std.num.parse_f64(words[n + 1]) ?? -1.0)
+            points.push((std.f64.clamp(x, 0.0, info.width.to_f64() - 1.0).to_u64(), std.f64.clamp(y, 0.0, info.height.to_f64() - 1.0).to_u64()))
+            n += 2
+        }
+        out.push(ReviewMark { boxed, points })
+    }
+    out
+}
+
+/// The left, top, width and height of a mark. No side is shorter than a pixel.
+priv fn review_bounds(m: ReviewMark) -> (u64, u64, u64, u64) {
+    let (left, top) = m.points[0]
+    let (right, bottom) = (left, top)
+    for (x, y) in m.points {
+        left = std.num.min(left, x); right = std.num.max(right, x)
+        top = std.num.min(top, y); bottom = std.num.max(bottom, y)
+    }
+    (left, top, std.num.max<u64>(right - left, 1), std.num.max<u64>(bottom - top, 1))
+}
+
+/// The comment as one line of JSON. `film` is the name of the scene.
+priv fn review_json(c: Review, film: str, info: SceneInfo, times: SceneTimeline) -> str {
+    let image = if c.image == "" { "" } else { "\"image_path\":${std.json.encode(c.image)}," }
+    let scenes = ""
+    for n in 0..times.scenes.len() {
+        let s = times.scenes[n]
+        if c.frame < s.start || c.frame >= s.end { continue }
+        scenes.push("${if scenes == "" { "" } else { "," }}{\"name\":${std.json.encode(s.name)},\"index\":$n,\"local_frame\":${c.frame - s.start}}")
+    }
+    let marks = ""
+    for m in c.marks {
+        let (x, y, wide, high) = review_bounds(m)
+        let place = "\"x\":$x,\"y\":$y,\"width\":$wide,\"height\":$high"
+        marks.push(if marks == "" { "" } else { "," })
+        marks.push(if m.boxed { "{\"type\":\"rect\",$place}" } else { "{\"type\":\"stroke\",\"bounds\":{$place}}" })
+    }
+    let (ax, ay) = c.anchor
+    "{\"event\":\"bloodyframes.review\",\"text\":${std.json.encode(c.text)},\"frame\":${c.frame},$image\"id\":${c.id},\"video\":${std.json.encode(film)},\"scenes\":[$scenes],\"timecode\":\"${review_timecode(c.frame, info.fps)}\",\"fps\":${info.fps},\"seconds\":${std.text.fmt_f64_fixed(c.frame.to_f64() / info.fps.to_f64(), 3)},\"width\":${info.width},\"height\":${info.height},\"coordinates\":\"video_pixels_top_left\",\"anchor\":[$ax,$ay],\"annotations\":[$marks]}"
+}
+
+/// Hours, minutes, seconds and frames.
+priv fn review_timecode(frame: u64, fps: u64) -> str {
+    let s = frame / fps
+    "${review_two(s / 3600)}:${review_two(s / 60 % 60)}:${review_two(s % 60)}:${review_two(frame % fps)}"
+}
+
+priv fn review_two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The comment in words, for a terminal.
+priv fn review_told(c: Review, film: str, info: SceneInfo, times: SceneTimeline, color: bool) -> str {
+    let lines = review_plain(c.text).split("\n")
+    let out = "${review_tint(color, "38;5;203", "Comment ${c.id}")}  ${review_tint(color, "1", if c.text.trim() == "" { "(a mark)" } else { lines[0].clone() })}  ${review_tint(color, "38;5;117", "frame ${c.frame}")}"
+    for n in 1..lines.len() { out.push("\n    ${lines[n]}") }
+    let place = film.clone()
+    for s in times.scenes { if c.frame >= s.start && c.frame < s.end { place.push(" / ${s.name} (its frame ${c.frame - s.start})") } }
+    out.push("\n    ${review_tint(color, "2", "$place  ${review_timecode(c.frame, info.fps)}  at ${c.anchor.0}, ${c.anchor.1}")}")
+    if c.image != "" { out.push("\n    ${c.image}") }
+    out
+}
+
+priv fn review_tint(color: bool, code: str, s: str) -> str { if color { "\x1b[${code}m$s\x1b[0m" } else { s.clone() } }
+
+/// Text without control characters, which could steer the terminal. Line breaks stay.
+priv fn review_plain(text: str) -> str {
+    let out = ""
+    for c in text.trim().replace("\r\n", "\n").chars() { std.text.push_scalar(mut out, if c == 10u32 || (c >= 32u32 && (c < 127u32 || c > 159u32)) { c } else { 32u32 }) }
+    out
+}
+
+/// The marks as markup in the size of the film: red, with a dark edge that shows on any picture.
+priv fn review_svg(marks: Vec<ReviewMark>, info: SceneInfo) -> str {
+    let wide = std.f64.max(std.num.max(info.width, info.height).to_f64() / 320.0, 2.0)
+    let out = ""
+    for m in marks {
+        let way = "M"
+        if m.boxed {
+            let (x, y, w, h) = review_bounds(m)
+            way = "M$x ${y}h${w}v${h}h-${w}z"
+        } else { for n in 0..m.points.len() { let (x, y) = m.points[n]; way.push("${if n == 0 { "" } else { "L" }}$x $y") } }
+        for (color, width) in [("#1a0004", wide * 2.0), ("#ff2a3c", wide)] {
+            out.push("<path d='$way' fill='none' stroke='$color' stroke-width='${std.text.fmt_f64_fixed(width, 2)}' stroke-linecap='round' stroke-linejoin='round'/>")
+        }
+    }
+    out
+}
+
+/// Saves the frame with the marks on it as `out`, in the size of the film.
+priv fn review_picture(id: u64, info: SceneInfo, c: Review, mut fonts: Fonts, mut clips: Clips, m: Media, out: str) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let markup = scene_markup(id, c.frame, mut fonts, m)?
+    let end = markup.rfind("</svg>") ?? markup.len()
+    let p = new_painter(info.width, info.height)?
+    record_markup("${markup[0..end]}${review_svg(c.marks, info)}</svg>", info, c.frame, fonts, mut clips, m, mut p)?
+    p.flush()
+    save_png(move p, out) catch { _ => { fail SceneError { message: "$out could not be written" } } }
+}
+
+/// The folder for marked pictures, in the one this computer has for passing things. Workers cannot ask for it: ask before they start.
+priv fn review_folder() -> str needs { std.sys.Env } {
+    let dir = ""
+    for name in ["TMPDIR", "TEMP", "TMP"] { if dir == "" { dir = std.sys.Env.var_non_empty(name) ?? "" } }
+    if dir == "" { dir = "/tmp" }
+    dir = dir.replace("\\", "/")
+    dir.push(if dir.ends_with("/") { "bloodyframes-review" } else { "/bloodyframes-review" })
+    dir
+}
+
+/// A new file for a marked picture in the folder `dir`.
+priv fn review_new_file(dir: str, film: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { SceneError } {
+    std.sys.Fs.make_dir_all(dir) catch { _ => { fail SceneError { message: "The folder $dir could not be made" } } }
+    "$dir/$film-${std.sys.Clock.wall().ns}.png"
+}
+
+/// How comments are told: as lines of JSON or in words, with colours or without, and where their pictures go.
+priv struct Voice { json: bool, color: bool, folder: str }
+
+/// `terminal` is whether the output is one. A program that reads it gets JSON.
+priv fn review_voice(a: Args, terminal: bool) -> Voice needs { std.sys.Env } {
+    let color = std.sys.Env.var_non_empty("NO_COLOR") is .None && (std.sys.Env.var_non_empty("TERM") ?? "") != "dumb"
+    Voice { json: a.has("json") || !terminal, color, folder: review_folder() }
+}

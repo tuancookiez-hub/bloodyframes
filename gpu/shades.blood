@@ -1,4 +1,4 @@
-/// Gradients, pictures, tiles and finished sheets in the layout of `Shade` in gpu_kernel.c.
+/// Gradients, pictures, tiles and finished sheets in the layout of `Shade` in gpu_kernel.glsl.
 namespace bloodyframes
 
 priv const SHADE_WORDS: u64 = 28
@@ -23,7 +23,7 @@ priv fn push_shade(mut out: Vec<u32>, s: CardShade) {
 }
 
 /// A finished sheet with its corner on that of `a`.
-priv fn sheet_shade(mut out: Vec<u32>, slot: i32, a: Area) { push_shade(mut out, CardShade { from: FROM_SHEET, at: slot, kind: 5u32, spread: 0u32, place: [a.x0, a.y0, 0, 0, 0, 0] }) }
+priv fn sheet_shade(mut out: Vec<u32>, slot: i32, a: Area) { push_shade(mut out, CardShade { from: FROM_SHEET, at: slot, kind: 5u32, spread: 0u32, place: [a.x0 << 32, a.y0 << 32, 0, 0, 0, 0] }) }
 
 /// A place in a picture times 2^32. Far beyond any picture it does not matter how far.
 priv fn card_place(v: f64) -> i64 { std.f64.floor(std.f64.clamp(v, -1.0e9, 1.0e9) * 4294967296.0).to_i64() }

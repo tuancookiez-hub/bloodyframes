@@ -1,0 +1,321 @@
+/// Where the packets of a film file lie, so that a decoder on the graphics card can be given them without another program that
+/// takes the file apart. Reads MP4, MOV, MKV and WebM. What is found here has to agree with what ffmpeg lists, or ffmpeg goes on
+/// reading the file.
+namespace bloodyframes
+
+/// A packet as ffmpeg lists it. `time` is when its frame is shown, or nothing when it never is.
+@derive(Copy)
+priv struct ClipPacket { size: u64, sum: u32, key: bool, time: Option<i64> }
+
+/// What `look` finds in a file, of which only the parts it reads come into memory.
+priv fn in_file<T>(path: str, look: [u8] -> Option<T> from { look }) -> Option<T> needs { std.sys.Fs } {
+    let found: Option<T> = .None
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let file = std.sys.Fs.mmap_ro_fd(fd)?
+        found = look(file.view_of())
+        let _ = try file.close()
+    } catch { std.sys.IoError { .. } => {} }
+    found
+}
+
+/// Film tracks that are looked at in one file, so that a broken one with thousands of them takes neither long nor much memory.
+priv const PACKET_TRACKS: u64 = 16
+
+/// The packets of one film track in a file.
+priv struct PacketTrack {
+    /// ffmpeg's name of the codec.
+    codec: str,
+    /// What a decoder has to read before any packet.
+    head: Vec<u8> = [],
+    /// Quarter turns clockwise that make the frames upright.
+    turn: u64 = 0,
+    at: Vec<u64> = [],
+    sizes: Vec<u64> = [],
+}
+
+/// Where the packets of `listed` lie, in their order, and the track they are in.
+priv struct PacketMap { track: PacketTrack, at: Vec<u64> }
+
+priv fn packet_map(d: [u8], listed: Vec<ClipPacket>) -> Option<PacketMap> {
+    let tracks = if packet_number(d, 0, 4) == 0x1A45DFA3 { mkv_tracks(d) } else { mp4_tracks(d) }
+    for t in tracks {
+        if t.at.len() < listed.len() || t.at.len() != t.sizes.len() || listed.len() == 0 { continue }
+        // A trimmed file may hold packets that ffmpeg leaves out at both ends.
+        for first in 0..t.at.len() - listed.len() + 1 {
+            let same = true
+            for i in 0..listed.len() { if t.sizes[first + i] != listed[i].size { same = false; break } }
+            if !same { continue }
+            let (from, to) = (t.at[first], t.at[first] + t.sizes[first])
+            if to > d.len || std.compress.deflate.adler32_from(0u32, d[from..to]) != listed[0].sum { continue }
+            for i in 0..listed.len() { if listed[i].key && more_than_decoding(packet_part(d, t.at[first + i], t.at[first + i] + listed[i].size), t.codec) { return .None } }
+            return .Some(PacketMap { track: t.clone(), at: [t.at[first + i] for i in 0..listed.len()] })
+        }
+    }
+    .None
+}
+
+/// A number of `n` bytes, the highest first. 0 past the end, so that a broken file leads nowhere.
+priv fn packet_number(d: [u8], at: u64, n: u64) -> u64 {
+    if at >= d.len || d.len - at < n { return 0 }
+    let v: u64 = 0
+    for i in at..at + n { v = v << 8 | d[i].to_u64() }
+    v
+}
+
+/// The part from `from` to `to`, or nothing when it is not all there.
+priv fn packet_part(d: [u8], from: u64, to: u64) -> [u8] { if from <= to && to <= d.len { d[from..to] } else { d[0..0] } }
+
+priv fn packet_text(d: [u8], from: u64, to: u64) -> str { std.bytes.to_str(packet_part(d, from, to)) ?? "" }
+
+// MP4 and MOV: boxes in boxes, each with its length and its name.
+
+/// A box: its name, and where what is in it begins and ends.
+priv struct FilmBox { name: str, from: u64, to: u64 }
+
+priv fn boxes_in(d: [u8], from: u64, to: u64) -> Vec<FilmBox> {
+    let out: Vec<FilmBox> = []
+    let at = from
+    while at < to && to - at >= 8 {
+        let (size, head): (u64, u64) = (packet_number(d, at, 4), 8)
+        if size == 1 { size = packet_number(d, at + 8, 8); head = 16 }
+        if size == 0 { size = to - at }
+        if size < head || size > to - at { break }
+        out.push(FilmBox { name: packet_text(d, at + 4, at + 8), from: at + head, to: at + size })
+        at += size
+    }
+    out
+}
+
+/// The box that a path such as `mdia/minf` leads to.
+priv fn box_at(d: [u8], from: u64, to: u64, path: str) -> Option<FilmBox> {
+    let here = FilmBox { name: "", from, to }
+    for name in path.split("/") {
+        let next: Option<FilmBox> = .None
+        for b in boxes_in(d, here.from, here.to) { if b.name == name { next = .Some(b.clone()); break } }
+        let .Some(b) = next else { return .None }
+        here = b
+    }
+    .Some(here)
+}
+
+priv fn mp4_tracks(d: [u8]) -> Vec<PacketTrack> {
+    let out: Vec<PacketTrack> = []
+    let .Some(film) = box_at(d, 0, d.len, "moov") else { return out }
+    // The whole film turned is something else than a track that is.
+    if box_at(d, film.from, film.to, "mvhd") is .Some(b) {
+        if quarter_turns(d, b.from + (if packet_number(d, b.from, 1) == 1 { 48 } else { 36 })) != .Some(0u64) { return out }
+    }
+    for b in boxes_in(d, film.from, film.to) { if b.name == "trak" && out.len() < PACKET_TRACKS { if mp4_track(d, b) is .Some(t) { out.push(t) } } }
+    out
+}
+
+/// How the matrix at `at` turns a picture, clockwise. Nothing when it does anything else.
+priv fn quarter_turns(d: [u8], at: u64) -> Option<u64> {
+    let whole: u64 = 0x10000
+    let back: u64 = 0xFFFF0000
+    let m = [packet_number(d, at, 4), packet_number(d, at + 4, 4), packet_number(d, at + 12, 4), packet_number(d, at + 16, 4)]
+    if m == [whole, 0, 0, whole] { return .Some(0) }
+    if m == [0, whole, back, 0] { return .Some(1) }
+    if m == [back, 0, 0, back] { return .Some(2) }
+    if m == [0, back, whole, 0] { return .Some(3) }
+    .None
+}
+
+priv fn mp4_track(d: [u8], track: FilmBox) -> Option<PacketTrack> {
+    let kind = box_at(d, track.from, track.to, "mdia/hdlr")?
+    if packet_text(d, kind.from + 8, kind.from + 12) != "vide" { return .None }
+    let head = box_at(d, track.from, track.to, "tkhd")?
+    let tables = box_at(d, track.from, track.to, "mdia/minf/stbl")?
+    // One way of encoding for the whole track.
+    let kinds = box_at(d, tables.from, tables.to, "stsd")?
+    if packet_number(d, kinds.from + 4, 4) != 1 { return .None }
+    let entries = boxes_in(d, kinds.from + 8, kinds.to)
+    if entries.len() == 0 { return .None }
+    let (codec, inside) = match entries[0].name {
+        "avc1" | "avc3" => ("h264", "avcC"),
+        "hvc1" | "hev1" => ("hevc", "hvcC"),
+        "vp08" => ("vp8", ""),
+        "vp09" => ("vp9", ""),
+        "av01" => ("av1", "av1C"),
+        _ => { return .None }
+    }
+    let out = PacketTrack { codec: codec.clone(), turn: quarter_turns(d, head.from + (if packet_number(d, head.from, 1) == 1 { 52 } else { 40 }))? }
+    if inside != "" {
+        let about = box_at(d, entries[0].from + 78, entries[0].to, inside)?
+        out.head = decoder_head(codec, packet_part(d, about.from, about.to))?
+    }
+    // The tables of a broken file may promise more than there is in it. Packets of one size are only counted; no film has that many.
+    let sizes = box_at(d, tables.from, tables.to, "stsz")?
+    let (all, count) = (packet_number(d, sizes.from + 4, 4), packet_number(d, sizes.from + 8, 4))
+    if count > (if all == 0 { (sizes.to - sizes.from) / 4 } else { std.num.min<u64>(d.len / all, 1 << 20) }) { return .None }
+    for i in 0..count { out.sizes.push(if all > 0 { all } else { packet_number(d, sizes.from + 12 + i * 4, 4) }) }
+    // Packets lie in chunks. A list says from which chunk on how many are in each.
+    let (chunks, wide): (FilmBox, u64) = match box_at(d, tables.from, tables.to, "stco") { .Some(b) => (b, 4), .None => (box_at(d, tables.from, tables.to, "co64")?, 8) }
+    let runs = box_at(d, tables.from, tables.to, "stsc")?
+    let (run, each): (u64, u64) = (0, 0)
+    // Two numbers stand before the list.
+    let room = chunks.to - std.num.min<u64>(chunks.from + 8, chunks.to)
+    for c in 0..std.num.min<u64>(packet_number(d, chunks.from + 4, 4), room / wide) {
+        while run < packet_number(d, runs.from + 4, 4) && packet_number(d, runs.from + 8 + run * 12, 4) == c + 1 {
+            each = packet_number(d, runs.from + 12 + run * 12, 4)
+            run += 1
+        }
+        // One that lies behind the end leads to nothing.
+        let at = std.num.min<u64>(packet_number(d, chunks.from + 8 + c * wide, wide), d.len)
+        for _ in 0..each {
+            if out.at.len() == count { break }
+            out.at.push(at)
+            at += out.sizes[out.at.len() - 1]
+        }
+        if out.at.len() == count { break }
+    }
+    .Some(out)
+}
+
+/// The parameter sets that a file keeps apart from its packets, as they would stand in the stream. Nothing when they are not as
+/// expected, or when the lengths in the packets do not take four bytes.
+priv fn decoder_head(codec: str, d: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    if codec == "av1" { for b in packet_part(d, 4, std.num.max<u64>(d.len, 4)) { out.push(b) }; return .Some(out) }
+    if d.len < 7 || packet_number(d, if codec == "h264" { 4 } else { 21 }, 1) & 3 != 3 { return .None }
+    // H.264 has two lists, H.265 as many as it says, each with a byte for its kind.
+    let (lists, at): (u64, u64) = if codec == "h264" { (2, 5) } else { (packet_number(d, 22, 1), 23) }
+    for n in 0..lists {
+        let count: u64 = 0
+        if codec == "h264" { count = packet_number(d, at, 1) & (if n == 0 { 31 } else { 255 }); at += 1 } else { count = packet_number(d, at + 1, 2); at += 3 }
+        for _ in 0..count {
+            let size = packet_number(d, at, 2)
+            let unit = packet_part(d, at + 2, at + 2 + size)
+            if size == 0 || unit.len != size || unit_asks_more(unit, codec) { return .None }
+            for b in [0u8, 0u8, 0u8, 1u8] { out.push(b) }
+            for b in unit { out.push(b) }
+            at += 2 + size
+        }
+    }
+    .Some(out)
+}
+
+/// Whether a key frame of H.264 or H.265 asks for more than decoding, see below. Each unit in it has its length in front.
+priv fn more_than_decoding(packet: [u8], codec: str) -> bool {
+    if codec != "h264" && codec != "hevc" { return false }
+    let at: u64 = 0
+    while at + 4 < packet.len {
+        let size = packet_number(packet, at, 4)
+        if unit_asks_more(packet_part(packet, at + 4, at + 4 + size), codec) { return true }
+        at += 4 + size
+    }
+    false
+}
+
+/// Remarks in the stream that FFmpeg follows and the card does not: turn or mirror the frames, add film grain. Also one that says that
+/// frames are whole only some time after this one, so that nobody can begin here.
+priv fn unit_asks_more(unit: [u8], codec: str) -> bool {
+    let head: u64 = if codec == "h264" { 1 } else { 2 }
+    if unit.len <= head || (if codec == "h264" { unit[0] & 31u8 != 6u8 } else { unit[0] >> 1u8 & 63u8 != 39u8 }) { return false }
+    // Without the 3s that keep marks out of the stream.
+    let d: Vec<u8> = []
+    let zeros: u64 = 0
+    for b in unit[head..unit.len] {
+        if zeros >= 2 && b == 3u8 { zeros = 0; continue }
+        zeros = if b == 0u8 { zeros + 1 } else { 0 }
+        d.push(b)
+    }
+    // Kind and length of each remark are sums of bytes, of which all but the last are 255.
+    let at: u64 = 0
+    while at + 2 < d.len() {
+        let (kind, size): (u64, u64) = (0, 0)
+        while at < d.len() && d[at] == 255u8 { kind += 255; at += 1 }
+        if at < d.len() { kind += d[at].to_u64(); at += 1 }
+        while at < d.len() && d[at] == 255u8 { size += 255; at += 1 }
+        if at < d.len() { size += d[at].to_u64(); at += 1 }
+        if kind == 19 || kind == 47 || (kind == 6 && at < d.len() && d[at] < 128u8) { return true }
+        at += size
+    }
+    false
+}
+
+// Matroska and WebM: elements in elements. Name and length are numbers that say themselves how many bytes they take.
+
+/// Such a number, and how many bytes it takes; 0 for none. Names keep the bit that says so.
+priv fn mkv_number(d: [u8], at: u64, name: bool) -> (u64, u64) {
+    let first = packet_number(d, at, 1)
+    if first == 0 { return (0, 0) }
+    let n: u64 = 1
+    while first >> (8 - n) == 0 { n += 1 }
+    let v = packet_number(d, at, n)
+    (if name { v } else { v & ((1u64 << 7 * n) - 1) }, n)
+}
+
+/// An element: its name, and where what is in it begins and ends. One whose length is not known goes on to the end.
+priv struct MkvPart { name: u64, from: u64, to: u64 }
+
+priv fn mkv_part(d: [u8], at: u64, end: u64) -> Option<MkvPart> {
+    let (name, a) = mkv_number(d, at, true)
+    let (size, b) = mkv_number(d, at + a, false)
+    if a == 0 || b == 0 || at + a + b > end { return .None }
+    let from = at + a + b
+    let open = size == (1u64 << 7 * b) - 1
+    if !open && size > end - from { return .None }
+    .Some(MkvPart { name, from, to: if open { end } else { from + size } })
+}
+
+priv fn mkv_tracks(d: [u8]) -> Vec<PacketTrack> {
+    let out: Vec<PacketTrack> = []
+    let numbers: Vec<u64> = []
+    let at: u64 = 0
+    while at < d.len {
+        let .Some(p) = mkv_part(d, at, d.len) else { break }
+        at = p.to
+        match p.name {
+            // The film, the list of tracks, a cluster, and a block with remarks: what is in them comes next.
+            0x18538067 | 0x1654AE6B | 0x1F43B675 | 0xA0 => { at = p.from }
+            0xAE => { if mkv_track(d, p) is .Some((number, t)) { if out.len() < PACKET_TRACKS && !numbers.contains(number) { numbers.push(number); out.push(t) } } }
+            0xA3 | 0xA1 => {
+                let (number, n) = mkv_number(d, p.from, false)
+                for i in 0..numbers.len() {
+                    if n == 0 || numbers[i] != number { continue }
+                    let from = p.from + n + 3
+                    // Several packets in one block are not taken apart. The sizes will not agree then.
+                    out[i].at.push(from)
+                    out[i].sizes.push(if from <= p.to && packet_number(d, from - 1, 1) & 6 == 0 { p.to - from } else { 0 })
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A film track and its number.
+priv fn mkv_track(d: [u8], track: MkvPart) -> Option<(u64, PacketTrack)> {
+    let (number, kind, codec): (u64, u64, str) = (0, 0, "")
+    let about: [u8] = d[0..0]
+    let at = track.from
+    while at < track.to {
+        let .Some(p) = mkv_part(d, at, track.to) else { return .None }
+        match p.name {
+            0xD7 => { number = packet_number(d, p.from, p.to - p.from) }
+            0x83 => { kind = packet_number(d, p.from, p.to - p.from) }
+            0x86 => { codec = packet_text(d, p.from, p.to) }
+            0x63A2 => { about = packet_part(d, p.from, p.to) }
+            // Packed once more.
+            0x6D80 => { return .None }
+            // What is said about the picture. One that is turned is left to ffmpeg.
+            0xE0 => {
+                let inner = p.from
+                while inner < p.to {
+                    let .Some(q) = mkv_part(d, inner, p.to) else { return .None }
+                    if q.name == 0x7670 { return .None }
+                    inner = q.to
+                }
+            }
+            _ => {}
+        }
+        at = p.to
+    }
+    let name = match codec { "V_MPEG4/ISO/AVC" => "h264", "V_MPEGH/ISO/HEVC" => "hevc", "V_VP8" => "vp8", "V_VP9" => "vp9", "V_AV1" => "av1", _ => { return .None } }
+    if kind != 1 { return .None }
+    .Some((number, PacketTrack { codec: name, head: if name.starts_with("vp") { [] } else { decoder_head(name, about)? } }))
+}

@@ -19,13 +19,15 @@ pub struct Font {
     /// The character map is for symbols: characters sit at 0xF000 and up.
     priv symbols: bool,
     priv cff: Option<CffFont>,
+    /// Set when its glyphs are pictures.
+    priv stickers: Option<StickerBook> = .None,
 }
 
 /// Where each table starts, or 0 when the font lacks it.
 @derive(Copy)
 priv struct FontTables {
-    head: u64, hhea: u64, hmtx: u64, os2: u64, post: u64, loca: u64, glyf: u64, cff: u64,
-    gsub: u64, gpos: u64, gdef: u64, kern: u64, fvar: u64, avar: u64, gvar: u64, hvar: u64, colr: u64, cpal: u64,
+    head: u64, hhea: u64, hmtx: u64, vhea: u64, vmtx: u64, vorg: u64, os2: u64, post: u64, loca: u64, glyf: u64, cff: u64,
+    gsub: u64, gpos: u64, gdef: u64, kern: u64, fvar: u64, avar: u64, gvar: u64, hvar: u64, colr: u64, cpal: u64, morx: u64,
 }
 
 priv fn u16_at(d: [u8], at: u64) -> u64 { if at + 2 > d.len { 0 } else { (d[at].to_u64() << 8) | d[at + 1].to_u64() } }
@@ -72,12 +74,10 @@ priv fn choose_map(d: [u8], cmap: u64) -> (u64, u64, bool) {
     (map, map_format, symbols)
 }
 
-pub fn Font.parse(move data: Vec<u8>) -> Font fails { FontError } { font_face(move data, 0)? }
-
-/// Face `n` of a font file.
-priv fn font_face(move data: Vec<u8>, n: u64) -> Font fails { FontError } {
+/// The font in a file, or the first of several.
+pub fn Font.parse(move data: Vec<u8>) -> Font fails { FontError } {
     let d = data.view_of()
-    let start = face_start(d, n)
+    let start = face_start(d, 0)
     let kind = u32_at(d, start)
     if d.len < start + 12 || !(kind == 0x0001_0000 || kind == 0x7472_7565 || kind == 0x4F54_544F) { fail .NotTrueType }
     let at = FontTables {
@@ -87,10 +87,12 @@ priv fn font_face(move data: Vec<u8>, n: u64) -> Font fails { FontError } {
         gpos: find_table(d, start, "GPOS").0, gdef: find_table(d, start, "GDEF").0, kern: find_table(d, start, "kern").0,
         fvar: find_table(d, start, "fvar").0, avar: find_table(d, start, "avar").0, gvar: find_table(d, start, "gvar").0,
         hvar: find_table(d, start, "HVAR").0, colr: find_table(d, start, "COLR").0, cpal: find_table(d, start, "CPAL").0,
+        morx: find_table(d, start, "morx").0, vhea: find_table(d, start, "vhea").0, vmtx: find_table(d, start, "vmtx").0, vorg: find_table(d, start, "VORG").0,
     }
     let (cmap, maxp) = (find_table(d, start, "cmap").0, find_table(d, start, "maxp").0)
     if at.head == 0 || at.hhea == 0 || at.hmtx == 0 || cmap == 0 || maxp == 0 { fail .MissingTable }
-    if at.cff == 0 && (at.loca == 0 || at.glyf == 0) { fail .MissingTable }
+    // A font of emoji may have pictures only.
+    if at.cff == 0 && (at.loca == 0 || at.glyf == 0) && find_table(d, start, "CBLC").0 == 0 { fail .MissingTable }
     let (map, map_format, symbols) = choose_map(d, cmap)
     if map_format == 0 { fail .NoUnicodeMap }
     let units = u16_at(d, at.head + 18).to_f64()

@@ -7,7 +7,7 @@ pub fn made(text: str) -> u64 needs { Renderer } { let _ = Renderer.answer("made
 /// 0: size and length, 1: the scenes, 2: the sound.
 pub fn about(film: Film, what: u64) -> str needs { Renderer } {
     let frames = length(film)
-    if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${film.fps},\"frames\":$frames,\"background\":${std.json.encode(film.background)}}" }
+    if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${film.fps},\"frames\":$frames,\"background\":${std.json.encode(film.background)},\"export\":${export_json(film.export)}}" }
     let list = ""
     if what == 1 {
         for p in parts(film) {
@@ -17,13 +17,23 @@ pub fn about(film: Film, what: u64) -> str needs { Renderer } {
         return "{\"fps\":${film.fps},\"frames\":$frames,\"scenes\":[$list]}"
     }
     let seconds = frames.to_f64() / film.fps.to_f64()
-    for t in film.audio {
-        if t.at >= seconds { continue }
+    // `ready` has put the sound of the scenes behind the film's own, scene after scene.
+    let owners: Vec<str> = []
+    for s in film.scenes { for _ in s.audio { owners.push(s.name.clone()) } }
+    let own = film.audio.len() - std.num.min(owners.len(), film.audio.len())
+    for i in 0..film.audio.len() {
+        if film.audio[i].at >= seconds { continue }
         if list != "" { list.push(",") }
-        list.push(track_json(t, seconds))
+        let one = track_json(film.audio[i], seconds)
+        list.push(if i < own { one } else { "${one[0..one.len() - 1]},\"scene\":${std.json.encode(owners[i - own])}}" })
     }
+    let master = if list == "" { "" } else { master_json(film.master) }
+    if master != "" { return "[$master,$list]" }
     "[$list]"
 }
+
+/// Whether the frames are for a preview.
+pub fn previewed() -> bool needs { Renderer } { Renderer.answer("preview") == "yes" }
 
 /// Frame `index` of the film.
 pub fn begin(film: Film, index: u64) -> Frame {
@@ -51,7 +61,7 @@ priv fn turn_to(mut f: Frame, n: u64) {
 
 /// The frame counted in the film, for what lies around all scenes.
 pub fn whole(f: Frame) -> Frame {
-    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.fps.to_f64(), frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, width: f.width, height: f.height, places: f.places.clone(), audio: f.audio.clone() }
+    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.fps.to_f64(), frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, width: f.width, height: f.height, preview: f.preview, places: f.places.clone(), audio: f.audio.clone() }
 }
 
 /// Everything on screen: `draw` runs for one scene after another, and what a later one draws goes on top.
@@ -76,7 +86,8 @@ pub fn finish(f: Frame, picture: Svg) -> str needs { Renderer } {
 /// A mistake found where the renderer cannot be told: it travels in the picture, between two signs that no SVG may have.
 priv fn note(why: str) -> str { "\x01$why\x02" }
 
-priv fn noted_in(text: str) -> Option<str> {
+/// The mistake that travels in `text`, if there is one.
+pub fn noted_in(text: str) -> Option<str> {
     let at: Option<u64> = try text.find("\x01")
     let from = at? + 1
     .Some(text[from..text.find_from("\x02", from) ?? text.len()].clone())

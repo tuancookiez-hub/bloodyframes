@@ -21,3 +21,14 @@ test "a place on the first line is not told twice" {
 test "an error without a place is still told" {
     provide { std.sys.MemFs } { assert told(explain("Odd", [], "/scene.blood")) == "Odd" }
 }
+
+test "a mistake keeps its frame and place until it is told, in words or as JSON" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/scene.blood", "one\ntwo\nthree\n")?
+        let e = scene_mistake("Something \"odd\"\nat /scene.blood:2", ["/scene.blood"], "/scene.blood", .Some(7))
+        let m = mistake_read(e.message)
+        assert m.what == "Something \"odd\" (frame 7)" && m.file == "/scene.blood" && m.line == 2 && m.source.len() == 3
+        assert mistake_line(m) == "{\"error\":\"Something \\\"odd\\\" (frame 7)\",\"file\":\"/scene.blood\",\"line\":2}"
+        assert mistake_line(mistake_read("No place")) == "{\"error\":\"No place\",\"file\":null,\"line\":null}"
+    }
+}

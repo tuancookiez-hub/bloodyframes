@@ -1,0 +1,318 @@
+/// Clips decoded on the graphics card, whose frames stay there, see gpu/gpu_decode.c. The pool in `Media` says which decoder stands
+/// where. Workers then go to the decoder themselves, so that nobody waits for somebody else's clip.
+namespace bloodyframes
+
+/// Decoders at once, if the card has room for them. One for a clip in full HD takes about 80 MB of its memory.
+priv const REELS: u64 = 16
+/// Frames of a clip that a decoder keeps: workers are a few frames of the film apart.
+priv const REEL_KEEPS: u64 = 12
+/// For how many frames of the film before and after this one it is told what they show. With the two it reads ahead, that many are kept.
+priv const REEL_SIDE: u64 = REEL_KEEPS - 3
+/// Frames of the film after which nobody comes back to a decoder, and after which it gives its memory back.
+priv const REEL_FREE: u64 = 8
+priv const REEL_RESTS: u64 = 90
+/// What a decoder says when it has passed a frame. Anything lower: the card cannot give the frames of this file.
+priv const REEL_PASSED: i32 = -1
+
+/// A picture on the card, by its number in the frame being drawn.
+@derive(Copy)
+priv struct CardPicture { number: i32, width: u64, height: u64 }
+
+/// Which second of a clip a frame of the film shows, and how many seconds later the next one is. `sure` when that was seen, and not
+/// only assumed.
+@derive(Copy)
+priv struct ClipPace { index: u64, second: f64, step: f64, sure: bool }
+
+/// A file as the card reads it. `id` 0: FFmpeg reads it. When the card fails with it later, it is `lost`.
+@derive(Copy)
+priv struct CardSource { file: u64, id: u64, lost: bool }
+
+@derive(Copy)
+priv struct CardReel {
+    id: u64,
+    /// The file's place in `Clips.files`.
+    file: u64,
+    /// The first frame it still has, and the last it was told to read.
+    from: u64,
+    to: u64,
+    pace: ClipPace,
+    /// The last frame of the film that needed it, and how often it was put on another place.
+    seen: u64,
+    turns: u64,
+    /// Workers who are at it just now.
+    users: u64,
+}
+
+priv struct CardClips { sources: Vec<CardSource>, reels: Vec<CardReel> }
+
+/// What a worker asks of the decoder `reel`, which is the one at `at`.
+priv struct CardAsk { at: u64, turns: u64, reel: u64, file: u64, source: u64, frame: u64, ahead: u64, soon: Vec<u32>, width: u64, height: u64 }
+
+/// The frames of a clip that the film shows around one of its frames: the lowest and highest of them, and the one to read on to.
+priv struct ClipFrames { soon: Vec<u32>, low: u64, high: u64, ahead: u64 }
+
+priv fn card_clips() -> CardClips { CardClips { sources: [], reels: [] } }
+
+priv fn card_clips_close(c: CardClips) needs { MediaSys } {
+    for r in c.reels { MediaSys.clip_close(r.id) }
+    for s in c.sources { MediaSys.clip_source_close(s.id) }
+}
+
+/// The file as the card reads it, or 0 when it cannot give exactly the frames that FFmpeg gives: other pixels than ordinary 8-bit
+/// 4:2:0, a file that is not understood, a codec that this card does not know.
+priv fn card_source(i: ClipIndex) -> u64 needs { MediaSys, std.sys.Fs } {
+    let .Some(matrix) = i.plain else { return 0 }
+    if !i.seekable || i.decoder != "" || !i.opaque { return 0 }
+    let .Some(map) = in_file<PacketMap>(i.path, { d => packet_map(d, i.packets) }) else { return 0 }
+    // NVIDIA's numbers.
+    let codec = match map.track.codec { "h264" => 4u32, "hevc" => 8u32, "vp8" => 9u32, "vp9" => 10u32, "av1" => 11u32, _ => { return 0 } }
+    let (w, h) = if map.track.turn % 2 == 1 { (i.height, i.width) } else { (i.width, i.height) }
+    if MediaSys.clip_there(codec, w.to_u32(), h.to_u32()) != 1i32 { return 0 }
+    let list = Vec.with_capacity<u64>(i.packets.len() * 2)
+    let sums = Vec.with_capacity<u32>(i.packets.len())
+    for n in 0..i.packets.len() {
+        let p = i.packets[n]
+        // Frames count from 1 here: 0 is one that is never shown.
+        let frame: u64 = if p.time is .Some(t) { i.first_at(t) + 1 } else { 0 }
+        list.push(map.at[n] | (if p.key { 1u64 << 63 } else { 0u64 }))
+        list.push(p.size << 32 | frame)
+        sums.push(p.sum)
+    }
+    let path = std.bytes.of_str(i.path)
+    path.push(0u8)
+    let about: Vec<u32> = [codec, w.to_u32(), h.to_u32(), map.track.turn.to_u32(), if matrix is .Bt709 { 1u32 } else { 0u32 }, i.times.len().to_u32()]
+    MediaSys.clip_source(path.view_of(), about.view_of(), map.track.head.view_of(), list.view_of(), sums.view_of())
+}
+
+/// What the film shows around frame `frame` of a clip, which goes on by `step` seconds with each frame of the film.
+priv fn frames_around(i: ClipIndex, want: ClipName, frame: u64, step: f64) -> ClipFrames {
+    let out = ClipFrames { soon: [], low: frame, high: frame, ahead: frame }
+    for k in 1..=REEL_SIDE {
+        // Backwards, later frames of the film show earlier ones of the clip.
+        for side in [-1.0f64, 1.0] {
+            let second = want.second + k.to_f64() * step * side
+            if second < 0.0 { continue }
+            let .Some(f) = i.frame_at(second, want.loop_from) else { continue }
+            out.soon.push(f.to_u32())
+            // Where a loop begins again, the others are somewhere else.
+            if step * side < 0.0 { out.low = std.num.min(out.low, f) } else {
+                out.high = std.num.max(out.high, f)
+                if k <= 2 { out.ahead = std.num.max(out.ahead, f) }
+            }
+        }
+    }
+    out
+}
+
+/// The pace after frame `index` of the film has asked for `second`. A clip that suddenly is somewhere else says nothing about it.
+priv fn pace_after(p: ClipPace, index: u64, second: f64, fps: f64) -> ClipPace {
+    if index == p.index { return p }
+    let frames = index.to_f64() - p.index.to_f64()
+    let step = (second - p.second) / frames
+    if p.sure && !(step / p.step > 0.2 && step / p.step < 5.0) && step != p.step { return p }
+    // Seconds are written with six digits. Speeds are rounder than that.
+    let round = std.f64.round(step * fps * 1000.0) / 1000.0 / fps
+    if std.f64.abs(round - step) * std.f64.abs(frames) < 0.000002 { step = round }
+    // Measured over a few frames, so that a clip may change its speed.
+    if std.f64.abs(frames) >= 8.0 { ClipPace { index, second, step, sure: true } } else { ClipPace { step, sure: true, ..p } }
+}
+
+/// What the pool says to somebody who wants a frame of a clip: which decoder has it, that all are busy just now, or that FFmpeg has to
+/// read it, which is also said past its end.
+priv enum CardAnswer { Ask(CardAsk), Wait, Never }
+
+/// Where to get what frame `index` of the film shows. Whoever gets a decoder says `card_done` afterwards. `begins` is the pace of a clip
+/// that no earlier frame of the film shows.
+priv fn Clips.card_ask(mut c: Clips, m: Media, want: ClipName, index: u64, begins: Option<ClipPace>) -> CardAnswer needs { MediaSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let file = c.file_of(m, want.file)?
+    let known = NOWHERE
+    for n in 0..c.card.sources.len() { if c.card.sources[n].file == file { known = n } }
+    if known == NOWHERE {
+        known = c.card.sources.len()
+        let id = card_source(c.files[file].1)
+        c.card.sources.push(CardSource { file, id, lost: id == 0 })
+        // Nobody needs them again.
+        c.files[file].1.packets = []
+    }
+    let source = c.card.sources[known]
+    let (width, height, fps) = (c.files[file].1.width, c.files[file].1.height, std.num.max<u64>(c.fps, 1).to_f64())
+    if source.lost || (want.width != 0 && want.width != width) { return .Never }
+    let .Some(frame) = c.files[file].1.frame_at(want.second, want.loop_from) else { return .Never }
+    let at = NOWHERE
+    let (pace, around) = (begins ?? ClipPace { index, second: want.second, step: 1.0 / fps, sure: false }, ClipFrames { soon: [], low: 0, high: 0, ahead: 0 })
+    for n in 0..c.card.reels.len() {
+        let r = c.card.reels[n]
+        if r.file != file { continue }
+        let next = pace_after(r.pace, index, want.second, fps)
+        let seen = frames_around(c.files[file].1, want, frame, next.step)
+        // Reading on a little is faster than beginning elsewhere.
+        if frame < r.from || frame > r.to + NEAR + (seen.high - frame) { continue }
+        if at != NOWHERE && apart(frame, c.card.reels[at].to) <= apart(frame, r.to) { continue }
+        at = n
+        pace = next
+        around = seen
+    }
+    if at != NOWHERE {
+        // What it has of the frames before is what the latest frame of the film still wants.
+        if index >= c.card.reels[at].seen { c.card.reels[at].from = std.num.max(c.card.reels[at].from, around.low) }
+        c.card.reels[at].to = std.num.max(c.card.reels[at].to, around.ahead)
+        c.card.reels[at].seen = std.num.max(c.card.reels[at].seen, index)
+        c.card.reels[at].pace = pace
+    } else {
+        around = frames_around(c.files[file].1, want, frame, pace.step)
+        at = c.free_reel(file, index)
+        if at == NOWHERE {
+            // Without a single one there is nobody to wait for.
+            if c.card.reels.len() == 0 { c.card.sources[known].lost = true; return .Never }
+            return .Wait
+        }
+        // Workers do not start in order: somebody will want the frames just before this one.
+        let from = if begins.is_some() && pace.step >= 0.0 { frame } else { around.low }
+        let r = c.card.reels[at]
+        MediaSys.clip_turn(r.id, source.id, from.to_u32(), REEL_KEEPS.to_u32())
+        c.card.reels[at] = CardReel { id: r.id, file, from, to: around.ahead, pace, seen: index, turns: r.turns + 1, users: 0 }
+    }
+    c.rest_reels(index)
+    c.card.reels[at].users += 1
+    let r = c.card.reels[at]
+    .Ask(CardAsk { at, turns: r.turns, reel: r.id, file, source: source.id, frame, ahead: around.ahead, soon: around.soon, width, height })
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Waits a few milliseconds without keeping the processor busy.
+priv fn short_pause(ms: u64) { let _ = std.sync.Semaphore.new(0).acquire_timeout(1, std.time.millis(ms.to_i64())) }
+
+/// A worker has asked its decoder. It `passed` the frame when it did not have it any more.
+priv fn Clips.card_done(mut c: Clips, a: CardAsk, passed: bool) {
+    c.card.reels[a.at].users -= 1
+    if passed && c.card.reels[a.at].turns == a.turns { c.card.reels[a.at].from = std.num.max(c.card.reels[a.at].from, a.frame + 1) }
+}
+
+/// A decoder that can go elsewhere: one that all workers have left behind, first of all one of the same file, or a new one, or the
+/// one that was needed longest ago. None while all are in use.
+priv fn Clips.free_reel(mut c: Clips, file: u64, index: u64) -> u64 needs { MediaSys } {
+    let (free, oldest) = (NOWHERE, NOWHERE)
+    for n in 0..c.card.reels.len() {
+        let r = c.card.reels[n]
+        if r.users > 0 { continue }
+        if oldest == NOWHERE || r.seen < c.card.reels[oldest].seen { oldest = n }
+        if index <= r.seen + REEL_FREE { continue }
+        if free == NOWHERE || (r.file == file && c.card.reels[free].file != file) { free = n }
+    }
+    if free != NOWHERE { return free }
+    if c.card.reels.len() < REELS {
+        let id = MediaSys.clip_open()
+        if id != 0 {
+            let nothing = ClipPace { index: 0, second: 0.0, step: 0.0, sure: false }
+            c.card.reels.push(CardReel { id, file: NOWHERE, from: 0, to: 0, pace: nothing, seen: 0, turns: 0, users: 0 })
+            return c.card.reels.len() - 1
+        }
+    }
+    oldest
+}
+
+/// Lets decoders that have had nothing to do for a while give back their memory.
+priv fn Clips.rest_reels(mut c: Clips, index: u64) needs { MediaSys } {
+    for n in 0..c.card.reels.len() {
+        let r = c.card.reels[n]
+        if r.file != NOWHERE && r.users == 0 && index > r.seen + REEL_RESTS { MediaSys.clip_rest(r.id); c.card.reels[n].file = NOWHERE }
+    }
+}
+
+/// The same for a frame of the film that shows no clip, when none has for a while.
+priv fn rest_card(m: Media, index: u64) needs { MediaSys } {
+    let last = m.card_seen.load(.Relaxed)
+    if last == 0 || index <= last + REEL_RESTS { return }
+    m.card_seen.store(0, .Relaxed)
+    m.pool.with { mut all => all.rest_reels(index) }
+}
+
+/// From now on FFmpeg reads this file.
+pub fn Clips.lose_card(mut c: Clips, file: u64) needs { MediaSys } {
+    for n in 0..c.card.sources.len() { if c.card.sources[n].file == file { c.card.sources[n].lost = true } }
+    for n in 0..c.card.reels.len() { if c.card.reels[n].file == file { MediaSys.clip_rest(c.card.reels[n].id); c.card.reels[n].file = NOWHERE } }
+}
+
+/// The clip `name` for frame `index` of the film, which worker `gpu` draws on the card. Nothing for other pictures, when FFmpeg has to
+/// read the clip, and past its end.
+pub fn Clips.on_card(c: Clips, m: Media, name: str, gpu: u64, index: u64) -> Option<CardPicture> needs { MediaSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    if gpu == 0 || !(c.mode is .Asks) { return .None }
+    let .Some(want) = clip_name(name) else { return .None }
+    while true {
+        let answer: CardAnswer = m.pool.with { mut all => all.card_ask(m, want, index, .None)? }
+        match answer {
+            .Never => { return .None }
+            .Wait => { short_pause(1) }
+            .Ask(a) => {
+                let number = MediaSys.clip_show(a.reel, a.source, gpu, a.frame.to_u32(), a.ahead.to_u32(), a.soon.view_of())
+                m.pool.with { mut all => all.card_done(a, number == REEL_PASSED); if number < REEL_PASSED { all.lose_card(a.file) } }
+                if number >= 0i32 {
+                    if m.card_seen.load(.Relaxed) < index + 1 { m.card_seen.store(index + 1, .Relaxed) }
+                    return .Some(CardPicture { number, width: a.width, height: a.height })
+                }
+                // When it was passed there is another decoder to ask, in the end one that begins just there.
+            }
+        }
+    }
+    .None
+}
+
+/// Has the first frames of a clip decoded before the workers come to it. `begins` is where it begins in the film, and how it goes on.
+/// False when FFmpeg has to read it.
+priv fn card_early(m: Media, want: ClipName, begins: ClipPace) -> bool needs { MediaSys, std.sys.Fs, std.sys.Process } {
+    let answer: CardAnswer = m.pool.with { mut all => all.card_ask(m, ClipName { second: begins.second, ..want.clone() }, begins.index, .Some(begins)) ?? .Never }
+    match answer {
+        .Never => false,
+        // The workers have enough to do.
+        .Wait => true,
+        .Ask(a) => {
+            let went = MediaSys.clip_show(a.reel, a.source, 0, a.frame.to_u32(), a.ahead.to_u32(), a.soon.view_of())
+            m.pool.with { mut all => all.card_done(a, false); if went < REEL_PASSED { all.lose_card(a.file) } }
+            went >= REEL_PASSED
+        }
+    }
+}
+
+/// Whether the card reads this clip, which somebody has asked for before.
+priv fn card_reads(m: Media, want: ClipName) -> bool {
+    m.pool.with { mut all =>
+        let yes = false
+        for s in all.card.sources { if !s.lost && all.files[s.file].0 == want.file { yes = want.width == 0 || want.width == all.files[s.file].1.width } }
+        yes
+    }
+}
+
+/// Adds a picture for this frame that only the card has.
+priv fn lend_card_picture(mut p: Painter, name: str, c: CardPicture) {
+    p.lend_picture(name, Picture { width: c.width, height: c.height, pixels: [], solid: true })
+    let at = p.album.list.len() - 1
+    let _ = card_number(mut p.card.pictures, at)
+    p.card.pictures[at] = c.number
+}
+
+priv fn only_on_card(pic: Picture) -> bool { pic.pixels.len() == 0 && pic.width > 0 }
+
+/// Brings what only the card has into memory, for a layer that the processor draws.
+priv fn card_to_memory(id: u64, mut p: Painter) needs { GpuSys } fails { GpuError } {
+    for at in 0..p.album.list.len() {
+        if !only_on_card(p.album.list[at]) { continue }
+        let size = p.album.list[at].width * p.album.list[at].height * 4
+        let pixels = p.spare.try_pop() ?? []
+        if pixels.len() != size { pixels.clear(); pixels.resize_u8(size, 0u8) }
+        went(GpuSys.fetch_picture(id, card_number(mut p.card.pictures, at), mut pixels.slice_mut(0, size)))?
+        p.album.list[at].pixels = pixels
+    }
+}
+
+/// Reads what only the card had with FFmpeg, because the processor has to draw this frame after all.
+priv fn clips_to_memory(mut p: Painter, mut clips: Clips, m: Media) needs { MediaSys, std.sys.Process } fails { SceneError } {
+    let missing: Vec<(str, u64)> = []
+    p.album.names.for_each { k, v => if only_on_card(p.album.list[v]) { missing.push((k.clone(), v)) } }
+    for (name, at) in missing {
+        if clips.picture(m, name, true)? is .Some(f) {
+            p.album.list[at].film = f.film
+            p.album.list[at].pixels = move f.pixels
+        }
+    }
+}

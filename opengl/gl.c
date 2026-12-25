@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include "gl.h"
+#include <stdlib.h>
 #include <string.h>
 
 Gl gl;
@@ -189,7 +190,7 @@ int gl_begin(void) {
     static _Thread_local int state; // 1 open, -1 there is none
     if (!state) {
         lock();
-        state = open_here() ? 1 : -1;
+        state = !getenv("BF_NO_OPENGL") && open_here() ? 1 : -1;
         unlock();
     }
     if (state < 0) return !made_fail(nothing);

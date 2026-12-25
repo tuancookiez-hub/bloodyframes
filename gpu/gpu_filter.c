@@ -1,4 +1,4 @@
-// Runs a layer's filters on the card. paint/card_effect.blood plans the steps, gpu_filter_kernel.c does them.
+// Runs a layer's filters on the card. paint/card_effect.blood plans the steps, gpu_filter_kernel.glsl does them.
 #include <stdlib.h>
 #include <string.h>
 #include "gpu.h"
@@ -6,8 +6,8 @@
 
 // In the order of the numbers in paint/card_effect.blood.
 static const char *const names[] = {
-    "bf_shift", "bf_flood", "bf_curves", "bf_matrix", "bf_blend", "bf_compose", "bf_arithmetic", "bf_shadow", "bf_grow", "bf_taps",
-    "bf_sums", "bf_chain", "bf_box", "bf_halve", "bf_double", "bf_displace", "bf_tile", "bf_noise", "bf_light", "bf_convolve",
+    "bf_shift", "bf_flood", "bf_curves", "bf_matrix", "bf_mode", "bf_compose", "bf_arithmetic", "bf_shadow", "bf_grow", "bf_taps",
+    "bf_sums", "bf_chain", "bf_box", "bf_shrink", "bf_double", "bf_displace", "bf_tile", "bf_noise", "bf_light", "bf_convolve",
 };
 enum { KERNELS = sizeof names / sizeof *names };
 
@@ -42,10 +42,8 @@ int32_t bf_gpu_filter(uint64_t id, int32_t source, const int32_t *list, size_t n
         const Step *s = &steps[i - 1];
         void *kernel = s->kernel >= 0 && s->kernel < KERNELS ? gpu_kernel(bf_filter_ptx, names[s->kernel]) : NULL;
         if (!kernel || (slot[i] = gpu_sheet_raw(g, (uint32_t)s->w, (uint32_t)s->h)) < 0) goto end;
-        Dev out = gpu_pixels_of(g, slot[i]), a = sheet_of(g, slot, s->a), b = sheet_of(g, slot, s->b);
-        Dev set = gpu_pixels_of(g, settings) + (Dev)s->at * 4;
-        void *args[] = {&out, &a, &b, &set};
-        if (gpu_launch(g, kernel, (uint32_t)s->across, (uint32_t)s->down, args)) goto end;
+        const uint64_t args[] = {gpu_pixels_of(g, slot[i]), sheet_of(g, slot, s->a), sheet_of(g, slot, s->b), gpu_pixels_of(g, settings) + (Dev)s->at * 4};
+        if (gpu_launch(g, kernel, (uint32_t)s->across, (uint32_t)s->down, 4, args)) goto end;
         for (int k = 1; k < i; k++) if (last[k] == i) { gpu_sheet_free(g, slot[k]); slot[k] = -1; }
     }
     done = 1;

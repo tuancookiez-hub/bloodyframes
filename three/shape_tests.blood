@@ -59,3 +59,44 @@ test "packed lines of a Radiance panorama, and one that is cut short" {
     at = 0
     assert !hdr_row(d, mut at, 8, mut row)
 }
+
+test "letters in 3D stand where their words have them" {
+    let fonts = tiny_fonts(tiny_font("Tiny", 400, "abc", [tiny_kern()]))?
+    let how = Setting { size: 2.0, spacing: 0.0, room: 0.5, leading: 1.5 }
+    // b is pulled 0.2 sizes towards a, and each line has its middle at 0.
+    let want: Vec<(str, f64, f64)> = [("a", -1.8, 0.0), ("b", -0.2, 0.0), ("b", -1.0, -3.0)]
+    let got = letters_of(fonts, "ab\nb", how)?
+    assert got.len() == 3
+    for i in 0..3 {
+        let p = got[i].glyphs[0].at
+        assert got[i].text == want[i].0 && std.f64.abs(p.x - want[i].1) < 1e-6 && std.f64.abs(p.y - want[i].2) < 1e-6
+    }
+    let missing = try { solid_text(fonts, "abx", how, 0.1, 0.0)?; "" } catch { SceneError { message } => message }
+    assert missing == "The font has no letter \"x\""
+}
+
+/// One triangle that two nodes show, as glTF. `points` says how its points are read, and `inner` what is inside its first node.
+priv fn tiny_model(points: str, inner: str) -> str {
+    let data = "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAABAAIA"
+    "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"mesh\":0,\"children\":[$inner]},{\"mesh\":0,\"translation\":[4,0,0]}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"buffers\":[{\"byteLength\":42,\"uri\":\"$data\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"accessors\":[{\"componentType\":5126,$points},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}]}"
+}
+
+test "a model is as large as all its parts, and one that asks for more than its file holds is refused in words" {
+    provide { std.sys.Host, SceneSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let whole = "\"bufferView\":0,\"count\":3,\"type\":\"VEC3\""
+        let cases: Vec<(str, str, str)> = [
+            (whole.clone(), "", "\"min\":[0.0,0.0,0.0],\"max\":[5.0,1.0,0.0]"),
+            (whole, "-1", "it counts on something that is not there"),
+            ("\"count\":100000000,\"type\":\"MAT4\"", "", "it is larger than 1 GB when it is read"),
+            ("\"count\":1000,\"type\":\"VEC3\"", "", "a list of numbers is missing or too short"),
+            ("\"bufferView\":0,\"byteOffset\":-4,\"count\":3,\"type\":\"VEC3\"", "", "a list of numbers is missing or too short"),
+        ]
+        for i in 0..cases.len() {
+            std.sys.Fs.write("${dir.path()}/$i.gltf", std.bytes.of_str(tiny_model(cases[i].0, cases[i].1)))?
+            let told = try { three_answer("{\"info\":\"$i.gltf\"}", dir.path())? } catch { SceneError { message } => message }
+            assert told.contains(cases[i].2)
+        }
+    }
+}

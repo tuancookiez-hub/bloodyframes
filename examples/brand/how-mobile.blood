@@ -13,7 +13,7 @@ fn narrow() -> how.Layout {
             how.Stop { name: "library", x: 36.0, y: 258.0, width: 280.0, height: 92.0 },
             how.Stop { name: "engine", x: 220.0, y: 440.0, width: 280.0, height: 92.0 },
             how.Stop { name: "processor", x: 36.0, y: 640.0, width: 280.0, height: 92.0 },
-            how.Stop { name: "NVIDIA GPU", x: 404.0, y: 640.0, width: 280.0, height: 92.0 },
+            how.Stop { name: "gpu", x: 404.0, y: 640.0, width: 280.0, height: 92.0 },
             how.Stop { name: "film.mp4", x: 220.0, y: 838.0, width: 280.0, height: 92.0, wet: true },
         ],
         veins: [

@@ -1,0 +1,32 @@
+/// Comments: what is read from the window and the page, and what is told.
+namespace bloodyframes
+
+priv fn small_film() -> (SceneInfo, SceneTimeline) {
+    let scenes: Vec<SceneRange> = [SceneRange { name: "one", start: 0, end: 40 }, SceneRange { name: "two \"b\"", start: 30, end: 90 }]
+    (SceneInfo { width: 100, height: 50, fps: 30, frames: 90, background: "" }, SceneTimeline { fps: 30, frames: 90, scenes })
+}
+
+test "marks are read, kept inside the picture, and the rest is left out" {
+    let (info, _times) = small_film()
+    let marks = review_marks("box 30 10 5 20\nline 1 2 3 4 500 -6\nbox 1 2\nline 1 2 3\nscript 1 2 3 4", info)
+    assert marks.len() == 2
+    assert review_bounds(marks[0]) == (5, 10, 25, 10)
+    assert marks[1].points == [(1, 2), (3, 4), (99, 0)]
+}
+
+test "a comment is one line of JSON with the scenes it is in" {
+    let (info, times) = small_film()
+    let c = Review { id: 3, text: "too \"loud\"\nhere", frame: 35, anchor: (7, 8), marks: review_marks("box 30 10 5 20\nline 1 2 3 4", info), image: "" }
+    let line = review_json(c, "film", info, times)
+    assert !line.contains("\n")
+    assert std.json.Value.parse(line)?.get_view("event") is .Some(_)
+    assert line.starts_with("{\"event\":\"bloodyframes.review\",\"text\":\"too ")
+    assert line.contains("\"scenes\":[{\"name\":\"one\",\"index\":0,\"local_frame\":35},{\"name\":\"two \\\"b\\\"\",\"index\":1,\"local_frame\":5}]")
+    assert line.contains("\"timecode\":\"00:00:01:05\"") && line.contains("\"anchor\":[7,8]")
+    assert line.contains("{\"type\":\"rect\",\"x\":5,\"y\":10,\"width\":25,\"height\":10},{\"type\":\"stroke\",\"bounds\":{\"x\":1,\"y\":2,\"width\":2,\"height\":2}}")
+    assert !line.contains("image_path")
+}
+
+test "text cannot steer the terminal" {
+    assert review_plain("a\x1b[31mb\r\nc\x07") == "a [31mb\nc "
+}

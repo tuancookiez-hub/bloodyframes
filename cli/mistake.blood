@@ -87,6 +87,54 @@ priv fn told(m: Mistake) -> str {
     "${place_of(m)}: ${m.what}\n${std.text.join(m.source, "\n")}"
 }
 
+/// For a program that reads the output.
+priv fn mistake_line(m: Mistake) -> str {
+    let place = if m.line == 0 { "\"file\":null,\"line\":null" } else { "\"file\":${std.json.encode(m.file)},\"line\":${m.line}" }
+    "{\"error\":${std.json.encode(m.what)},$place}"
+}
+
+/// What a command ends with when it meets `message` in a scene, or in one of its frames: the mistake and then its place, as the
+/// engine writes them. `main` reads that again.
+priv fn scene_mistake(message: str, files: Vec<str>, scene: str, frame: Option<u64> = .None) -> SceneError needs { std.sys.Fs } {
+    let m = explain(message, files, scene)
+    if frame is .Some(n) { if !m.what.contains("(frame $n)") { m.what.push(" (frame $n)") } }
+    SceneError { message: if m.line == 0 { m.what } else { "${m.what}\nat ${m.file}:${m.line}" } }
+}
+
+/// Reads what `scene_mistake` wrote. Everything else is a mistake without a place.
+priv fn mistake_read(message: str) -> Mistake needs { std.sys.Fs } {
+    let m = Mistake { what: message.trim(), file: "", line: 0, source: [] }
+    let at = message.rfind("\nat ") ?? { return m }
+    let place = message[at + 4..message.len()].clone()
+    let colon = place.rfind(":") ?? { return m }
+    let line = std.num.parse_u64(place[colon + 1..place.len()].trim()) ?? { return m }
+    if line == 0 || place[0..colon].contains("\n") { return m }
+    let file = place[0..colon].clone()
+    let source = lines_around(std.sys.Fs.read_text(file) ?? "", line)
+    Mistake { what: message[0..at].trim(), file, line, source }
+}
+
+/// Why a file, or something else outside of this program, did not do what it should.
+priv fn io_told(kind: std.sys.IoKind, path: str) -> str {
+    // Windows says of a name it does not allow that there is no such file.
+    let odd = std.os.target() is .Windows && ["<", ">", "|", "?", "*", "\""].any { c => path.contains(c) }
+    let why = match kind {
+        .NotFound => if odd { "a file cannot have this name here" } else { "there is no such file or folder" },
+        .Denied => "it may not be changed, or another program has it open",
+        .Exists => "something else is there already",
+        .NotDir => "a part of that path is a file and not a folder",
+        .IsDir => "that is a folder",
+        .Invalid => "a file cannot have this name here",
+        .NotEmpty => "the folder is not empty",
+        .TimedOut => "it took too long",
+        .BrokenPipe => "whoever read it has stopped",
+        .UnexpectedEof => "it ends too early",
+        .WouldBlock => "another program is using it",
+        .Other { code } => if code == std.os.ENOSPC { "the disk is full" } else { "the system says: ${(std.os.Errno { code }).message()}" },
+    }
+    "Could not read or write $path: $why"
+}
+
 /// For the window: what, where, then the source lines.
 priv fn panelled(m: Mistake) -> str {
     let what = m.what.replace("\n", " ")

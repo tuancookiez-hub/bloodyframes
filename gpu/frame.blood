@@ -5,6 +5,8 @@ namespace bloodyframes
 priv struct CardSide {
     /// Film frames may come as they were decoded.
     used: bool,
+    /// The worker's number on a card that decodes clips itself, or 0.
+    clips: u64,
     pictures: Vec<i32>,
     tables: Vec<i32>,
     tiles: Vec<i32>,
@@ -13,6 +15,8 @@ priv struct CardSide {
     clock: u64,
     /// The clock when this frame began.
     first: u64,
+    /// For the next drawings, so that their lists need not grow again: one for each drawing inside another.
+    bins: Vec<Bins>,
 }
 
 priv struct CardKept { key: Vec<u64>, slot: i32, bytes: u64, used: u64 }
@@ -26,7 +30,7 @@ priv const CARD_KEEP: u64 = 64 << 20
 /// Bytes of sheets that may wait for one drawing. More are drawn in several.
 priv const CARD_ROOM: u64 = 128 << 20
 
-priv fn card_side() -> CardSide { CardSide { used: false, pictures: [], tables: [], tiles: [], kept: [], clock: 0, first: 1 } }
+priv fn card_side() -> CardSide { CardSide { used: false, clips: 0, pictures: [], tables: [], tiles: [], kept: [], clock: 0, first: 1, bins: [] } }
 
 /// Forgets the numbers of a frame that is over.
 priv fn card_next(mut c: CardSide) {
@@ -98,7 +102,8 @@ priv fn card_mix(id: u64, mut p: Painter, l: Layer, area: Area, slot: i32) needs
 
 /// Draws runs without blend modes in one go: sorted into tiles, last drawn first.
 priv fn card_draw(id: u64, mut p: Painter, nested: bool, from: u64, to: u64, area: Area, slot: i32, back: u32, fresh: bool) needs { GpuSys } fails { GpuError } {
-    let b = Bins.new(area.width(), area.height())
+    let b = p.card.bins.try_pop() ?? Bins.new(0, 0)
+    b.start(area.width(), area.height())
     let shades: Vec<u32> = []
     let done: Vec<i32> = []
     for i in 0..to - from {
@@ -135,8 +140,9 @@ priv fn card_draw(id: u64, mut p: Painter, nested: bool, from: u64, to: u64, are
             }
         }
     }
-    went(GpuSys.draw(id, slot, back, if fresh { 1u32 } else { 0u32 }, b.heads.view_of(), b.nodes.view_of(), b.items.view_of(), b.fills.view_of(), b.edges.view_of(), shades.view_of()))?
+    went(GpuSys.draw(id, slot, back, if fresh { 1u32 } else { 0u32 }, b.heads.view_of()[0..b.cols * b.rows], b.nodes.view_of(), b.items.view_of(), b.fills.view_of(), b.edges.view_of(), shades.view_of()))?
     for s in done { GpuSys.sheet_free(id, s) }
+    p.card.bins.push(move b)
 }
 
 /// The body of a layer over `area` after its effects and mattes. Opacity and blend mode are left to whoever lays it down.
@@ -173,6 +179,7 @@ priv fn card_filtered(id: u64, mut p: Painter, l: Layer, area: Area) -> CardShee
         }
         .None => {
             GpuSys.sheet_free(id, source)
+            card_to_memory(id, mut p)?
             let s = remembered(mut p, l, area)
             let out = GpuSys.upload(id, area.width().to_u32(), area.height().to_u32(), s.canvas.pixels.view_of())
             give_back(mut p, move s)
@@ -197,7 +204,7 @@ priv fn card_filtered(id: u64, mut p: Painter, l: Layer, area: Area) -> CardShee
     CardSheet { slot, stays: true }
 }
 
-/// The number gpu_blend.h knows a blend mode by.
+/// The number gpu_blend.glsl knows a blend mode by.
 priv fn card_blend(b: Blend) -> u32 {
     match b {
         .Normal => 0u32, .Multiply => 1u32, .Screen => 2u32, .Overlay => 3u32, .Darken => 4u32, .Lighten => 5u32, .ColorDodge => 6u32, .ColorBurn => 7u32,

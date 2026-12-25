@@ -86,7 +86,7 @@ priv fn take_sheet(mut p: Painter, a: Area) -> Sheet {
     Sheet { canvas: svg.Canvas { width: a.width(), height: a.height(), pixels }, x: a.x0, y: a.y0 }
 }
 
-priv fn give_back(mut p: Painter, move s: Sheet) { if p.spare.len() < 8 { p.spare.push(move s.canvas.pixels) } }
+priv fn give_back(mut p: Painter, move s: Sheet) { if p.spare.len() < 4 { p.spare.push(move s.canvas.pixels) } }
 
 priv fn fill_pixels(mut out: [u8], color: u32) {
     let i: u64 = 0

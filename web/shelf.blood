@@ -1,0 +1,408 @@
+/// The media folder as the page lists it: what each file is, how large or long, how it looks or sounds, and where the texts of the
+/// film name it.
+namespace bloodyframes
+
+/// What was found out about a file. `mark` is another one when the file has changed, and then it is looked at again. `wave` has the
+/// loudest sample of every hundredth of a second, from 0 to 255.
+priv struct WebSeen { name: str, mark: str, facts: str, wave: Vec<u8> }
+
+priv const WEB_WAVE_RATE: u64 = 100
+
+/// What was found out about so many files is kept.
+priv const WEB_MOST_SEEN: u64 = 500
+
+/// The longest piece of a sound that the page gets to play.
+priv const WEB_LISTEN_SECONDS: u64 = 60
+
+/// What a file is by its name: `picture`, `clip`, `sound`, `font`, `captions`, `shader`, `model`, `text` or `other`.
+priv fn web_kind(name: str) -> str {
+    let end = " ${web_ending(name)} "
+    let kinds: Vec<(str, str)> = [
+        ("picture", " png jpg jpeg webp gif bmp svg "), ("clip", " mp4 mov webm mkv m4v avi mpg mpeg ogv wmv flv "),
+        ("sound", " wav mp3 ogg oga opus flac m4a aac aif aiff wma "), ("font", " ttf otf ttc otc "), ("captions", " vtt srt "),
+        ("shader", " glsl frag vert "), ("model", " glb gltf obj stl "),
+    ]
+    for k in kinds { if k.1.contains(end) { return k.0.clone() } }
+    if web_is_text(name) { "text" } else { "other" }
+}
+
+/// The path of the file that the page calls `name`, or nothing when the media folder has none of that name.
+priv fn web_media_path(scene: str, name: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    web_names_in(media_of(scene), "", 0, mut names)
+    if names.contains(name) { "${media_of(scene)}/$name" } else { "" }
+}
+
+/// `name` without what a scene writes as `$n` or `${...}`, which can be anything: the pieces around those.
+priv fn web_pieces(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, i): (u64, u64) = (0, 0)
+    while i < name.len() {
+        let next = if i + 1 < name.len() { name.byte(i + 1) } else { 0u8 }
+        if name.byte(i) != '$' || !(next == '{' || told_letter(next)) { i += 1; continue }
+        out.push(name[from..i].clone())
+        i += 1
+        if next == '{' {
+            let deep: u64 = 0
+            while i < name.len() {
+                if name.byte(i) == '{' { deep += 1 }
+                if name.byte(i) == '}' { deep -= 1 }
+                i += 1
+                if deep == 0 { break }
+            }
+        } else { while i < name.len() && told_letter(name.byte(i)) { i += 1 } }
+        from = i
+    }
+    out.push(name[from..name.len()].clone())
+    out
+}
+
+/// Whether `name` can be what those pieces stand for.
+priv fn web_fits(pieces: Vec<str>, name: str) -> bool {
+    let last = pieces.len() - 1
+    if last == 0 { return pieces[0] == name }
+    if !name.starts_with(pieces[0]) || name.len() < pieces[0].len() + pieces[last].len() || !name.ends_with(pieces[last]) { return false }
+    let (at, end) = (pieces[0].len(), name.len() - pieces[last].len())
+    for n in 1..last {
+        let found = name.find_from(pieces[n], at) ?? { return false }
+        at = found + pieces[n].len()
+        if at > end { return false }
+    }
+    true
+}
+
+/// What stands between two quotes of the same kind that follow each other.
+priv fn web_quoted(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, before): (u64, u8) = (0, 0)
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c != '"' && c != '\'' { continue }
+        if c == before { out.push(line[from..i].clone()) }
+        from = i + 1
+        before = c
+    }
+    out
+}
+
+/// The names of files in a text, in pieces, each with its line: whatever stands between quotes and ends like a file.
+priv fn web_named(text: str) -> Vec<(Vec<str>, u64)> {
+    let out: Vec<(Vec<str>, u64)> = []
+    let line: u64 = 0
+    for l in text.lines() {
+        line += 1
+        if !l.contains(".") { continue }
+        for part in web_quoted(l) {
+            let name = part[0..part.find("#") ?? part.len()].trim().clone()
+            // `bf.svg` before a quote is the beginning of a picture.
+            if name == "" || name.ends_with("bf.svg") || name.len() > 300 || name.contains("://") || name.starts_with("data:") || name.contains("<") || name.contains(">") { continue }
+            let pieces = web_pieces(name)
+            if web_kind(pieces[pieces.len() - 1]) != "other" { out.push((pieces, line)) }
+        }
+    }
+    out
+}
+
+/// Whether `line` has `word` in it, not as a part of a longer one. Both in small letters.
+priv fn web_says(line: str, word: str) -> bool {
+    let from: u64 = 0
+    while true {
+        let at = line.find_from(word, from) ?? { return false }
+        let end = at + word.len()
+        if (at == 0 || !told_letter(line.byte(at - 1))) && (end == line.len() || !told_letter(line.byte(end))) { return true }
+        from = end
+    }
+    false
+}
+
+/// `GET /media`: the files of the media folder and where the texts name them, and the names that stand for no file.
+priv fn web_shelf(scene: str) -> Answer needs { std.sys.Fs } {
+    let dir = media_of(scene)
+    let names: Vec<str> = []
+    web_names_in(dir, "", 0, mut names)
+    let texts: Vec<(str, str)> = []
+    for t in web_texts(scene) { if web_text_in(t.path) is .Some(text) { texts.push((t.name.clone(), text)) } }
+    let said = [web_named(t.1) for t in texts]
+    let files = ""
+    for name in names {
+        let path = "$dir/$name"
+        let kind = web_kind(name)
+        let s = stamp(path)
+        let uses = ""
+        let families: Vec<str> = if kind == "font" { let d: Vec<u8> = std.sys.Fs.read(path) ?? []; whole_file_facts(d.view_of(), face_start(d.view_of(), 0)).names } else { [] }
+        for n in 0..texts.len() {
+            // A list of files does not use itself.
+            if texts[n].0 == "media/$name" { continue }
+            for (pieces, line) in said[n] { if web_fits(pieces, name) { web_use(mut uses, texts[n].0, line) } }
+            if families.len() == 0 { continue }
+            let line: u64 = 0
+            for l in texts[n].1.lines() {
+                line += 1
+                let small = std.text.lower(l)
+                if (families.any { f => f.len() > 2 && web_says(small, f) }) { web_use(mut uses, texts[n].0, line) }
+            }
+        }
+        files.push("${if files == "" { "" } else { "," }}{\"name\":${std.json.encode(name)},\"kind\":\"$kind\",\"size\":${s.len},\"mark\":\"${web_mark(s)}\",\"uses\":[$uses]}")
+    }
+    let missing = ""
+    let told: Vec<str> = []
+    for n in 0..texts.len() {
+        if !texts[n].0.ends_with(".blood") { continue }
+        for (pieces, line) in said[n] {
+            if pieces.len() > 1 || names.contains(pieces[0]) || told.contains(pieces[0]) { continue }
+            told.push(pieces[0].clone())
+            let uses = ""
+            for k in 0..texts.len() { for (others, at) in said[k] { if others.len() == 1 && others[0] == pieces[0] { web_use(mut uses, texts[k].0, at) } } }
+            missing.push("${if missing == "" { "" } else { "," }}{\"name\":${std.json.encode(pieces[0])},\"uses\":[$uses]}")
+        }
+    }
+    say_json(200, "{\"files\":[$files],\"missing\":[$missing]}")
+}
+
+/// The text in a file, or nothing when it is something else, too large or cannot be read.
+priv fn web_text_in(path: str) -> Option<str> needs { std.sys.Fs } {
+    let small: Option<Vec<u8>> = web_bytes(path) catch { _ => .None }
+    if small is .Some(d) { web_as_text(d) } else { .None }
+}
+
+/// Adds a line of a text to a list of them in JSON.
+priv fn web_use(mut list: str, text: str, line: u64) {
+    let one = "[${std.json.encode(text)},$line]"
+    if !list.contains(one) { list.push("${if list == "" { "" } else { "," }}$one") }
+}
+
+priv fn web_mark(s: Stamp) -> str { "${s.modified}.${s.len}" }
+
+/// What is known of a file. Nobody waits for another file while one is examined.
+priv fn web_seen(w: Web, name: str, path: str) -> WebSeen needs { MediaSys, std.sys.Fs, std.sys.Process } {
+    let mark = web_mark(stamp(path))
+    if web_kept(w, name, mark) is .Some(seen) { return seen }
+    // One at a time: the pictures of the film go first.
+    w.helpers.acquire(1)
+    let out = web_kept(w, name, mark) ?? {
+        let (facts, wave) = web_examine(w, name, path)
+        let fresh = WebSeen { name: name.clone(), mark, facts, wave }
+        w.seen.with { mut all =>
+            all.retain { s => s.name != name }
+            if all.len() >= WEB_MOST_SEEN { all.clear() }
+            all.push(fresh.clone())
+        }
+        fresh
+    }
+    w.helpers.release(1)
+    out
+}
+
+priv fn web_kept(w: Web, name: str, mark: str) -> Option<WebSeen> {
+    w.seen.with { mut all =>
+        let out: Option<WebSeen> = .None
+        for s in all { if s.name == name && s.mark == mark { out = .Some(s.clone()) } }
+        out
+    }
+}
+
+/// The facts of a file as JSON, with `problem` when it cannot be read, and the wave of a sound.
+priv fn web_examine(w: Web, name: str, path: str) -> (str, Vec<u8>) needs { MediaSys, std.sys.Fs, std.sys.Process } {
+    let bad = "{\"problem\":\"This file cannot be read\"}"
+    match web_kind(name) {
+        "sound" => {
+            let .Some(s) = web_sound_of(w.home.ffmpeg, path) else { return (bad, []) }
+            ("{\"seconds\":${json_number(s.seconds)},\"rate\":${s.rate},\"channels\":${s.channels}}", s.wave)
+        }
+        "clip" => {
+            let c = ClipIndex.read(w.home.ffmpeg, path) catch { SceneError { .. } => { return (bad, []) } }
+            let sound: Option<WebSound> = if c.sample_rate == 0 { .None } else { web_sound_of(w.home.ffmpeg, path) }
+            let facts = "{\"seconds\":${json_number(c.seconds)},\"width\":${c.width},\"height\":${c.height},\"fps\":${json_number(c.fps())},\"rate\":${c.sample_rate},\"channels\":${c.channels}}"
+            (facts, if sound is .Some(s) { s.wave.clone() } else { [] })
+        }
+        "picture" => {
+            let (wide, high) = picture_size(std.sys.Fs.read(path) ?? [])
+            (if wide > 0.0 { "{\"width\":${json_number(wide)},\"height\":${json_number(high)}}" } else { bad }, [])
+        }
+        "font" => {
+            let d: Vec<u8> = std.sys.Fs.read(path) ?? []
+            let family = web_family(d.view_of())
+            if family == "" { return (bad, []) }
+            let f = whole_file_facts(d.view_of(), face_start(d.view_of(), 0))
+            ("{\"family\":${std.json.encode(family)},\"light\":${f.light},\"heavy\":${f.heavy},\"italic\":${f.italic}}", [])
+        }
+        "captions" | "text" => (web_text_facts(w, name, path), [])
+        _ => ("{}", [])
+    }
+}
+
+/// Captions, animations and other texts. A JSON file is what it holds.
+priv fn web_text_facts(w: Web, name: str, path: str) -> str needs { std.sys.Fs } {
+    let .Some(text) = web_text_in(path) else { return if stamp(path).len > WEB_TEXT_LIMIT { "{}" } else { "{\"problem\":\"This is not text in UTF-8\"}" } }
+    if web_ending(name) == "json" && text.contains("\"layers\"") {
+        let about: Option<str> = try w.media.lottie("{\"about\":true}\nfile $name")
+        if about is .Some(a) { return "{\"kind\":\"animation\",${a[1..a.len()]}" }
+    }
+    let captions = web_kind(name) == "captions"
+    if captions || (web_ending(name) == "json" && text.contains("\"start\"") && text.contains("\"end\"")) {
+        let track = read_captions(text, name, CaptionGrouping { max_words: 7, max_chars: 42, max_gap: 0.6, max_seconds: 5.0, hold: 0.0 }, false) catch { SceneError { message } => {
+            return if captions { "{\"problem\":${std.json.encode(message)}}" } else { "{}" }
+        } }
+        let last: f64 = 0.0
+        for c in track.cues { last = std.f64.max(last, c.end) }
+        let first = if track.cues.len() == 0 { "" } else if track.cues[0].text != "" { track.cues[0].text.clone() } else { std.text.join([s.text.clone() for s in track.cues[0].words], " ") }
+        return "{\"kind\":\"captions\",\"count\":${track.cues.len()},\"seconds\":${json_number(last)},\"first\":${std.json.encode(first)}}"
+    }
+    "{}"
+}
+
+/// The family of a font as its maker writes it, in English where there is that.
+priv fn web_family(d: [u8]) -> str {
+    let table = table_view(d, face_start(d, 0), "name")
+    let store = u16_at(table, 4)
+    let (best, rank): (str, u64) = ("", 0)
+    for i in 0..u16_at(table, 2) {
+        let at = 6 + i * 12
+        let (platform, language, id) = (u16_at(table, at), u16_at(table, at + 4), u16_at(table, at + 6))
+        if platform != 3 || (id != 1 && id != 16) { continue }
+        let (size, from) = (u16_at(table, at + 8), store + u16_at(table, at + 10))
+        let worth: u64 = 1 + (if id == 16 { 1 } else { 0 }) + (if language == 0x409 { 2 } else { 0 })
+        if from + size > table.len || worth <= rank { continue }
+        let name = ""
+        for k in 0..size / 2 { let c = u16_at(table, from + k * 2); std.text.push_scalar(mut name, if c < 32 || (c >= 0xD800 && c < 0xE000) { 32u32 } else { c.to_u32() }) }
+        best = name.trim().clone()
+        rank = worth
+    }
+    if best == "" { let names = whole_file_facts(d, face_start(d, 0)).names; if names.len() > 0 { return names[0].clone() } }
+    best
+}
+
+priv struct WebSound { seconds: f64, rate: u64, channels: u64, wave: Vec<u8> }
+
+/// Listens to a sound file from beginning to end without ever holding all of it: a film can have hours of sound.
+@overflow(wrap)
+priv fn web_sound_of(ffmpeg: str, path: str) -> Option<WebSound> needs { MediaSys } {
+    // As in the mix, a sound that begins late in its file has that silence in front.
+    let filter = if path.ends_with(".ogg") { "aformat=channel_layouts=mono|stereo" } else { "aformat=channel_layouts=mono|stereo,aresample=first_pts=0" }
+    let tool = Tool.start(ffmpeg, ["-nostdin", "-loglevel", "error", "-i", path.clone(), "-map", "0:a:0", "-af", filter.clone(), "-c:a", "pcm_s16le", "-fflags", "+bitexact", "-f", "wav", "-"], false) catch { _ => { return .None } }
+    let block = Vec.filled<u8>(1 << 16, 0u8)
+    let out = WebSound { seconds: 0.0, rate: 0, channels: 0, wave: [] }
+    let (samples, loud, left): (u64, u64, u64) = (0, 0, 0)
+    let first = true
+    while true {
+        let got = tool.read(mut block.slice_mut(0, 1 << 16))
+        let d = block.view_of()
+        let at: u64 = 0
+        if first {
+            at = web_wave_start(d[0..got])
+            if at == 0 { break }
+            out.channels = u16_le_at(d, 22)
+            out.rate = std.bytes.load_u32_le(d, 24).to_u64()
+            if out.channels == 0 || out.channels > 2 || out.rate < WEB_WAVE_RATE { break }
+            first = false
+        }
+        while at + 1 < got {
+            let v = u16_le_at(d, at)
+            loud = std.num.max(loud, if v < 32768 { v } else { 65536 - v })
+            samples += 1
+            left += WEB_WAVE_RATE
+            // The hundredths of a second fall between samples, so what is over counts for the next one.
+            if left >= out.rate * out.channels { out.wave.push((std.num.min(loud, 32767) * 255 / 32767).to_u8()); loud = 0; left -= out.rate * out.channels }
+            at += 2
+        }
+        if got < block.len() { break }
+    }
+    let said = tool.finish()
+    if said != "" || first || samples == 0 { return .None }
+    if left > 0 { out.wave.push((std.num.min(loud, 32767) * 255 / 32767).to_u8()) }
+    out.seconds = samples.to_f64() / (out.rate * out.channels).to_f64()
+    .Some(out)
+}
+
+priv fn u16_le_at(d: [u8], at: u64) -> u64 { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
+
+/// Where the samples of a WAV file begin, or 0 when this is none.
+priv fn web_wave_start(d: [u8]) -> u64 {
+    let at = std.bytes.find(d, 0, d.len, "data")
+    if d.len < 44 || !std.bytes.starts_with(d, "RIFF") || at + 8 > d.len { 0 } else { at + 8 }
+}
+
+/// All that `ffmpeg` writes when it is told `args`, or nothing.
+priv fn web_ffmpeg(ffmpeg: str, args: Vec<str>) -> Vec<u8> needs { MediaSys } {
+    let tool = Tool.start(ffmpeg, args, false) catch { _ => { return [] } }
+    let block = Vec.filled<u8>(1 << 16, 0u8)
+    let out: Vec<u8> = []
+    while true {
+        let got = tool.read(mut block.slice_mut(0, 1 << 16))
+        let at = out.len()
+        out.resize_u8(at + got, 0u8)
+        out.copy_from_slice(at, block.view_of(), 0, got)
+        if got < block.len() { break }
+    }
+    if tool.finish() == "" { out } else { [] }
+}
+
+/// `GET /listen?name=&from=`: a part of a sound for the page to play, from millisecond `from`.
+priv fn web_listen(w: Web, a: Ask) -> Answer needs { MediaSys, std.sys.Fs } {
+    let path = web_media_path(w.home.path, ask_word(a, "name"))
+    if path == "" { return say_text(404, "text/plain", "There is no such file") }
+    let from = std.text.fmt_f64_fixed(ask_number(a, "from", 0).to_f64() / 1000.0, 3)
+    let body = web_ffmpeg(w.home.ffmpeg, ["-nostdin", "-loglevel", "error", "-ss", from, "-i", path.clone(), "-map", "0:a:0", "-t", "$WEB_LISTEN_SECONDS", "-ac", "2", "-ar", "$SOUND_RATE", "-c:a", "pcm_s16le", "-f", "wav", "-"])
+    if body.len() == 0 { say_text(422, "text/plain", "This sound cannot be read") } else { Answer { status: 200, kind: "audio/wav", body } }
+}
+
+/// `GET /look?name=&w=&at=`: a small picture of a file, `w` pixels wide. A clip is shown at millisecond `at`, all else as the film
+/// would draw it.
+priv fn web_look(w: Web, a: Ask, mut kit: Kit) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys } {
+    let name = ask_word(a, "name")
+    let path = web_media_path(w.home.path, name)
+    if path == "" { return say_text(404, "text/plain", "There is no such file") }
+    let wide = std.num.clamp(ask_number(a, "w", 320), 32, 1280)
+    w.helpers.acquire(1)
+    let body: Option<Vec<u8>> = if web_kind(name) == "clip" {
+        let at = std.text.fmt_f64_fixed(ask_number(a, "at", 0).to_f64() / 1000.0, 3)
+        .Some(web_ffmpeg(w.home.ffmpeg, ["-nostdin", "-loglevel", "error", "-ss", at, "-i", path.clone(), "-frames:v", "1", "-vf", "scale=$wide:-2", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"]))
+    } else { try web_drawn(w, name, path, wide, mut kit) }
+    w.helpers.release(1)
+    let jpeg = body ?? []
+    if jpeg.len() == 0 { say_text(422, "text/plain", "There is no picture of this file") } else { Answer { status: 200, kind: "image/jpeg", body: jpeg } }
+}
+
+/// A picture, a font or an animation, drawn by the program itself.
+priv fn web_drawn(w: Web, name: str, path: str, wide: u64, mut kit: Kit) -> Vec<u8> needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys } fails { SceneError } {
+    refresh_kit(mut kit, w.home)?
+    let (high, inside): (u64, str) = (wide / 4, "")
+    match web_kind(name) {
+        "picture" => {
+            let (across, down) = picture_size(std.sys.Fs.read(path) ?? [])
+            if across <= 0.0 || down <= 0.0 { fail SceneError { message: "$name is not a picture that can be read" } }
+            // A very tall one is shown whole, but not at this width.
+            high = std.num.clamp((wide.to_f64() * down / across + 0.5).to_u64(), 1, wide)
+            inside = "<image href='${web_link(name)}' width='$wide' height='$high'/>"
+        }
+        "font" => {
+            let d: Vec<u8> = std.sys.Fs.read(path) ?? []
+            let f = whole_file_facts(d.view_of(), face_start(d.view_of(), 0))
+            let family = web_family(d.view_of()).replace("&", "&amp;").replace("<", "&lt;").replace("'", "&apos;")
+            let size = high.to_f64() * 0.56
+            inside = "<text x='${wide / 24}' y='${high.to_f64() * 0.68}' font-family='$family' font-weight='${std.num.clamp(400, f.light, f.heavy)}'${if f.italic { " font-style='italic'" } else { "" }} font-size='$size' fill='#e3e1dd'>Aa Bb Cc 123</text>"
+        }
+        "text" => {
+            high = wide * 9 / 16
+            let about = w.media.lottie("{\"about\":true}\nfile $name")?
+            let half = (std.num.parse_f64(text_between(about, "\"seconds\":", ",")) ?? 1.0) / 2.0
+            inside = w.media.lottie("{\"at\":$half,\"width\":$wide,\"height\":$high}\nfile $name")?
+        }
+        _ => { fail SceneError { message: "There is no picture of $name" } }
+    }
+    let squares = "<defs><pattern id='squares' width='16' height='16' patternUnits='userSpaceOnUse'><rect width='16' height='16' fill='#171616'/><path d='M0 0h8v16h8v-8h-16z' fill='#211f1e'/></pattern></defs><rect width='$wide' height='$high' fill='url(#squares)'/>"
+    let doc = "<svg xmlns='http://www.w3.org/2000/svg' width='$wide' height='$high'>${if web_kind(name) == "font" { "" } else { squares }}$inside</svg>"
+    kit.fonts.prepare(doc)
+    let p = new_painter(wide, high)?
+    record_markup(doc, SceneInfo { width: wide, height: high, fps: 30, frames: 1, background: "#131212" }, 0, kit.fonts, mut kit.clips, w.media, mut p)?
+    p.flush()
+    let pic = image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: std.mem.take(mut p.canvas.pixels) }
+    image.jpeg_encode(pic, 88u32) catch { _ => { fail SceneError { message: "The picture could not be packed for the page" } } }
+}
+
+/// A file's name as the address of a picture in markup.
+priv fn web_link(name: str) -> str {
+    let out = name.replace("%", "%25")
+    for (sign, code) in [("#", "%23"), ("&", "%26"), ("<", "%3C"), (">", "%3E"), ("'", "%27"), ("\"", "%22")] { out = out.replace(sign, code) }
+    out
+}

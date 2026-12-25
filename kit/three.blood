@@ -16,10 +16,19 @@ pub struct Texture {
     /// How often it repeats across and down.
     pub repeat: Vec2 = Vec2 { x: 1.0, y: 1.0 },
     pub offset: Vec2 = Vec2 {},
+    /// What is wrong with it, told when the picture is made.
+    priv wrong: str = "",
 }
 
-/// A picture in `media`, or the `href` of a clip to play a film on it. Without a name, as from a clip that is over, there is none.
-pub fn Texture.file(name: str) -> Texture { let source = ""; if name != "" { source = "file,"; push_word(mut source, name) }; Texture { source } }
+/// A picture in `media`, one from `bf.pixels`, or the `href` of a clip to play a film on it. Without a name, as from a clip that is over,
+/// there is none.
+pub fn Texture.file(name: str) -> Texture {
+    if name == "" { return Texture {} }
+    if bf.noted_in(name) is .Some(wrong) { return Texture { source: "-", wrong } }
+    let source = "file,"
+    push_word(mut source, name)
+    Texture { source }
+}
 /// SVG as a texture of `width` by `height` pixels. Its fonts must be in `media`.
 pub fn Texture.draw(picture: bf.Svg, width: u64, height: u64) -> Texture { let source = "svg,$width,$height,"; push_word(mut source, picture.text); Texture { source } }
 pub fn Texture.repeat(move t: Texture, across: f64, down: f64) -> Texture { t.repeat = Vec2 { x: across, y: down }; t }
@@ -163,7 +172,7 @@ pub struct Node {
     pub receive_shadow: bool = true,
     /// Many copies of the mesh, drawn in one go.
     pub instances: Option<Vec<Place>> = .None,
-    /// How far each other form of a model's shape is reached.
+    /// How far each other form of a shape is reached: those of a model, or the `morphs` of your own `bf3.Triangles`.
     pub morph: Vec<f64> = [],
     pub light: Light = Light {},
     pub particles: Vec<Particle> = [],
@@ -175,6 +184,11 @@ pub struct Node {
     pub parts: Vec<Part> = [],
     /// One more than the number of the node it is in, or 0.
     priv inside: u64 = 0,
+    /// The nodes of a scene that this one stands for, until it is added.
+    priv inner: Vec<Node> = [],
+    /// What pulls its points, see `scene.bind`.
+    priv bones: Vec<Bone> = [],
+    priv wrong: str = "",
 }
 
 /// Holds others, to move them together.
@@ -186,6 +200,10 @@ pub fn Node.light(move light: Light) -> Node { Node { light } }
 pub fn Node.particles(move list: Vec<Particle>, additive: bool = false) -> Node { Node { particles: list, additive } }
 /// A .glb or .gltf file in `media`. It has the materials of its file until `material` is set.
 pub fn Node.model(file: str) -> Node { Node { model: file.clone(), material: Material { shading: .FromFile } } }
+
+/// Another scene as one thing, to place, turn and size it: `let room = scene.add(bf3.Node.scene(other).at(2.0, 0.0, 0.0).scaled(0.5))`.
+/// Node `n` of `other` is then node `room + 1 + n`. Its lamps come along; its environment, background, fog and reflector do not.
+pub fn Node.scene(move other: Scene) -> Node { Node { inner: std.mem.replace(mut other.nodes, []) } }
 
 pub fn Node.at(move n: Node, x: f64, y: f64, z: f64) -> Node { n.position = vec3(x, y, z); n }
 pub fn Node.with_position(move n: Node, position: Vec3) -> Node { n.position = position; n }
@@ -258,23 +276,33 @@ pub struct Scene {
 }
 
 /// Puts a node into the scene, and gives its number.
-pub fn Scene.add(mut s: Scene, move n: Node) -> u64 { s.nodes.push(move n); s.nodes.len() - 1 }
+pub fn Scene.add(mut s: Scene, move n: Node) -> u64 {
+    let at = s.nodes.len()
+    let inner = std.mem.replace(mut n.inner, [])
+    s.nodes.push(move n)
+    for one in move inner {
+        one.inside += at + 1
+        for b in mut one.bones { b.node += at + 1 }
+        s.nodes.push(move one)
+    }
+    at
+}
 /// Puts a node inside of node `parent`, and gives its number.
 pub fn Scene.add_to(mut s: Scene, parent: u64, move n: Node) -> u64 { n.inside = parent + 1; s.add(move n) }
 /// The first node with this name.
 pub fn Scene.find(s: Scene, name: str) -> Option<u64> { for i in 0..s.nodes.len() { if s.nodes[i].name == name { return .Some(i) } }; .None }
 
 priv fn placement_of(n: Node) -> Placement { placed(n.position, n.rotation, n.scale) }
-priv fn Scene.placement(s: Scene, node: u64) -> Placement {
+priv fn placement_in(s: Scene, node: u64) -> Placement {
     let m = placement_of(s.nodes[node])
     let up = s.nodes[node].inside
     while up > 0 { m = nested(m, placement_of(s.nodes[up - 1])); up = s.nodes[up - 1].inside }
     m
 }
 /// Where a node is in the scene, for `camera.project` and `camera.focus_on`.
-pub fn Scene.world_position(s: Scene, node: u64) -> Vec3 { s.placement(node).at }
+pub fn Scene.world_position(s: Scene, node: u64) -> Vec3 { placement_in(s, node).at }
 /// Where a point of a node is in the scene.
-pub fn Scene.local_to_world(s: Scene, node: u64, point: Vec3) -> Vec3 { point_of(s.placement(node), point) }
+pub fn Scene.local_to_world(s: Scene, node: u64, point: Vec3) -> Vec3 { point_of(placement_in(s, node), point) }
 
 /// Where the scene is seen from. Every method gives a new one.
 @derive(Copy)

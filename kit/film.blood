@@ -13,6 +13,10 @@ pub struct Film {
     pub audio: Vec<Track> = [],
     /// The parts of the film, one after another. `f.scene` tells `draw` which of them a frame is in.
     pub scenes: Vec<Scene> = [],
+    /// What is done to the finished sound.
+    pub master: Master = Master {},
+    /// How `bf render` makes the file.
+    pub export: Export = Export {},
 }
 
 /// A named part of the film.
@@ -81,6 +85,8 @@ pub struct Frame {
     pub fps: u64,
     pub width: u64,
     pub height: u64,
+    /// Whether it is drawn for `bf preview`, and not for a film, a picture or a check. For notes to oneself, and for less of what is slow.
+    pub preview: bool = false,
     /// The scenes that are on screen, the later ones on top.
     priv parts: Vec<Part> = [],
     /// All scenes of the film.
@@ -112,5 +118,5 @@ priv fn trouble(film: Film) -> str {
     }
     if film.seconds != AUTO && !(film.seconds > 0.0 && film.seconds.is_finite()) { return "The film lasts ${film.seconds} seconds, it must be a number above 0" }
     for t in film.audio { let wrong = trouble_in(t); if wrong != "" { return wrong } }
-    ""
+    trouble_in_output(film.export, film.master)
 }

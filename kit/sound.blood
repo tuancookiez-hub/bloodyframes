@@ -90,8 +90,10 @@ priv fn sound_length(tracks: Vec<Track>, fps: u64, who: str) -> f64 needs { Rend
     most.to_f64() / fps.to_f64()
 }
 
-/// The film with every length known, and the sound of its scenes among its own.
+/// The film with every length known, the sound of its scenes among its own, and the frame rate that `--fps` asks for.
 pub fn ready(move film: Film) -> Film needs { Renderer } {
+    let fps = std.num.parse_u64(Renderer.answer("fps")) ?? 0
+    if fps > 0 { film.fps = fps }
     let wrong = trouble(film)
     if wrong != "" { stop(wrong) }
     for t in mut film.audio { cut_short(mut t) }

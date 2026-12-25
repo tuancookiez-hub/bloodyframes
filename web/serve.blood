@@ -1,71 +1,117 @@
 /// One worker of `preview --web`: it takes a connection and answers what comes in on it.
 namespace bloodyframes
 
-/// What a worker keeps between requests. The scene is loaded when the first frame is asked for.
-priv struct WebDesk { reel: Reel, painter: Painter, film: u64 }
-
-/// A connection that says nothing this long is closed: browsers open some in advance.
+/// A connection has this long to bring a whole request. Browsers open some in advance, which say nothing.
 priv const WEB_QUIET_MS: f64 = 5000.0
 
-priv fn web_serve(w: Web) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, SceneSys } {
+priv fn web_serve(w: Web) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, SceneSys, GpuSys } {
     let kit = blank_kit(w.home)
     defer close_kit(move kit)
-    let desk: Vec<WebDesk> = []
+    let desk: Vec<Desk> = []
     let p = std.sys.Poll.open() catch { _ => { return } }
+    // Half seconds in which nobody called. Then the graphics card is given back.
+    let idle: u64 = 0
     while true {
-        if !comes(mut p, w.listener) { continue }
-        // Another worker may have been quicker.
-        let fd = std.sys.Net.accept(w.listener) catch { _ => { continue } }
-        std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
-        let inbox = std.bytes.Bytes.new()
-        let quiet_from = now_ms()
-        while true {
-            if !comes(mut p, fd) { if now_ms() - quiet_from > WEB_QUIET_MS { break }; continue }
-            let got: u64 = std.sys.Net.recv(fd, mut inbox) catch { _ => 0 }
-            if got == 0 || inbox.len() > ASK_LIMIT { break }
-            let text = inbox.to_str() catch { _ => { break } }
-            if !text.contains("\r\n\r\n") { continue }
-            inbox.clear()
-            let ask = read_ask(text)
-            let keep = if ask is .Some(a) { a.keep } else { false }
-            let answer = match ask {
-                .None => say_text(400, "text/plain", "Not a request this program knows")
-                .Some(a) => if welcome(a, w.port) { answer_ask(w, a, mut kit, mut desk) } else { say_text(403, "text/plain", "This page is for this computer only") }
-            }
-            let head = std.bytes.of_str(answer_head(answer, keep))
-            let sent: Option<()> = .Some({ std.sys.Net.send(fd, head.view_of()) catch { _ => { break } } })
-            std.sys.Net.send(fd, answer.body.view_of()) catch { _ => { break } }
-            quiet_from = now_ms()
-            if !keep || sent is .None { break }
+        if !ready_within(mut p, w.listener, .Readable, 500) {
+            idle += 1
+            if idle == 3 && desk.len() > 0 { desk_off_card(mut desk[0]); desk[0].no_card = false }
+            if idle == 60 { GpuSys.rest() }
+            continue
         }
+        idle = 0
+        // Another worker may have been quicker.
+        let fd = std.sys.Net.accept_nonblocking(w.listener) catch { _ => { continue } }
+        web_talk(w, fd, mut p, mut kit, mut desk)
         std.sys.Net.close_quiet(move fd)
     }
 }
 
-/// Waits up to half a second for something to read, or for a caller when `fd` listens.
-priv fn comes(mut p: std.sys.Poller, fd: std.os.Fd) -> bool needs { std.sys.Poll } {
+/// Answers what comes in on a connection until it ends, is too slow, or takes the place of another one.
+priv fn web_talk(w: Web, fd: std.os.Fd, mut p: std.sys.Poller, mut kit: Kit, mut desk: Vec<Desk>) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, SceneSys, GpuSys } {
+    let inbox = std.bytes.Bytes.new()
+    let since = now_ms()
+    while now_ms() - since < WEB_QUIET_MS {
+        if !ready_within(mut p, fd, .Readable, 500) {
+            if inbox.len() == 0 && web_crowded(w, mut p) { return }
+            continue
+        }
+        let got: u64 = std.sys.Net.recv(fd, mut inbox) catch { _ => 0 }
+        if got == 0 { return }
+        let keep = false
+        let answer = match hear(inbox.view_of(), w.port, w.key) {
+            .Part => { continue }
+            .Broken => say_text(400, "text/plain", "Not a request this program knows")
+            .Unwelcome => say_text(403, "text/plain", "This page is for this computer only")
+            .Whole { ask } => {
+                if ask.path == "/events" {
+                    // That can take long, and somebody else may need the room on the card.
+                    if desk.len() > 0 { desk_off_card(mut desk[0]) }
+                    wait_for_news(w, ask_number(ask, "since", 0), fd, mut p)
+                }
+                keep = ask.keep && !web_crowded(w, mut p)
+                answer_ask(w, ask, mut kit, mut desk)
+            }
+        }
+        inbox.clear()
+        let head = std.bytes.of_str(answer_head(answer, keep))
+        if !web_send(fd, mut p, move head) || !web_send(fd, mut p, move answer.body) || !keep { return }
+        since = now_ms()
+    }
+}
+
+/// Whether somebody waits for a worker, because all of them have a connection.
+priv fn web_crowded(w: Web, mut p: std.sys.Poller) -> bool needs { std.sys.Poll } { ready_within(mut p, w.listener, .Readable, 0) }
+
+/// Waits up to `ms` until `fd` can be read or written. One that listens can be read when somebody calls.
+priv fn ready_within(mut p: std.sys.Poller, fd: std.os.Fd, for_what: std.sys.InterestFlag, ms: u64) -> bool needs { std.sys.Poll } {
     let raw = fd.borrow().raw_fd()
-    std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { _ => { return false } }
+    std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(for_what)) catch { _ => { return false } }
     let events: Vec<std.sys.PollEvent> = []
-    let n: u64 = std.sys.Poll.wait(mut p, mut events, .Some(500000000)) catch { _ => 0 }
+    let n: u64 = std.sys.Poll.wait(mut p, mut events, .Some(ms * 1000000)) catch { _ => 0 }
     std.sys.Poll.deregister(mut p, raw) catch { _ => () }
     n > 0
 }
 
-priv fn answer_ask(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys } {
+/// Sends all of `bytes`, as long as the other side keeps taking some.
+priv fn web_send(fd: std.os.Fd, mut p: std.sys.Poller, move bytes: Vec<u8>) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let rest = std.bytes.Bytes.from_vec(move bytes)
+    let at: u64 = 0
+    let since = now_ms()
+    while at < rest.len() {
+        let n: u64 = std.sys.Net.send_from(fd, rest, at) catch { std.sys.IoError { kind, .. } => { if kind is .WouldBlock { 0 } else { return false } } }
+        if n > 0 { at += n; since = now_ms(); continue }
+        if now_ms() - since > WEB_QUIET_MS { return false }
+        let _ = ready_within(mut p, fd, .Writable, 500)
+    }
+    true
+}
+
+/// Waits until the board has changed since `version`: for 20 seconds at most, and only while the page is still there and nobody else
+/// needs the worker.
+priv fn wait_for_news(w: Web, version: u64, fd: std.os.Fd, mut p: std.sys.Poller) needs { std.sys.Poll } {
+    for _ in 0..500 {
+        let same = w.board.with { mut b => b.version == version }
+        if !same || ready_within(mut p, fd, .Readable, 40) || web_crowded(w, mut p) { return }
+    }
+}
+
+priv fn answer_ask(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<Desk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, GpuSys } {
     if a.method == "GET" {
         match a.path {
-            "/" => { return say_text(200, "text/html; charset=utf-8", PAGE_HTML) }
+            "/" => { return say_text(200, "text/html; charset=utf-8", PAGE_HTML.replace("name=\"key\" content=\"\"", "name=\"key\" content=\"${w.key}\"")) }
             "/style.css" => { return say_text(200, "text/css; charset=utf-8", PAGE_CSS) }
-            "/app.js" => { return say_text(200, "text/javascript; charset=utf-8", PAGE_JS) }
-            "/events" => { return news(w, ask_number(a, "since", 0)) }
+            "/events" => { return say_json(200, w.board.with { mut b => board_json(w, b) }) }
             "/sound" => { return mixed_sound(w) }
             "/frame" | "/svg" => { return drawn_answer(w, a, mut kit, mut desk) }
-            _ => {}
+            "/notes" => { return web_notes(w) }
+            "/text" | "/media" | "/about" | "/wave" | "/look" | "/listen" => { return file_answer(w, a, mut kit) }
+            _ => { let script = page_script(a.path); if script != "" { return say_text(200, "text/javascript; charset=utf-8", script) } }
         }
     } else if a.method == "POST" {
         match a.path {
-            "/still" => { return drawn_answer(w, a, mut kit, mut desk) }
+            "/still" | "/note" => { return drawn_answer(w, a, mut kit, mut desk) }
+            // Two pages must not come between each other's look at a file and what they write.
+            "/text" => { return w.pen.with { mut _ => web_write_text(w.home.path, ask_word(a, "name"), ask_word(a, "base"), a.body) } }
             "/reload" => { w.board.with { mut b => b.reload = true }; return say_json(200, "{}") }
             "/render" => { return order_film(w, a) }
             "/cancel" => { w.board.with { mut b => b.making.cancel = true }; return say_json(200, "{}") }
@@ -75,14 +121,21 @@ priv fn answer_ask(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answ
     say_text(404, "text/plain", "There is nothing here")
 }
 
-/// Waits until the board has changed since `version`, up to 20 seconds.
-priv fn news(w: Web, version: u64) -> Answer needs { std.sys.Clock } {
-    for _ in 0..500 {
-        let told = w.board.with { mut b => if b.version == version { "" } else { board_json(w, b) } }
-        if told != "" { return say_json(200, told) }
-        std.sys.Clock.sleep(std.time.millis(40))
+/// Answers what the page asks about the files of the film.
+priv fn file_answer(w: Web, a: Ask, mut kit: Kit) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys } {
+    let (scene, name) = (w.home.path.clone(), ask_word(a, "name"))
+    match a.path {
+        "/text" => web_read_text(scene, name)
+        "/media" => web_shelf(scene)
+        "/look" => web_look(w, a, mut kit)
+        "/listen" => web_listen(w, a)
+        _ => {
+            let path = web_media_path(scene, name)
+            if path == "" { return say_text(404, "text/plain", "There is no such file") }
+            let seen = web_seen(w, name, path)
+            if a.path == "/wave" { Answer { status: 200, kind: "application/octet-stream", body: seen.wave.clone() } } else { say_json(200, seen.facts) }
+        }
     }
-    say_json(200, w.board.with { mut b => board_json(w, b) })
 }
 
 priv fn order_film(w: Web, a: Ask) -> Answer {
@@ -91,7 +144,7 @@ priv fn order_film(w: Web, a: Ask) -> Answer {
     let taken = w.board.with { mut b =>
         let free = b.making.state != "running"
         if free {
-            b.making = Making { state: "running", percent: 0, text: "", wanted: .Some(Order { from, to, draft: ask_number(a, "draft", 0) == 1 }), cancel: false }
+            b.making = Making { state: "running", percent: 0, text: "", wanted: .Some(Order { from, to, fps: std.num.max(ask_number(a, "fps", 0), 1), draft: ask_number(a, "draft", 0) == 1 }), cancel: false }
             b.version += 1
         }
         free
@@ -100,7 +153,7 @@ priv fn order_film(w: Web, a: Ask) -> Answer {
 }
 
 /// The film's sound, mixed from files opened anew: the page asks once for each change.
-priv fn mixed_sound(w: Web) -> Answer needs { MediaSys, std.sys.Process } {
+priv fn mixed_sound(w: Web) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Process } {
     let (sound, tracks, seconds) = w.board.with { mut b => (b.sound, b.mix.tracks.clone(), b.mix.seconds) }
     if tracks == "" { return say_text(404, "text/plain", "The film is silent") }
     let m = Media.open(media_of(w.home.path), w.home.ffmpeg)
@@ -115,26 +168,32 @@ priv fn mixed_sound(w: Web) -> Answer needs { MediaSys, std.sys.Process } {
 }
 
 /// Answers with a picture, its markup or the name of a saved still, or with the mistake that prevents it.
-priv fn drawn_answer(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys } {
+priv fn drawn_answer(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<Desk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, GpuSys } {
     w.hands.acquire(1)
-    let out = try { draw_for(w, a, mut kit, mut desk)? } catch { SceneError { message } => {
+    let out = try { if a.path == "/note" { web_take_note(w, a, mut kit, mut desk)? } else { draw_for(w, a, mut kit, mut desk)? } } catch { SceneError { message } => {
         let files: Vec<str> = if desk.len() > 0 { desk[0].reel.files.clone() } else { [w.home.path.clone()] }
-        say_json(422, mistake_json(explain(message, files, w.home.path)))
+        say_json(422, mistake_json(explain(message, files, w.home.path), w.home.path))
     } }
     w.hands.release(1)
     out
 }
 
-priv fn draw_for(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys } fails { SceneError } {
+/// Has the scene of `film` loaded on this worker's desk.
+priv fn desk_ready(w: Web, film: u64, mut kit: Kit, mut desk: Vec<Desk>) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, GpuSys } fails { SceneError } {
+    if desk.len() > 0 && desk[0].film == film { return }
+    // Not from its files: they may have a mistake by now, and the page still shows the scene from before.
+    let run = w.board.with { mut b => b.run.clone() }
+    refresh_kit(mut kit, w.home)?
+    let reel = load_again(if run == "" { w.home.path.clone() } else { run }, mut kit, w.media)?
+    if desk.len() > 0 { close_desk(mut desk[0]); desk.clear() }
+    desk.push(new_desk(move reel, film)?)
+}
+
+priv fn draw_for(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<Desk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, GpuSys } fails { SceneError } {
     let film = w.board.with { mut b => b.film }
     // The page has already heard of a newer scene, or is about to.
     if film == 0 || ask_number(a, "film", 0) != film { return say_text(409, "text/plain", "The scene has changed") }
-    if desk.len() == 0 || desk[0].film != film {
-        refresh_kit(mut kit, w.home)?
-        let reel = load_again(w.home.path, mut kit, w.media)?
-        if desk.len() > 0 { scene_close(desk[0].reel.id); desk.clear() }
-        desk.push(WebDesk { reel, painter: new_painter(2, 2)?, film })
-    }
+    desk_ready(w, film, mut kit, mut desk)?
     let (id, info) = (desk[0].reel.id, desk[0].reel.info.clone())
     let frame = std.num.min(ask_number(a, "n", 0), info.frames - 1)
     if a.path == "/svg" { return say_text(200, "text/plain; charset=utf-8", scene_markup(id, frame, mut kit.fonts, w.media)?) }
@@ -144,18 +203,18 @@ priv fn draw_for(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<WebDesk>) -> Answer
         let p = new_painter(wide, high)?
         record_frame(id, info, frame, mut kit.fonts, mut kit.clips, w.media, mut p)?
         p.flush()
-        let out = "${name_of(w.home.path)}-${frame_digits(frame)}.png"
+        let out = still_name(name_of(w.home.path), frame)
         save_png(move p, out) catch { _ => { fail SceneError { message: "$out could not be written" } } }
         return say_json(200, "{\"saved\":${std.json.encode(out)}}")
     }
-    if desk[0].painter.canvas.width != wide || desk[0].painter.canvas.height != high { desk[0].painter = new_painter(wide, high)? }
-    record_frame(id, info, frame, mut kit.fonts, mut kit.clips, w.media, mut desk[0].painter)?
-    desk[0].painter.flush()
+    let at = desk_painter(mut desk[0], ask_number(a, "small", 0) == 1, wide, high)?
+    // As in the window, a frame goes to the card when it takes twice as long as it is on screen.
+    let _ = desk_draw(mut desk[0], at, frame, 2000.0 / info.fps.to_f64(), mut kit, w.media)?
     // Lent to the encoder and put back.
-    let pic = image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: std.mem.take(mut desk[0].painter.canvas.pixels) }
+    let pic = image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: std.mem.take(mut desk[0].painters[at].canvas.pixels) }
     // Moving pictures have half the colour detail, as in the finished film. A still one is shown whole.
     let packed: Option<Vec<u8>> = if ask_number(a, "sharp", 0) == 1 { try image.jpeg_encode(pic, 95u32) } else { try image.jpeg_encode_420(pic, 85u32) }
-    desk[0].painter.canvas.pixels = move pic.pixels
+    desk[0].painters[at].canvas.pixels = move pic.pixels
     if move packed is .Some(body) { return Answer { status: 200, kind: "image/jpeg", body } }
     fail SceneError { message: "The picture could not be packed for the page" }
 }

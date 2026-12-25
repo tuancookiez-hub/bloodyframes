@@ -13,7 +13,7 @@ fn wide() -> Layout {
             Stop { name: "library", x: 306.0, y: 64.0, width: 170.0, height: 84.0 },
             Stop { name: "engine", x: 552.0, y: 150.0, width: 160.0, height: 84.0 },
             Stop { name: "processor", x: 800.0, y: 64.0, width: 190.0, height: 84.0 },
-            Stop { name: "NVIDIA GPU", x: 800.0, y: 236.0, width: 190.0, height: 84.0 },
+            Stop { name: "gpu", x: 800.0, y: 236.0, width: 190.0, height: 84.0 },
             Stop { name: "film.mp4", x: 1068.0, y: 150.0, width: 180.0, height: 84.0, wet: true },
         ],
         veins: [

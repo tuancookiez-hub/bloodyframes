@@ -2,10 +2,11 @@
 namespace bloodyframes
 
 @derive(Copy, Eq)
-priv enum ShadeKind { Linear, Radial, Picture, Tile }
+priv enum ShadeKind { Linear, Radial, Picture, Tile, Below }
 
 /// `inv` takes device points to shade space: along x from 0 to 1 for Linear, the unit circle for
-/// Radial, pixels of the picture or tile for the others.
+/// Radial, pixels of the picture or tile for the others. `Below` is a shader that has to see what lies below it first: number `from` of
+/// the painter's. It becomes a Picture before anything is painted.
 @derive(Copy)
 priv struct Shade {
     kind: ShadeKind,
@@ -144,8 +145,8 @@ priv fn finish_tile(mut p: Painter, at: u64) {
 /// Fills an outline pixel by pixel: through a sheet of its coverage, unless it is whole pixels.
 priv fn paint_shade(mut p: Painter, run: Run, mut s: Sheet) {
     let area = area_of(loose_box(p.texts[run.from], run.view)).meet(s.area())
-    if area.is_empty() { return }
     let shaded = run.ink is .Shade
+    if area.is_empty() || (shaded && p.shades[run.at].kind is .Below) { return }
     let sh = if shaded { finish_tile(mut p, run.at); p.shades[run.at] } else { Shade { kind: .Linear, inv: svg.tf_identity() } }
     let lie = Lie { inv: sh.inv, smooth: sh.smooth, wrap: sh.wrap }
     let level: u64 = 0

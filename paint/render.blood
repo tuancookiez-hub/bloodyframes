@@ -8,8 +8,11 @@ priv fn scene_answer(mut fonts: Fonts, m: Media, kind: str, args: str) -> Result
         "read" => try { .Ok(media_text(m, args)?) } catch { SceneError { message } => .Err(message) },
         "lottie" => try { .Ok(m.lottie(args)?) } catch { SceneError { message } => .Err(message) },
         "media" => try { .Ok(m.ask(args)?) } catch { SceneError { message } => .Err(message) },
-        "captions" => try { .Ok(captions_answer(mut fonts, m, args)?) } catch { SceneError { message } => .Err(message) },
+        "captions" => try { .Ok(captions_answer(m, args, { st, text => fonts.prepare_text(st, text); .Some(fonts.measure(st, text, false)) })? ?? "[]") } catch { SceneError { message } => .Err(message) },
         "three" => try { .Ok(three_answer(args, m.dir)?) } catch { SceneError { message } => .Err(message) },
+        "with" => .Ok(m.compiling.option(args)),
+        "fps" => .Ok("${m.compiling.fps}"),
+        "preview" => .Ok(if m.compiling.preview { "yes" } else { "no" }),
         _ => .Err("Nothing here can answer $kind"),
     }
 }
@@ -58,19 +61,25 @@ pub fn record_frame(id: u64, info: SceneInfo, index: u64, mut fonts: Fonts, mut 
 priv fn record_markup(markup: str, info: SceneInfo, index: u64, fonts: Fonts, mut clips: Clips, m: Media, mut p: Painter) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let doc = sized(markup, info, p.canvas.width, p.canvas.height)
     let tree = Tree.of_frame(doc)?
-    lend_pictures(tree, mut clips, m, mut p)?
+    lend_pictures(tree, mut clips, m, mut p, index)?
     p.view = svg.tf_identity()
     let ground = if info.background.trim() == "none" { "transparent" } else { info.background }
     p.clear(svg.pack_premul(color_of(ground) ?? svg.rgba_black(), 1.0))
     draw_tree(mut p, tree, fonts)
+    draw_below(mut p, m, mut clips)?
 }
 
-/// Gives the painter every picture that `tree` shows, for this frame.
-priv fn lend_pictures(tree: Tree, mut clips: Clips, m: Media, mut p: Painter) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+/// Gives the painter every picture that `tree` shows, for frame `index` of the film.
+priv fn lend_pictures(tree: Tree, mut clips: Clips, m: Media, mut p: Painter, index: u64 = 0) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     while p.album.spare.len() > 0 { clips.reuse(p.album.spare.try_pop() ?? []) }
-    for name in tree.pictures() {
+    let names = tree.pictures()
+    // The processor paints what is below such a shader, so there it needs the clips in its own memory.
+    let below = names.any { n => n.starts_with(BELOW) }
+    for name in names {
         if made_picture(name, m, mut clips, mut p)? is .Some(pic) { p.lend_picture(name, move pic); continue }
+        if !below { if clips.on_card(m, name, p.card.clips, index)? is .Some(c) { lend_card_picture(mut p, name, c); continue } }
         if clips.picture(m, name, p.card.used)? is .Some(f) { p.lend_picture(name, Picture { width: f.width, height: f.height, pixels: move f.pixels, film: f.film }) }
     }
+    if p.card.clips != 0 { rest_card(m, index) }
     load_pictures(tree, m.dir, mut p)?
 }

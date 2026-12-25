@@ -1,53 +1,17 @@
-/// Close-ups: a part of a frame drawn anew at any size, and the names of what is in it.
+/// Close-ups: which part of a frame is drawn anew, and the names of what is in it.
 namespace bloodyframes
 
 /// The longest side of a picture that a command makes.
 priv const CLOSE_LONGEST: f64 = 16384.0
 
-/// `still` with `--crop`, `--around`, `--zoom`, `--ids` or `--json`.
-priv fn close_up(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
-    let path = scene_path(a, "still SCENE [TIME] [OUT.png]")?
-    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(true))
-    defer m.close()
-    let fonts = Fonts.load(m.dir)?
-    let r = open_reel(path, mut fonts, m)?
-    let frame = r.times.frame_at(if a.words.len() > 1 { a.words[1].clone() } else { a.get("at", "start") })?
-    let out = if a.words.len() > 2 { a.words[2].clone() } else { a.get("out", "${name_of(path)}-${frame_digits(frame)}.png") }
-    let doc = scene_markup(r.id, frame, mut fonts, m) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
-    scene_close(r.id)
-    let scratch = new_painter(16, 16)?
-    let shot = look_at(doc, frame, r.info, fonts, mut scratch) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
-    let part = close_part(a, shot)?
-    let cut = a.has("crop") || a.has("around")
-    let k = a.number("scale", 1.0)? * a.number("zoom", if cut { std.f64.clamp(960.0 / look_wide(part), 1.0, 8.0) } else { 1.0 })?
-    let (w, h) = (look_wide(part) * k, look_high(part) * k)
-    if std.f64.max(w, h) > CLOSE_LONGEST { fail SceneError { message: "The picture would be ${look_px(w)}x${look_px(h)}. Use a smaller --zoom or a smaller --crop" } }
-    let p = new_painter(std.f64.max(w + 0.5, 1.0).to_u64(), std.f64.max(h + 0.5, 1.0).to_u64())?
-    let clips = Clips.new()
-    defer clips.close()
-    let size = SceneInfo { width: p.canvas.width, height: p.canvas.height, ..r.info.clone() }
-    record_markup(close_doc(doc, r.info, part, size), size, frame, fonts, mut clips, m, mut p) catch { SceneError { message } => { fail SceneError { message: "Frame $frame: ${told(explain(message, r.files, path))}" } } }
-    let list = if a.has("ids") { close_list(shot, part) } else { [] }
-    if a.has("ids") { close_names(shot, list, part, k, mut fonts, mut p)? }
-    p.flush()
-    make_folder_for(out)?
-    save_png(move p, out)?
-    let seconds = seconds_text(frame.to_f64() / r.info.fps.to_f64())
-    if a.has("json") {
-        let text = "{\"out\":${std.json.encode(out)},\"frame\":$frame,\"seconds\":${std.text.fmt_f64_fixed(frame.to_f64() / r.info.fps.to_f64(), 3)},\"part\":{${look_json(part)}},\"width\":${size.width},\"height\":${size.height}"
-        if a.has("ids") { text.push(",\"elements\":[${std.text.join([close_json(shot, i) for i in list], ",")}]") }
-        std.sys.Stdio.write_out("$text}\n")?
-        return
-    }
-    let text = "$out: frame $frame, $seconds"
-    if cut { text.push(", ${look_where(part)} at ${std.text.fmt_f64_fixed(k, 2)} times its size") }
-    text.push("\n")
+/// The elements of a still in words.
+priv fn close_told(shot: LookShot, list: Vec<u64>) -> str {
+    let text = ""
     for n in 0..list.len() {
         if n == 60 { text.push("  ${list.len() - n} more, all with --json\n"); break }
         text.push("  ${look_title(shot, list[n], 40)}: ${look_where(shot.items[list[n]].box)}\n")
     }
-    if a.has("ids") && list.len() == 0 { text.push("  There is nothing in this part\n") }
-    std.sys.Stdio.write_out(text)?
+    if list.len() == 0 { "  There is nothing in this part\n" } else { text }
 }
 
 priv fn close_json(shot: LookShot, i: u64) -> str {
@@ -68,6 +32,11 @@ priv fn close_part(a: Args, shot: LookShot) -> svg.BBox fails { SceneError } {
         if look_wide(part) < 1.0 || look_high(part) < 1.0 { fail SceneError { message: "${look_name(shot, i)} is outside of the picture in frame ${shot.frame}${if b.valid { ", at ${look_where(b)}" } else { "" }}" } }
         return part
     }
+    close_crop(a, all)?
+}
+
+/// The part of the film, which is `all`, that `--crop` asks for.
+priv fn close_crop(a: Args, all: svg.BBox) -> svg.BBox fails { SceneError } {
     if !a.has("crop") { return all }
     let given = a.get("crop", "")
     let sizes = given.split(",")

@@ -35,6 +35,7 @@ priv const SCENE_CALLS: str = """
     @export("bf_scene_frame") pub fn bf_scene_frame(index: u64, renderer: u64) -> u64 {
         provide { std.Unsafe } { provide { Link, Live(renderer) } {
             let f = bf.begin(bf.ready(SCENE.film()), index)
+            f.preview = bf.previewed()
             let picture = bf.each_scene(mut f) { g => SCENE.draw(g) }AROUND
             bf.made(bf.finish(f, picture))
         } }
@@ -147,6 +148,9 @@ priv fn library_of(p: SceneParts, quick: bool) -> str needs { std.sys.Fs } {
 
 priv fn build_scene(path: str, how: Compiling) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     let p = scene_parts(path)?
+    // While a scene is being written, what it asks for comes and goes.
+    let wrong = if how.preview { "" } else { unasked(how.with, option_names(p.parts)) }
+    if wrong != "" { fail SceneError { message: wrong } }
     if library_of(p, how.quick) == "" {
         try {
             std.sys.Fs.make_dir_all(p.dir)?
@@ -160,19 +164,67 @@ priv fn build_scene(path: str, how: Compiling) -> str needs { std.sys.Fs, std.sy
     "${p.dir}/${library_of(p, how.quick)}\n${std.text.join(p.sources, "\n")}"
 }
 
-/// How a command has its scene compiled.
+/// The names of the options that the files of a scene ask for with `bf.option("NAME", ...)`, or nothing when it puts one together
+/// while it runs.
+priv fn option_names(parts: Vec<(str, str)>) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for p in parts {
+        if p.0.starts_with("bf_kit_") { continue }
+        let at = p.1.find("bf.option") ?? p.1.len()
+        while at < p.1.len() {
+            let open = p.1.find_from("(", at) ?? p.1.len() - 1
+            let rest = p.1[open + 1..p.1.len()].trim_start()
+            let end = if rest.starts_with("\"") { rest.find_from("\"", 1) ?? 0 } else { 0 }
+            if end == 0 || rest[0..end].contains("$") { return .None }
+            let name = rest[1..end].clone()
+            if !out.contains(name) { out.push(name) }
+            at = p.1.find_from("bf.option", at + 9) ?? p.1.len()
+        }
+    }
+    .Some(out)
+}
+
+/// What to say when the scene asks for one of the options `given` nowhere, or nothing.
+priv fn unasked(given: Vec<Attr>, names: Option<Vec<str>>) -> str {
+    let .Some(known) = names else { return "" }
+    for g in given {
+        if known.contains(g.name) { continue }
+        return "The film has no option ${g.name}. ${if known.len() == 0 { "Nothing in it asks for one with bf.option" } else { "It has ${std.text.join(known, ", ")}" }}"
+    }
+    ""
+}
+
+/// How a command has its scene compiled, and what it tells the scene.
 pub struct Compiling {
     /// The environment for the compiler, when it is not this program's own.
     env: Option<Vec<str>> = .None,
     /// Without optimising, which takes half as long. The pictures are the same, and each takes a little longer.
     quick: bool = false,
+    /// The Clang that BLOOD_CC names, for shaders that the processor draws.
+    clang: str = "",
+    /// The film's own options, given with `--with`.
+    with: Vec<Attr> = [],
+    /// Frames in a second, when not as many as the film says.
+    fps: u64 = 0,
+    /// Whether somebody watches the film while it is drawn.
+    preview: bool = false,
+}
+
+/// What a scene gets for the option `name`: `=` and its value, or nothing when it was not given. The last one counts.
+pub fn Compiling.option(c: Compiling, name: str) -> str {
+    let out = ""
+    for o in c.with { if o.name == name { out = "=${o.value}" } }
+    out
 }
 
 /// The compiler looks through every folder in LIB, though it finds the libraries of Windows by itself, and that takes a quarter
 /// of a second. So LIB is left out.
-priv fn compiling(quick: bool) -> Compiling needs { std.sys.Env } {
-    if !(std.os.target() is .Windows) || std.sys.Env.var("LIB").is_none() { return Compiling { quick } }
-    Compiling { quick, env: .Some(["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != "LIB" && v.0 != "Lib" && v.0 != "lib"]) }
+priv fn compiling(a: Args, quick: bool) -> Compiling needs { std.sys.Env } {
+    let with: Vec<Attr> = []
+    for w in a.all("with") { with.push(attr_of(w)) }
+    let c = Compiling { quick, clang: std.sys.Env.var("BLOOD_CC") ?? "", with, fps: std.num.parse_u64(a.get("fps", "")) ?? 0, preview: a.command == "preview" }
+    if !(std.os.target() is .Windows) || std.sys.Env.var("LIB").is_none() { return c }
+    Compiling { env: .Some(["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != "LIB" && v.0 != "Lib" && v.0 != "lib"]), ..c }
 }
 
 /// Runs the compiler as `how` says. Where it cannot link that way, it gets this program's environment.

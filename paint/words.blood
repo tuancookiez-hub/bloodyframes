@@ -50,16 +50,20 @@ priv fn list_of(n: Node, name: str, whole_size: f64, em: f64) -> Vec<f64> {
     [length_of(w, whole_size, em) ?? 0.0 for w in v.replace(",", " ").replace("\n", " ").split(" ") if w != ""]
 }
 
+/// All text inside an element.
+priv fn words_inside(t: Tree, at: u64, mut out: str) { out.push(t.nodes[at].text); for c in t.nodes[at].children { words_inside(t, c, mut out) } }
+
 priv fn read_story(d: Doc, at: u64, s: Style, path: u64, mut st: Story) {
     let n = d.t.nodes[at]
     let from = st.letters.len()
     st.styles.push(s.clone())
     let style = st.styles.len() - 1
+    if n.tag == "tref" { if d.t.ids.lookup((n.link() ?? "").replace("#", "")) is .Some(to) { let words = ""; words_inside(d.t, to, mut words); add_letters(mut st, words, style, path) } }
     for c in n.children {
         let k = d.t.nodes[c]
         match k.tag {
             "" => add_letters(mut st, k.text, style, path)
-            "tspan" | "a" | "textPath" => {
+            "tspan" | "a" | "textPath" | "tref" => {
                 let (inner, own) = styled(d, k, s)
                 if own.gone { continue }
                 inner.fill_opacity = inner.fill_opacity * own.opacity
@@ -89,7 +93,9 @@ priv fn read_story(d: Doc, at: u64, s: Style, path: u64, mut st: Story) {
 /// How far below the baseline the chosen baseline puts it, y down.
 priv fn drop_of(d: Doc, s: Style) -> f64 {
     let em = s.look.size
-    let down = match s.baseline {
+    // Letters that stand are centred on their line, and those that lie among them follow.
+    let usual = if s.look.flow is .Down | .DownUpright { "central" } else { "alphabetic" }
+    let down = match if s.baseline == "" || s.baseline == "auto" { usual } else { s.baseline } {
         "middle" => em * 0.26,
         "central" => (d.fonts.ascent(s.look) - d.fonts.descent(s.look)) * 0.5,
         "hanging" => d.fonts.ascent(s.look) * 0.8,
@@ -104,12 +110,59 @@ priv fn drop_of(d: Doc, s: Style) -> f64 {
 /// Letters `from..to` are written in one go: same style, side by side.
 priv struct Phrase { from: u64, to: u64, text: str, wide: f64 }
 
+/// The element says for all of its words which way they run.
+priv fn turn_story(s: Style, mut st: Story) {
+    if s.down { for q in mut st.styles { q.look.flow = match q.standing { "upright" => .DownUpright, "sideways" | "sideways-right" => .DownTurned, _ => .Down } } }
+}
+
 priv fn draw_text(mut p: Painter, d: Doc, at: u64, s: Style) {
     let st = Story { letters: [], styles: [], space: true }
     read_story(d, at, s, NOWHERE, mut st)
     while st.letters.len() > 0 && !s.keep_spaces && st.letters[st.letters.len() - 1].text == " " { st.letters.truncate(st.letters.len() - 1) }
+    if st.letters.len() == 0 { return }
+    // Words along a path depend on another element, so they are set for every frame.
+    if st.letters.any({ l => l.path != NOWHERE }) { paint_story(mut p, d, s, st, set_story(d, at, s, st)); return }
+    turn_story(s, mut st)
+    let key = story_print(d, at, s, st)
+    let set = p.memo.take(key) ?? set_story(d, at, s, st)
+    paint_story(mut p, d, s, st, set)
+    let size = outlines_size(set)
+    p.memo.put(key, move set, size)
+}
+
+priv fn print_settings(mut k: Print, list: Vec<FontSetting>) { k.add(list.len()); for x in list { k.add(x.tag); k.number(x.value) } }
+
+/// Everything `set_story` looks at.
+priv fn story_print(d: Doc, at: u64, s: Style, st: Story) -> Print {
+    let k = Print {}
+    // A font that is opened later can change which one is taken.
+    k.add(d.fonts.list.len())
+    k.words(d.t.nodes[at].attr("textLength") ?? "")
+    k.words(d.t.nodes[at].attr("lengthAdjust") ?? "")
+    k.number(s.wide)
+    for q in st.styles {
+        k.words(q.look.family)
+        for n in [q.look.size, q.look.spacing, q.look.word_spacing, q.look.stretch, q.word_gap, q.lift] { k.number(n) }
+        k.add(q.look.weight * 4 + (if q.look.italic { 1 } else { 0 }) + (if q.look.rtl { 2 } else { 0 }))
+        print_settings(mut k, q.look.axes)
+        print_settings(mut k, q.look.features)
+        k.add((if q.look.optical { 1u64 } else { 0u64 }) + (match q.look.flow { .Across => 0u64, .Down => 2u64, .DownUpright => 4u64, .DownTurned => 6u64 }))
+        k.add((match q.anchor { .Start => 0u64, .Middle => 1u64, .End => 2u64 }) + (match q.mode { .Draw => 0u64, .Clip => 4u64, .Measure => 8u64 }))
+        k.words(q.baseline)
+        k.words(q.lines)
+    }
+    for l in st.letters {
+        k.words(l.text)
+        k.add(l.style * 8 + (if l.x.is_some() { 1 } else { 0 }) + (if l.y.is_some() { 2 } else { 0 }) + (if l.turn.is_some() { 4 } else { 0 }))
+        for n in [l.x ?? 0.0, l.y ?? 0.0, l.dx, l.dy, l.turn ?? 0.0] { k.number(n) }
+    }
+    k
+}
+
+/// The outlines of a text: one for each style, so that gradients and strokes go over a whole tspan at once, and last the room it
+/// takes up.
+priv fn set_story(d: Doc, at: u64, s: Style, st: Story) -> Outlines {
     let n = st.letters.len()
-    if n == 0 { return }
     let wanted = length_of(d.t.nodes[at].attr("textLength") ?? "", s.wide, s.look.size) ?? -1.0
     let stretch = d.t.nodes[at].attr("lengthAdjust") == .Some("spacingAndGlyphs")
     let extra = 0.0
@@ -117,10 +170,9 @@ priv fn draw_text(mut p: Painter, d: Doc, at: u64, s: Style) {
     if wanted >= 0.0 {
         let long = 0.0
         for ph in phrases_of(d, st, 0, n, false) { long += ph.wide }
-        for l in st.letters { long += l.dx }
+        for l in st.letters { long += if s.down { l.dy } else { l.dx } }
         if stretch && long > 0.0 { squeeze = wanted / long } else if n > 1 { extra = (wanted - long) / (n - 1).to_f64() }
     }
-    // Outlines by style, so gradients and strokes go over a whole tspan at once.
     let inks: Vec<svg.PathBuf> = [svg.path_buf_new(64) for _i in 0..st.styles.len()]
     let colored: Vec<ColoredPart> = []
     let extent = svg.path_buf_new(16)
@@ -135,16 +187,22 @@ priv fn draw_text(mut p: Painter, d: Doc, at: u64, s: Style) {
         chunk(d, st, i, to, extra, squeeze, mut pen, mut inks, mut colored, mut extent)
         i = to
     }
+    inks.push(move extent)
+    Outlines { paths: move inks, colored: move colored }
+}
+
+priv fn paint_story(mut p: Painter, d: Doc, s: Style, st: Story, set: Outlines) {
+    let extent = set.paths[st.styles.len()]
     if s.mode is .Measure { p.view = s.view; p.fill(extent, .NonZero, 0xFFFF_FFFFu32); return }
     let box = tight_box(extent, svg.tf_identity())
     for k in 0..st.styles.len() {
-        paint(mut p, d, Style { clip_rule: .NonZero, fill_rule: .NonZero, ..st.styles[k].clone() }, inks[k], false, .Some(box), 0.0)
-        if !colored.any({ c => c.style == k }) { continue }
+        paint(mut p, d, Style { clip_rule: .NonZero, fill_rule: .NonZero, ..st.styles[k].clone() }, set.paths[k], false, .Some(box), 0.0)
+        if !set.colored.any({ c => c.style == k }) { continue }
         // Faded as one picture, so that the layers do not show through each other.
         let faded = st.styles[k].fill_opacity
         let whole = Style { fill_opacity: 1.0, ..st.styles[k].clone() }
         let m = start_group(mut p)
-        for c in colored { if c.style == k { paint_colored(mut p, d, whole, c, box) } }
+        for c in set.colored { if c.style == k { paint_colored(mut p, d, whole, c, box) } }
         end_group(mut p, m, Look { opacity: faded })
     }
 }
@@ -157,6 +215,7 @@ priv fn paint_colored(mut p: Painter, d: Doc, s: Style, c: ColoredPart, box: svg
     p.view = s.view
     match c.part.ink {
         .Flat => fill_as(mut p, path, .NonZero, svg.pack_premul(c.part.color, s.fill_opacity), .Solid, 0, false)
+        .Picture => paint_sticker(mut p, d, s, c, path)
         .Text => fill_from(mut p, d, s, s.fill, s.fill_opacity * c.part.color.a.to_f64() / 255.0, path, path, .NonZero, .Some(box))
         _ => {
             let .Some(inv) = svg.tf_mul(svg.tf_mul(s.view, c.place), c.part.view).invert() else { return }
@@ -193,21 +252,24 @@ priv fn chunk(d: Doc, st: Story, from: u64, to: u64, extra: f64, squeeze: f64, m
     let on = st.letters[from].path
     let list = phrases_of(d, st, from, to, on != NOWHERE || extra != 0.0)
     if on != NOWHERE || extra != 0.0 { kern(d, st, mut list) }
+    let down = !(st.styles[st.letters[from].style].look.flow is .Across)
     let long = 0.0
-    for ph in list { long += (ph.wide + st.letters[ph.from].dx) * squeeze + extra * (ph.to - ph.from).to_f64() }
+    for ph in list { long += (ph.wide + (if down { st.letters[ph.from].dy } else { st.letters[ph.from].dx })) * squeeze + extra * (ph.to - ph.from).to_f64() }
     if extra != 0.0 { long -= extra }
     let back = match st.styles[st.letters[from].style].anchor { .Start => 0.0, .Middle => long * 0.5, .End => long }
     if on != NOWHERE { along(d, st, list, on, back, mut pen, mut inks, mut colored, mut extent); return }
-    pen.x -= back
+    if down { pen.y -= back } else { pen.x -= back }
     for ph in list {
         let l = st.letters[ph.from]
         let s = st.styles[l.style]
-        pen.x += l.dx * squeeze
-        pen.y += l.dy
-        let y = drop_of(d, s)
-        let place = svg.tf_mul(svg.tf_translate(pen.x, pen.y), svg.tf_mul(svg.tf_rotate_deg(l.turn ?? 0.0), svg.tf_mul(svg.tf_scale(squeeze, 1.0), svg.tf_translate(0.0, y))))
+        pen.x += if down { l.dx } else { l.dx * squeeze }
+        pen.y += if down { l.dy * squeeze } else { l.dy }
+        // A line that runs down is laid out lying and turned here.
+        let turn = (l.turn ?? 0.0) + (if down { 90.0 } else { 0.0 })
+        let place = svg.tf_mul(svg.tf_translate(pen.x, pen.y), svg.tf_mul(svg.tf_rotate_deg(turn), svg.tf_mul(svg.tf_scale(squeeze, 1.0), svg.tf_translate(0.0, drop_of(d, s)))))
         write_phrase(d, s, ph, place, l.style, mut inks[l.style], mut colored, mut extent)
-        pen.x += ph.wide * squeeze + extra * (ph.to - ph.from).to_f64()
+        let step = ph.wide * squeeze + extra * (ph.to - ph.from).to_f64()
+        if down { pen.y += step } else { pen.x += step }
     }
 }
 

@@ -24,13 +24,15 @@ pub struct ClipIndex {
     /// Ordinary 8-bit 4:2:0 with this matrix, which is cheaper to fetch as it is and colour here.
     priv plain: Option<YuvMatrix>,
     priv seekable: bool,
+    /// The packets of its film track in the order of the file.
+    priv packets: Vec<ClipPacket> = [],
 }
 
 pub fn ClipIndex.frames(c: ClipIndex) -> u64 { c.times.len() }
 
 pub fn ClipIndex.fps(c: ClipIndex) -> f64 { if c.seconds > 0.0 { c.times.len().to_f64() / c.seconds } else { 0.0 } }
 
-/// The text text_between `before` and the next `after`, or nothing.
+/// The text between `before` and the next `after`, or nothing.
 priv fn text_between(s: str, before: str, after: str) -> str {
     let parts = s.split(before)
     if parts.len() < 2 { return "" }
@@ -46,21 +48,41 @@ priv fn signed(s: str) -> Option<i64> {
     .Some(if below { -n.to_i64() } else { n.to_i64() })
 }
 
-/// Fills in the times from ffmpeg's `framecrc` list. False when a time is missing.
+@overflow(wrap)
+priv fn hex_number(s: str) -> u32 {
+    let n = 0u32
+    for b in std.bytes.of_str(s) { if hex(b) is .Some(d) { n = n << 4u32 | d.to_u32() } }
+    n
+}
+
+/// Leaves out what is shown before `first`, the time of the first frame that came out of the decoder. A file cut in the middle of a group
+/// of frames begins with some that lean on what is gone, and no decoder gives those.
+priv fn begin_at(mut c: ClipIndex, first: i64) {
+    let gone = c.first_at(first)
+    if gone == 0 || gone == c.times.len() { return }
+    c.times = c.times.slice(gone, c.times.len())
+    for n in 0..c.packets.len() { if c.packets[n].time is .Some(t) { if t < first { c.packets[n].time = .None } } }
+}
+
+/// Fills in the times and packets from ffmpeg's `framecrc` list. False when a time is missing.
 priv fn read_times(mut c: ClipIndex, list: str) -> bool {
     c.times.clear()
+    c.packets.clear()
     c.end = 0
     for line in list.split("\n") {
         if line.starts_with("#tb 0:") {
             c.unit_num = signed(text_between(line, "#tb 0:", "/")) ?? 1
             c.unit_den = signed(text_between(line, "/", "\n")) ?? 1
         }
-        if !line.starts_with("0,") { continue }
         let cells = line.split(",")
+        if cells[0] != "0" || cells.len() < 5 { continue }
         // Bit 4 marks frames that a trimmed file carries but does not show.
-        let flags = text_between(line, "F=0x", ",")
-        if flags.ends_with("4") || flags.ends_with("5") || flags.ends_with("6") || flags.ends_with("7") { continue }
-        let .Some(time) = signed(cells[2]) else { return false }
+        let flags = if line.contains("F=0x") { hex_number(text_between(line, "F=0x", ",")) } else { 1u32 }
+        let hidden = flags & 4u32 != 0u32
+        let time = signed(cells[2])
+        if cells.len() > 5 { c.packets.push(ClipPacket { size: std.num.parse_u64(cells[4].trim()) ?? 0, sum: hex_number(text_between(line, "0x", ",")), key: flags & 1u32 != 0u32, time: if hidden { .None } else { time } }) }
+        if hidden { continue }
+        let .Some(time) = time else { return false }
         c.times.push(time)
         c.end = std.num.max<i64>(c.end, time + std.num.max<i64>(signed(cells[3]) ?? 1, 1))
     }
@@ -71,7 +93,8 @@ priv fn read_times(mut c: ClipIndex, list: str) -> bool {
 
 priv fn listed(ffmpeg: str, args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
     let c = std.sys.command(ffmpeg)
-    for a in ["-hide_banner", "-nostdin"] { c.args.push(a.clone()) }
+    // However many packets are broken, the rest is listed.
+    for a in ["-hide_banner", "-nostdin", "-max_error_rate", "1"] { c.args.push(a.clone()) }
     for a in args { c.args.push(a.clone()) }
     let out: Option<std.sys.Output> = try std.sys.Process.run(c)
     out
@@ -79,7 +102,7 @@ priv fn listed(ffmpeg: str, args: Vec<str>) -> Option<std.sys.Output> needs { st
 
 pub fn ClipIndex.read(ffmpeg: str, path: str) -> ClipIndex needs { std.sys.Process } fails { SceneError } {
     // Every packet's time without decoding, and one decoded frame for its size and colours.
-    let .Some(o) = listed(ffmpeg, ["-i", path.clone(), "-map", "0:V:0", "-c", "copy", "-copyinkf", "-f", "framecrc", "-", "-map", "0:V:0", "-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"]) else {
+    let .Some(o) = listed(ffmpeg, ["-threads", "1", "-i", path.clone(), "-map", "0:V:0", "-c", "copy", "-copyinkf", "-f", "framecrc", "-", "-map", "0:V:0", "-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"]) else {
         fail SceneError { message: "Cannot read video from $path" }
     }
     let c = ClipIndex { path: path.clone(), width: 0, height: 0, seconds: 0.0, times: [], unit_num: 1, unit_den: 1, end: 0, sample_rate: 0, channels: 0, matrix: "", decoder: "", opaque: true, plain: .None, seekable: true }
@@ -121,13 +144,18 @@ pub fn ClipIndex.read(ffmpeg: str, path: str) -> ClipIndex needs { std.sys.Proce
     }
     let container = text_between(o.stderr, "Input #0, ", ", from")
     c.seekable = !container.starts_with("mpeg")
-    if read_times(mut c, o.stdout) { return c }
+    if read_times(mut c, o.stdout) {
+        if text_between(o.stderr, "config in time_base: ", ",") == "${c.unit_num}/${c.unit_den}" { begin_at(mut c, signed(shown.split(" ")[0]) ?? 0) }
+        return c
+    }
     // Files such as AVI do not say when a frame is shown until it is decoded.
     let .Some(all) = listed(ffmpeg, ["-i", path.clone(), "-map", "0:V:0", "-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "framecrc", "-"]) else {
         fail SceneError { message: "Cannot read video from $path" }
     }
     c.seekable = false
     if !read_times(mut c, all.stdout) { fail SceneError { message: "Cannot tell when the frames of $path are shown" } }
+    // Those were decoded frames.
+    c.packets = []
     c
 }
 
@@ -140,13 +168,19 @@ pub fn ClipIndex.frame_at(c: ClipIndex, second: f64, loop_from: Option<f64>) -> 
     let micros = std.f64.round(at * 1000000.0)
     let target = std.f64.round(micros * c.unit_den.to_f64() / (c.unit_num.to_f64() * 1000000.0)).to_i64()
     if target >= c.end { return if loop_from is .Some(from) { if at > from { c.frame_at(from, .None) } else { .None } } else { .None } }
+    .Some(std.num.min<u64>(c.first_at(target), c.times.len() - 1))
+}
+
+/// The first frame that starts at `time` or later, or how many there are.
+pub fn ClipIndex.first_at(c: ClipIndex, time: i64) -> u64 {
     let (lo, hi): (u64, u64) = (0, c.times.len())
     while lo < hi {
         let mid = (lo + hi) / 2
-        if c.times[mid] < target { lo = mid + 1 } else { hi = mid }
+        if c.times[mid] < time { lo = mid + 1 } else { hi = mid }
     }
-    .Some(std.num.min<u64>(lo, c.times.len() - 1))
+    lo
 }
 
-/// Where to cut so that frame `n` is the first to come out: halfway text_between it and the one before.
-priv fn cut_before(c: ClipIndex, n: u64) -> f64 { (c.times[n - 1] + c.times[n]).to_f64() / 2.0 * c.unit_num.to_f64() / c.unit_den.to_f64() }
+/// The second to cut at so that frame `n` is the first to come out: halfway between it and the one before, but on a tick of the file's
+/// clock, to which ffmpeg rounds. In an AVI there is none between two frames.
+priv fn cut_before(c: ClipIndex, n: u64) -> str { std.text.fmt_f64_fixed(((c.times[n - 1] + c.times[n] + 1) / 2).to_f64() * c.unit_num.to_f64() / c.unit_den.to_f64(), 6) }

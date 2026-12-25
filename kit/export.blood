@@ -1,0 +1,71 @@
+/// What a film says about its own file: how it is encoded, and what is done to its finished sound.
+namespace bf
+
+/// How `bf render` makes the file. An option on the command line wins, and what neither of them says is chosen. When the command line names
+/// another kind of file, such as a .gif for a film that says how its .mp4 is made, the settings of the encoders are left out.
+pub struct Export {
+    /// Its name. The ending chooses the kind of file. Left out, it is the name of the film.
+    pub file: str = "",
+    /// `h264`, `h265`, `av1`, `vp9`, `prores` or `ffv1`.
+    pub codec: str = "",
+    /// `processor`, an encoder on a graphics card such as `nvenc`, or any encoder of FFmpeg by its name.
+    pub encoder: str = "",
+    /// The quality, on the scale of the encoder: smaller is better. Or a `bitrate` such as `8M` instead.
+    pub crf: f64 = AUTO,
+    pub bitrate: str = "",
+    pub preset: str = "",
+    /// Any other setting of the encoder, as in `["tune=grain", "maxrate=12M", "bufsize=24M"]`.
+    pub set: Vec<str> = [],
+    /// How pixels are stored, such as `yuv444p` or `yuv420p10le`.
+    pub format: str = "",
+    /// Frames from one keyframe to the next.
+    pub gop: u64 = 0,
+    /// `bt709` or `bt601`. Left out, films of 720 lines and more are BT.709.
+    pub colors: str = "",
+    /// Keeps a see-through background.
+    pub alpha: bool = false,
+    pub audio_codec: str = "",
+    pub audio_bitrate: str = "",
+    pub audio_rate: u64 = 0,
+}
+
+/// The finished sound of a film: how loud it is as a whole, and how its peaks are kept in bounds.
+pub struct Master {
+    pub gain_db: f64 = 0.0,
+    /// Without it, what is too loud is cut off.
+    pub limit: bool = true,
+    /// No sample gets louder than this.
+    pub ceiling_db: f64 = -1.0,
+    /// So many seconds before a peak it starts to get quieter, and about so many it takes to come back.
+    pub lookahead: f64 = 0.005,
+    pub release: f64 = 0.08,
+    /// Fades of 5 thousandths of a second wherever a track is cut, against clicks.
+    pub declick: bool = true,
+}
+
+/// The settings as the command line has them.
+priv fn export_json(e: Export) -> str {
+    let words: Vec<(str, str)> = [("out", e.file.clone()), ("codec", e.codec.clone()), ("encoder", e.encoder.clone()), ("bitrate", e.bitrate.clone()), ("preset", e.preset.clone()), ("format", e.format.clone()), ("colors", e.colors.clone()), ("audio-codec", e.audio_codec.clone()), ("audio-bitrate", e.audio_bitrate.clone())]
+    if e.crf != AUTO { words.push(("crf", "${e.crf}")) }
+    if e.gop > 0 { words.push(("gop", "${e.gop}")) }
+    if e.audio_rate > 0 { words.push(("audio-rate", "${e.audio_rate}")) }
+    if e.alpha { words.push(("alpha", "yes")) }
+    for s in e.set { words.push(("set", s.clone())) }
+    let list = ["{\"name\":\"${w.0}\",\"value\":${std.json.encode(w.1)}}" for w in words if w.1 != ""]
+    "[${std.text.join(list, ",")}]"
+}
+
+/// The master for the list of tracks, or nothing when it is the usual one.
+priv fn master_json(m: Master) -> str {
+    let usual = m.gain_db == 0.0 && m.limit && m.ceiling_db == -1.0 && m.lookahead == 0.005 && m.release == 0.08 && m.declick
+    if usual { "" } else { "{\"master\":{\"gainDb\":${m.gain_db},\"limit\":${m.limit},\"ceilingDb\":${m.ceiling_db},\"lookahead\":${m.lookahead},\"release\":${m.release},\"declick\":${m.declick}}}" }
+}
+
+/// What is wrong with them, or nothing.
+priv fn trouble_in_output(e: Export, m: Master) -> str {
+    for s in e.set { if !s.contains("=") { return "`set` of the film's export has \"$s\", and needs a name and a value as in \"tune=grain\"" } }
+    if !m.gain_db.is_finite() { return "gain_db of the film's master is ${m.gain_db}" }
+    if !(m.ceiling_db <= 0.0 && m.ceiling_db > -100.0) { return "ceiling_db of the film's master is ${m.ceiling_db}, it must be between -100 and 0" }
+    if !(m.lookahead >= 0.0 && m.lookahead <= 1.0) || !(m.release >= 0.0 && m.release <= 60.0) { return "The film's master looks ${m.lookahead} seconds ahead and takes ${m.release} to come back. The first can be 0 to 1, the second 0 to 60" }
+    ""
+}

@@ -1,4 +1,4 @@
-/// A running ffmpeg that is written to or read from, a whole frame at a time.
+/// A running ffmpeg that is written to or read from, a whole frame at a time, and what it says.
 namespace bloodyframes
 
 pub shareable extern service MediaSys {
@@ -7,6 +7,19 @@ pub shareable extern service MediaSys {
     priv fn read(id: u64, mut to: [u8]) -> u64 = "bf_media_read";
     priv fn finish(id: u64, mut said: [u8]) -> i32 = "bf_media_finish";
     priv fn abort(id: u64) = "bf_media_abort";
+    /// Whether `-v` shows what FFmpeg is told and says. Set with 0 or 1, and only asked with -1.
+    priv fn loud(on: i32) -> i32 = "bf_media_loud";
+    priv fn say(words: [u8]) = "bf_media_say";
+    priv fn step_back() = "bf_media_step_back";
+    /// Clips decoded on the card, see gpu/gpu_decode.c. Files, decoders and workers have numbers; 0 is none.
+    priv fn clip_there(codec: u32, w: u32, h: u32) -> i32 = "bf_gpu_clip_there";
+    priv fn clip_source(path: [u8], about: [u32], head: [u8], list: [u64], sums: [u32]) -> u64 = "bf_gpu_clip_source";
+    priv fn clip_source_close(id: u64) = "bf_gpu_clip_source_close";
+    priv fn clip_open() -> u64 = "bf_gpu_clip_open";
+    priv fn clip_close(id: u64) = "bf_gpu_clip_close";
+    priv fn clip_turn(id: u64, source: u64, from: u32, keep: u32) = "bf_gpu_clip_turn";
+    priv fn clip_rest(id: u64) = "bf_gpu_clip_rest";
+    priv fn clip_show(id: u64, source: u64, gpu: u64, n: u32, ahead: u32, soon: [u32]) -> i32 = "bf_gpu_clip_show";
 }
 
 /// Give it back with `finish` or `abort`.
@@ -14,6 +27,7 @@ pub linear struct Tool { priv id: u64 }
 
 /// Starts `program`. With `feeds` it is written to, otherwise its output is read.
 pub fn Tool.start(program: str, args: Vec<str>, feeds: bool) -> Tool needs { MediaSys } fails { std.sys.IoError } {
+    let args = loud_args(program, args)
     let words: Vec<u8> = []
     for b in std.bytes.of_str(program) { words.push(b) }
     words.push(0u8)
@@ -31,13 +45,54 @@ pub fn Tool.read(t: Tool, mut into: [u8]) -> u64 needs { MediaSys } { MediaSys.r
 /// Ends its input and waits. Gives what went wrong, or nothing.
 pub fn Tool.finish(move t: Tool) -> str needs { MediaSys } {
     let Tool { id } = move t
-    let said = Vec.filled<u8>(4096, 0u8)
-    let code = MediaSys.finish(id, mut said.slice_mut(0, 4096))
-    if code == 0i32 { return "" }
+    let said = Vec.filled<u8>(if MediaSys.loud(-1i32) == 1i32 { 1 << 18 } else { 4096 }, 0u8)
+    let code = MediaSys.finish(id, mut said.slice_mut(0, said.len()))
     let n: u64 = 0
     while n < said.len() && said[n] != 0u8 { n += 1 }
-    let text = std.bytes.to_str(said.view_of()[0..n]) ?? ""
-    if text == "" { "ffmpeg ended with code $code" } else { text }
+    let text = std.text.from_utf8_lossy(said.view_of()[0..n])
+    say_loudly(text)
+    if code == 0i32 { return "" }
+    let why = complaint_in(text)
+    if why == "" { "ffmpeg ended with code $code" } else { why }
 }
 
 pub fn Tool.abort(move t: Tool) needs { MediaSys } { let Tool { id } = move t; MediaSys.abort(id) }
+
+/// With `-v`, shows what FFmpeg was told or said.
+priv fn say_loudly(words: str) needs { MediaSys } {
+    if MediaSys.loud(-1i32) != 1i32 || words.trim() == "" { return }
+    let b = std.bytes.of_str(words.trim_end())
+    MediaSys.say(b.view_of())
+}
+
+/// The words for FFmpeg as they are. With `-v` they are shown, and it is asked to tell more than its mistakes.
+priv fn loud_args(program: str, args: Vec<str>) -> Vec<str> needs { MediaSys } {
+    if MediaSys.loud(-1i32) != 1i32 { return args.clone() }
+    let out: Vec<str> = ["-hide_banner", "-nostats"]
+    for i in 0..args.len() { out.push(if i > 0 && args[i - 1] == "-loglevel" { "level+info" } else { args[i].clone() }) }
+    let line = "\n$program"
+    for a in out { line.push(if a == "" || a.contains(" ") { " \"$a\"" } else { " $a" }) }
+    say_loudly(line)
+    out
+}
+
+/// What FFmpeg says after the real mistake, and what is of no help to anybody.
+priv const FFMPEG_AFTER: [str; 15] = ["Error splitting the argument list", "Error selecting an encoder", "Error initializing filters", "Error initializing the muxer", "Error while opening encoder", "Error opening output file", "Error opening input file", "Task finished with error", "Terminating thread", "Conversion failed", "Nothing was written into", "Could not open encoder before", "Error sending frames to consumers", "Could not write header", "Error initializing output stream"]
+
+/// What FFmpeg complains about, made short: its first lines that help, without who says them and where in the memory that is.
+priv fn complaint_in(said: str) -> str {
+    // Asked to tell everything, it gives each line its weight: `[libx264 @ 0x1f2] [error] words`.
+    let weighed = said.contains("[error] ") || said.contains("[fatal] ")
+    let (kept, rest): (Vec<str>, str) = ([], "")
+    for line in said.lines() {
+        if weighed && !line.contains("[error] ") && !line.contains("[fatal] ") { continue }
+        let text = line.trim().clone()
+        while text.starts_with("[") && text.contains("] ") { text = text[(text.find("] ") ?? 0) + 2..text.len()].trim().clone() }
+        if text == "" || kept.contains(text) { continue }
+        let after = false
+        for a in FFMPEG_AFTER { if text.starts_with(a) { after = true } }
+        if after { if rest == "" { rest = text }; continue }
+        if kept.len() < 3 { kept.push(text) }
+    }
+    if kept.len() == 0 { rest } else { std.text.join(kept, " ") }
+}

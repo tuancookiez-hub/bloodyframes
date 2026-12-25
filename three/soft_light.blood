@@ -1,0 +1,248 @@
+/// The light on surfaces, for drawing without a graphics card: what `fs_mesh` in three_shaders.h does, for eight places at once.
+namespace bloodyframes
+
+/// What the light depends on apart from the surface. Places are relative to the camera, which is `shift` away from the one that the shadows
+/// were made for.
+priv struct SoftLight {
+    flat: bool, back: [f32; 3], shift: [f32; 3], env: u64, power: f32, turn_cos: f32, turn_sin: f32, map: SoftSheet, sky: [f32; 9],
+    /// For every softbox its direction, and its light times its size.
+    boxes: Vec<[f32; 6]>,
+    ambient: [f32; 3], above: [f32; 3], below: [f32; 3], fog: u64, fog_color: [f32; 3], fog_from: f32, fog_to: f32,
+    lamps: Vec<SoftLamp>, shadows: Vec<SoftShadow>,
+}
+
+/// Eight places on surfaces with the same material. `px` and `py` are the steps of the place to the next pixel, right and up; the same
+/// for the normal and for u and v. `x` and `y` are where the pixel is in the picture, from 0 to 1.
+priv struct SoftPatch {
+    rel: Three8, px: Three8, py: Three8, n: Three8, nx: Three8, ny: Three8, u: simd<f32, 8>, v: simd<f32, 8>,
+    ux: simd<f32, 8>, vx: simd<f32, 8>, uy: simd<f32, 8>, vy: simd<f32, 8>, tint: Four8, x: simd<f32, 8>, y: simd<f32, 8>,
+}
+
+@inline(always) priv fn soft_three(p: [f32; 3]) -> Three8 { v8_three(p[0], p[1], p[2]) }
+@inline(always) priv fn soft_rgb(c: Four8) -> Three8 { Three8 { x: c.r, y: c.g, z: c.b } }
+
+/// How many times longer than wide the part of a texture may be that a pixel shows, before it is taken wider than it is.
+priv const SOFT_LONG: f32 = 8.0f32
+
+/// About the length of a line, as graphics cards measure it.
+@inline(always) priv fn soft_length(x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> {
+    let (a, b) = (v8_abs(x), v8_abs(y))
+    v8_mad(v8_min(a, b), v8(0.34375f32), v8_max(a, b))
+}
+
+/// A texture that moves by `ux`, `vx` to the next pixel at the right and by `uy`, `vy` to the one above. What a pixel shows of it is about an
+/// ellipse. It lies along the longest of four lines: the two steps and, a little shorter, both ways between them. Its width sets the level,
+/// and along its length lie samples a width apart. Graphics cards do the same.
+@inline(never) priv fn soft_texture(s: SoftSheet, u: simd<f32, 8>, v: simd<f32, 8>, ux: simd<f32, 8>, vx: simd<f32, 8>, uy: simd<f32, 8>, vy: simd<f32, 8>) -> Four8 {
+    let (w, h, zero, one, half) = (s.wide[0].to_f32(), s.high[0].to_f32(), v8(0.0f32), v8(1.0f32), v8(0.5f32))
+    let (ax, ay, bx, by) = (ux * v8(w), uy * v8(w), vx * v8(h), vy * v8(h))
+    let less = v8(0.6875f32)
+    let (sum_x, sum_y, gap_x, gap_y) = ((ax + ay) * less, (bx + by) * less, (ax - ay) * less, (bx - by) * less)
+    let (across, up, sum_l, gap_l) = (soft_length(ax, bx), soft_length(ay, by), soft_length(sum_x, sum_y), soft_length(gap_x, gap_y))
+    let (steep, falls) = (up > across, gap_l > sum_l)
+    let (edge, slant) = (v8_max(across, up), v8_max(sum_l, gap_l))
+    let turned = slant > edge
+    let dx = v8_pick(turned, v8_pick(falls, gap_x, sum_x), v8_pick(steep, ay, ax))
+    let dy = v8_pick(turned, v8_pick(falls, gap_y, sum_y), v8_pick(steep, by, bx))
+    let long = v8_max(v8_max(edge, slant), v8(1e-10f32))
+    let wide = v8_max(v8_max(v8_abs(ax * by - ay * bx) / long, long * v8(1.0f32 / SOFT_LONG)), one)
+    let ratio = v8_max(long / wide, one)
+    let lod = v8_log2(wide)
+    let longest = std.simd.f32x8.reduce_max(ratio)
+    if longest < 1.1f32 { return sheet_seen(s, u, v, lod) }
+
+    let step = wide / long
+    let (du, dv) = (dx * step * v8(1.0f32 / w), dy * step * v8(1.0f32 / h))
+    let sum = Four8 { r: zero, g: zero, b: zero, a: zero }
+    for i in 0..(longest * 0.5f32).ceil().to_u64() {
+        // The first two move apart until the ellipse is twice as long as wide; then more come in at the ends.
+        let k = if i == 0 { v8_min(one - one / ratio, half) } else { v8(i.to_f32() + 0.5f32) }
+        let share = v8_held(ratio * half - v8(i.to_f32()), 0.0f32, 1.0f32) / ratio
+        if i == 0 { share = one / v8_max(ratio, v8(2.0f32)) }
+        let (p, q) = (sheet_seen(s, v8_mad(du, k, u), v8_mad(dv, k, v), lod), sheet_seen(s, u - du * k, v - dv * k, lod))
+        sum = Four8 { r: v8_mad(p.r + q.r, share, sum.r), g: v8_mad(p.g + q.g, share, sum.g), b: v8_mad(p.b + q.b, share, sum.b), a: v8_mad(p.a + q.a, share, sum.a) }
+    }
+    sum
+}
+@inline(always) priv fn soft_seen_map(scene: SoftScene, k: SoftLook, i: u64, p: SoftPatch) -> Four8 {
+    let l = k.lie[i]
+    soft_texture(scene.sheets[k.maps[i].to_u64()], v8_mad(p.u, v8(l[0]), v8(l[2])), v8_mad(p.v, v8(l[1]), v8(l[3])), p.ux * v8(l[0]), p.vx * v8(l[1]), p.uy * v8(l[0]), p.vy * v8(l[1]))
+}
+
+@inline(always) priv fn soft_spin(l: SoftLight, d: Three8) -> Three8 { Three8 { x: v8(l.turn_cos) * d.x + v8(l.turn_sin) * d.z, y: d.y, z: v8(l.turn_cos) * d.z - v8(l.turn_sin) * d.x } }
+/// The light that comes from `d`, blurred as `rough` surfaces blur it, `rough` from 0 to 1.
+@inline(never) priv fn soft_around(l: SoftLight, d: Three8, rough: simd<f32, 8>) -> Three8 {
+    let w = v8_unit(soft_spin(l, d), v8_three(0.0f32, 1.0f32, 0.0f32))
+    let u = v8_atan2(w.z, w.x) * v8(0.15915494f32) + v8(0.5f32)
+    let v = v8(0.5f32) - v8_asin(w.y) * v8(0.31830989f32)
+    v8_times(soft_rgb(sheet_seen(l.map, u, v, v8_root(v8_held(rough, 0.0f32, 1.0f32)) * v8((l.map.levels - 1).to_f32()))), v8(l.power))
+}
+/// The light that a surface without a gloss gets from everywhere around `n`.
+@inline(never) priv fn soft_everywhere(l: SoftLight, n: Three8) -> Three8 {
+    if l.env == 2 { return soft_around(l, n, v8(1.0f32)) }
+    let w = soft_spin(l, n)
+    let zero = v8(0.0f32)
+    let above = w.y >= zero
+    let t = v8_pick(above, v8_step(0.0f32, 1.0f32 / 1.03f32, w.y), v8_step(0.0f32, 1.0f32 / 0.68f32, zero - w.y))
+    let s = l.sky
+    let sum = v8_blend(v8_three(s[3], s[4], s[5]), v8_choose(above, v8_three(s[0], s[1], s[2]), v8_three(s[6], s[7], s[8])), t)
+    for b in l.boxes { sum = v8_add(sum, v8_times(v8_three(b[3], b[4], b[5]), v8_max(v8_dot(w, v8_three(b[0], b[1], b[2])), zero))) }
+    v8_times(sum, v8(l.power))
+}
+
+@inline(always) priv fn soft_ggx(nh: simd<f32, 8>, a: simd<f32, 8>) -> simd<f32, 8> { let a2 = a * a; let d = v8_mad(nh * nh, a2 - v8(1.0f32), v8(1.0f32)); a2 / (v8(3.14159265f32) * d * d) }
+@inline(always) priv fn soft_smith(nl: simd<f32, 8>, nv: simd<f32, 8>, a: simd<f32, 8>) -> simd<f32, 8> {
+    let a2 = a * a
+    let b2 = v8(1.0f32) - a2
+    v8(0.5f32) / v8_max(nl * v8_root(v8_mad(nv * nv, b2, a2)) + nv * v8_root(v8_mad(nl * nl, b2, a2)), v8(1e-6f32))
+}
+/// How much a surface reflects from everywhere: times its colour, and beside it.
+@inline(always) priv fn soft_gloss(rough: simd<f32, 8>, nv: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    let x = v8(1.0f32) - rough
+    let y = v8_mad(rough, v8(-0.0275f32), v8(0.0425f32))
+    let a = v8_mad(v8_min(x * x, v8_exp2(nv * v8(-9.28f32))), x, y)
+    (v8_mad(a, v8(-1.04f32), v8_mad(rough, v8(-0.572f32), v8(1.04f32))), v8_mad(a, v8(1.04f32), v8_mad(rough, v8(0.022f32), v8(-0.04f32))))
+}
+/// What the mirror shows in this pixel, over the light from around.
+@inline(always) priv fn soft_mirror(glass: SoftSheet, p: SoftPatch, rough: simd<f32, 8>, back: Three8, share: f32) -> Three8 {
+    let m = sheet_seen(glass, p.x, p.y, v8_root(v8_held(rough, 0.0f32, 1.0f32)) * v8((glass.levels - 1).to_f32()))
+    v8_blend(back, v8_add(soft_rgb(m), v8_times(back, v8(1.0f32) - m.a)), v8(share))
+}
+
+/// The colour of eight places, multiplied by alpha. `glass` is what the mirror shows, when there is one.
+@inline(never) priv fn soft_shade(l: SoftLight, scene: SoftScene, k: SoftLook, receive: bool, p: SoftPatch, glass: SoftSheet, mirrored: bool) -> Four8 {
+    let (zero, one) = (v8(0.0f32), v8(1.0f32))
+    let smooth = v8_unit(p.n, v8_three(0.0f32, 1.0f32, 0.0f32))
+    // How the normal turns from pixel to pixel: the steps without their part along the normal.
+    let turn = one / v8_max(v8_dot(p.n, p.n), v8(1e-30f32))
+    let (ax, ay) = (v8_dot(smooth, p.nx), v8_dot(smooth, p.ny))
+    let wobble = v8_max(v8_dot(p.nx, p.nx) - ax * ax + v8_dot(p.ny, p.ny) - ay * ay, zero) * turn
+
+    let base = Four8 { r: p.tint.r * v8(k.base[0]), g: p.tint.g * v8(k.base[1]), b: p.tint.b * v8(k.base[2]), a: p.tint.a * v8(k.base[3]) }
+    if k.maps[0] >= 0 { let t = soft_seen_map(scene, k, 0, p); base = Four8 { r: base.r * t.r, g: base.g * t.g, b: base.b * t.b, a: base.a * t.a } }
+    let paint = soft_rgb(base)
+    let glow = soft_three(k.emissive)
+    if k.maps[1] >= 0 { glow = v8_each(glow, soft_rgb(soft_seen_map(scene, k, 1, p))) }
+    let (metal, rough, shade) = (v8(k.metal), v8(k.rough), one)
+    if k.maps[2] >= 0 { let t = soft_seen_map(scene, k, 2, p); rough = rough * t.g; metal = metal * t.b }
+    if k.maps[4] >= 0 { shade = soft_seen_map(scene, k, 4, p).r }
+
+    // Steps between pixels can be millionths of a metre. Only their direction matters, so they are brought to about 1.
+    let most = v8_max(v8_max(v8_max(v8_abs(p.px.x), v8_abs(p.px.y)), v8_abs(p.px.z)), v8_max(v8_max(v8_abs(p.py.x), v8_abs(p.py.y)), v8_abs(p.py.z)))
+    let size = one / v8_max(most, v8(1e-30f32))
+    let (dx, dy) = (v8_times(p.px, size), v8_times(p.py, size))
+    let far = v8_root(v8_dot(p.rel, p.rel))
+    let v = if l.flat { soft_three(l.back) } else { v8_times(p.rel, v8(-1.0f32) / v8_max(far, v8(1e-6f32))) }
+    let face = v8_unit(v8_cross(dx, dy), smooth)
+    face = v8_choose(v8_dot(face, v) < zero, v8_times(face, v8(-1.0f32)), face)
+    let n = if k.faceted { face } else { smooth }
+    if k.maps[3] >= 0 {
+        let t = soft_seen_map(scene, k, 3, p)
+        let (bx, by, bz) = (t.r + t.r - one, t.g + t.g - one, t.b + t.b - one)
+        let (kx, ky) = (v8(k.lie[3][0]), v8(k.lie[3][1]))
+        let (ux, vx, uy, vy) = (p.ux * kx, p.vx * ky, p.uy * kx, p.vy * ky)
+        let turned = ux * vy - uy * vx
+        let side = v8_pick(turned > zero, one, v8_pick(turned < zero, v8(-1.0f32), zero)) / v8_max(v8_max(v8_max(v8_abs(ux), v8_abs(vx)), v8_max(v8_abs(uy), v8_abs(vy))), v8(1e-30f32))
+        let along_u = v8_times(v8_sub(v8_times(dx, vy), v8_times(dy, vx)), side)
+        let along_v = v8_times(v8_sub(v8_times(dy, ux), v8_times(dx, uy)), side)
+        let none = v8_three(0.0f32, 0.0f32, 0.0f32)
+        let a = v8_unit(v8_sub(along_u, v8_times(n, v8_dot(n, along_u))), none)
+        let b = v8_unit(v8_sub(along_v, v8_times(n, v8_dot(n, along_v))), none)
+        n = v8_unit(v8_add(v8_sub(v8_times(a, bx * v8(k.bump)), v8_times(b, by * v8(k.bump))), v8_times(n, bz)), n)
+    }
+    n = v8_choose(v8_dot(n, face) < zero, v8_times(n, v8(-1.0f32)), n)
+    let nv = v8_max(v8_dot(n, v), v8(1e-4f32))
+    let alpha = if k.blended { base.a } else { one }
+
+    let light: [simd<f32, 8>; 2] = [one, one]
+    if receive || k.shading == 2 {
+        for i in 0..l.shadows.len() {
+            let nl = zero - v8_dot(face, soft_three(l.shadows[i].way))
+            light[i] = soft_lit(l.shadows[i], v8_add(p.rel, soft_three(l.shift)), face, nl)
+        }
+    }
+    if k.shading == 2 { return Four8 { r: zero, g: zero, b: zero, a: (one - light[0] * light[1]) * v8(k.base[3]) } }
+
+    let sum = v8_add(paint, glow)
+    if k.shading == 3 { sum = Three8 { x: v8_mad(n.x, v8(0.5f32), v8(0.5f32)), y: v8_mad(n.y, v8(0.5f32), v8(0.5f32)), z: v8_mad(n.z, v8(0.5f32), v8(0.5f32)) } }
+    if k.shading == 0 {
+        rough = v8_held(rough, 0.045f32, 1.0f32)
+        metal = v8_held(metal, 0.0f32, 1.0f32)
+        let rough_c = std.f32.clamp(k.coat_rough, 0.045f32, 1.0f32)
+        // A normal that turns within a pixel widens the highlight, so that it does not sparkle.
+        let spread = v8_min(wobble * v8(0.3f32), v8(0.04f32))
+        let a = v8_root(v8_min(v8_square(rough * rough) + spread, one))
+        let a_c = v8_root(v8_min(v8(rough_c * rough_c * rough_c * rough_c) + spread, one))
+        rough = v8_root(a)
+        let f0 = v8_blend(v8_three(0.04f32, 0.04f32, 0.04f32), paint, metal)
+        let body = v8_times(paint, one - metal)
+        let all = v8_times(v8_add(soft_three(l.ambient), v8_blend(soft_three(l.below), soft_three(l.above), v8_mad(n.y, v8(0.5f32), v8(0.5f32)))), v8(0.31830989f32))
+        if l.env != 0 { all = v8_add(all, v8_times(soft_everywhere(l, n), v8(k.env))) }
+        sum = v8_each(body, all)
+        let e = soft_gloss(rough, nv)
+        let shine = Three8 { x: v8_mad(f0.x, e.0, e.1), y: v8_mad(f0.y, e.0, e.1), z: v8_mad(f0.z, e.0, e.1) }
+        let mirror = if mirrored { k.mirror } else { 0.0f32 }
+        if l.env != 0 {
+            let r = v8_sub(v8_times(n, v8(2.0f32) * v8_dot(n, v)), v)
+            let toward = v8_blend(r, n, a)
+            let low = v8_square(v8_held(one + v8_dot(v8_unit(toward, n), face), 0.0f32, 1.0f32))
+            let back = v8_times(soft_around(l, toward, rough), v8(k.env))
+            if mirror > 0.0f32 { back = soft_mirror(glass, p, rough, back, mirror) }
+            sum = v8_add(sum, v8_each(v8_times(back, low), shine))
+            if k.coat > 0.0f32 {
+                let rc = v8_root(a_c)
+                let c = soft_gloss(rc, nv)
+                let share = v8_mad(v8(0.04f32), c.0, c.1) * v8(k.coat)
+                let top = v8_times(soft_around(l, r, rc), v8(k.env))
+                if mirror > 0.0f32 { top = soft_mirror(glass, p, rc, top, mirror) }
+                sum = v8_add(v8_times(sum, one - share), v8_times(top, low * share))
+            }
+        } else {
+            if mirror > 0.0f32 { let none = v8_three(0.0f32, 0.0f32, 0.0f32); sum = v8_add(sum, v8_each(soft_mirror(glass, p, rough, none, mirror), shine)) }
+            sum = v8_add(sum, v8_times(v8_each(all, shine), v8(0.5f32)))
+        }
+        sum = v8_times(sum, shade)
+        for lamp in l.lamps { sum = v8_add(sum, soft_lamp(lamp, light, p.rel, n, v, nv, f0, body, a, a_c, k.coat)) }
+        sum = v8_add(sum, glow)
+    }
+    if k.fogged && l.fog > 0 {
+        let f = if l.fog == 1 { v8_held((far - v8(l.fog_from)) * v8(1.0f32 / (l.fog_to - l.fog_from)), 0.0f32, 1.0f32) } else { one - v8_exp2(v8_square(far * v8(l.fog_from)) * v8(-1.4426950f32)) }
+        sum = if k.additive { v8_times(sum, one - f) } else { v8_blend(sum, soft_three(l.fog_color), f) }
+    }
+    Four8 { r: v8_held(sum.x, 0.0f32, 30000.0f32) * alpha, g: v8_held(sum.y, 0.0f32, 30000.0f32) * alpha, b: v8_held(sum.z, 0.0f32, 30000.0f32) * alpha, a: if k.additive { zero } else { alpha } }
+}
+
+/// The light of one lamp that eight places send to the camera.
+@inline(always) priv fn soft_lamp(lamp: SoftLamp, light: [simd<f32, 8>; 2], rel: Three8, n: Three8, v: Three8, nv: simd<f32, 8>, f0: Three8, body: Three8, a: simd<f32, 8>, a_c: simd<f32, 8>, coat: f32) -> Three8 {
+    let (zero, one) = (v8(0.0f32), v8(1.0f32))
+    let power = one
+    let way = v8_three(-lamp.way[0], -lamp.way[1], -lamp.way[2])
+    if lamp.kind == 0 { if lamp.shadow >= 0 { power = light[lamp.shadow.to_u64()] } }
+    else {
+        let d = v8_sub(soft_three(lamp.at), rel)
+        let far = v8_root(v8_dot(d, d))
+        way = v8_times(d, one / v8_max(far, v8(1e-6f32)))
+        let near = v8_max(far, v8(0.01f32))
+        power = if lamp.fade == 2.0f32 { one / (near * near) } else { v8_pow(near, -lamp.fade) }
+        if lamp.far > 0.0f32 { power = power * v8_square(v8_held(one - v8_square(v8_square(far * v8(1.0f32 / lamp.far))), 0.0f32, 1.0f32)) }
+        if lamp.kind == 2 { power = power * v8_step(lamp.outer, 1.0f32 / (lamp.inner - lamp.outer), zero - v8_dot(way, soft_three(lamp.way))) }
+    }
+    let nl = v8_dot(n, way)
+    let on = nl > zero
+    if !on.any() { return v8_three(0.0f32, 0.0f32, 0.0f32) }
+    let h = v8_unit(v8_add(way, v), n)
+    let (nh, vh) = (v8_max(v8_dot(n, h), zero), v8_max(v8_dot(v, h), zero))
+    let less = one - vh
+    let edge = v8_square(v8_square(less)) * less
+    let f = Three8 { x: v8_mix(f0.x, one, edge), y: v8_mix(f0.y, one, edge), z: v8_mix(f0.z, one, edge) }
+    let g = soft_ggx(nh, a) * soft_smith(nl, nv, a)
+    let flat = v8(0.31830989f32)
+    let all = v8_pick(on, power * nl, zero)
+    let out = Three8 { x: (body.x * (one - f.x) * flat + f.x * g) * all, y: (body.y * (one - f.y) * flat + f.y * g) * all, z: (body.z * (one - f.z) * flat + f.z * g) * all }
+    if coat > 0.0f32 {
+        let c = v8_mad(v8(0.96f32), edge, v8(0.04f32)) * v8(coat)
+        let top = soft_ggx(nh, a_c) * soft_smith(nl, nv, a_c) * c * all
+        out = Three8 { x: v8_mad(out.x, one - c, top), y: v8_mad(out.y, one - c, top), z: v8_mad(out.z, one - c, top) }
+    }
+    v8_each(out, soft_three(lamp.color))
+}

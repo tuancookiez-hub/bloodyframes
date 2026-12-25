@@ -23,9 +23,9 @@ pub struct Code { pub editor: Place, pub size: f64, pub screen: Place, pub from:
 pub struct Pieces { pub text: f64, pub x: f64, pub left: f64, pub wide: f64, pub top: f64, pub down: f64, pub high: f64 }
 
 /// Two films that race each other from second `from` on, for `long` seconds.
-pub struct Heat { pub words: str, pub y: f64, pub times: numbers.Race, pub from: f64, pub long: f64 }
-/// The bars. `second` is how long a second is.
-pub struct Race { pub small: f64, pub names: f64, pub x: f64, pub second: f64, pub high: f64, pub gap: f64, pub notes: Vec<(str, f64)>, pub heats: Vec<Heat> }
+pub struct Heat { pub words: str, pub other: str, pub y: f64, pub ours: f64, pub theirs: f64, pub from: f64, pub long: f64 }
+/// The bars. `wide` is how long the longest of a pair is.
+pub struct Race { pub small: f64, pub names: f64, pub x: f64, pub wide: f64, pub high: f64, pub gap: f64, pub notes: Vec<(str, f64)>, pub heats: Vec<Heat> }
 
 /// The name at the end, and lines under it: words, `y` and colour.
 pub struct Ending { pub lines: Vec<str>, pub high: f64, pub top: f64, pub leading: f64, pub notes: Vec<(str, f64, str)> }
@@ -52,7 +52,7 @@ pub fn draw(f: bf.Frame) -> bf.Svg { wide().draw(f) }
 fn wide() -> Layout {
     Layout {
         width: 960, height: 540, size: 56.0, text: 26.0, caption: 474.0,
-        titles: [["A VIDEO IS A ROW OF PICTURES"], ["YOU WRITE ONE FUNCTION"], ["SAVE IT. SEE IT."], ["MANY FRAMES AT ONCE"], ["FASTER THAN FFRAMES"]],
+        titles: [["A VIDEO IS A ROW OF PICTURES"], ["YOU WRITE ONE FUNCTION"], ["SAVE IT. SEE IT."], ["MANY FRAMES AT ONCE"], ["LESS OF YOUR COMPUTER"]],
         row: Row { screen: Place { x: 300.0, y: 118.0, width: 360.0 }, y: 350.0, across: 8, wide: 106.0, gap: 6.0 },
         code: Code {
             editor: Place { x: 48.0, y: 132.0, width: 500.0 }, size: 21.0, screen: Place { x: 576.0, y: 132.0, width: 336.0 },
@@ -60,16 +60,16 @@ fn wide() -> Layout {
         },
         pieces: Pieces { text: 22.0, x: 48.0, left: 190.0, wide: 728.0, top: 130.0, down: 66.0, high: 52.0 },
         race: Race {
-            small: 22.0, names: 48.0, x: 222.0, second: 34.0, high: 38.0, gap: 8.0,
-            notes: [("seconds to export. middle of seven runs, desktop PC, RTX 3070", 128.0)],
+            small: 22.0, names: 48.0, x: 222.0, wide: 560.0, high: 38.0, gap: 8.0,
+            notes: [("processor time for the same film of 28 s, all cores added up", 128.0)],
             heats: [
-                Heat { words: "a real film, encoded on the graphics card", y: 188.0, times: numbers.GPU, from: 0.7, long: 1.2 },
-                Heat { words: "the same film, encoded with x264", y: 332.0, times: numbers.PROCESSOR, from: 2.3, long: 1.6 },
+                Heat { words: "against fframes", other: "fframes", y: 188.0, ours: numbers.WORK.ours, theirs: numbers.WORK.fframes, from: 0.7, long: 1.2 },
+                Heat { words: "against HyperFrames", other: "HyperFrames", y: 332.0, ours: numbers.WORK.ours, theirs: numbers.WORK.hyper, from: 2.3, long: 1.6 },
             ],
         },
         end: Ending {
             lines: ["BLOODYFRAMES"], high: 118.0, top: 250.0, leading: 0.0,
-            notes: [("videos from code. a rewrite of fframes, in Blood.", 410.0, brand.TEXT), ("early work. Windows first. MIT licence.", 456.0, brand.QUIET)],
+            notes: [("videos from code.", 398.0, brand.TEXT), ("fframes, rewritten in Blood and improved.", 434.0, brand.TEXT), ("early work. Windows first. MIT licence.", 478.0, brand.QUIET)],
         },
     }
 }
@@ -256,23 +256,23 @@ fn Layout.together(l: Layout, t: f64) -> bf.Svg {
     """
 }
 
-/// Faster than fframes: both programs' bars grow for as long as they take.
+/// Lighter than the others: both programs' bars grow for as long as they work.
 fn Layout.race(l: Layout, t: f64) -> bf.Svg {
     let r = l.race
     let (first, last) = (r.heats[0].y, r.heats[1].y)
-    let p = brand.pool(r.x - 12.0, first - 12.0, std.f64.max(numbers.GPU.ours, numbers.PROCESSOR.ours) * r.second + 40.0, last - first + r.high + 50.0, 3.0)
+    let p = brand.pool(r.x - 12.0, first - 12.0, r.wide + 40.0, last - first + r.high + 50.0, 3.0)
     let heats: Vec<bf.Svg> = []
     for h in r.heats {
-        let clock = brand.clamp((t - h.from) / h.long) * std.f64.max(h.times.ours, h.times.theirs)
-        let ours = std.f64.min(clock, h.times.ours)
-        if ours > 0.2 { p.box(r.x, h.y, ours * r.second, r.high, 6.0) }
+        let clock = brand.clamp((t - h.from) / h.long) * h.theirs
+        let ours = std.f64.min(clock, h.ours) * r.wide / h.theirs
+        if ours > 4.0 { p.box(r.x, h.y, ours, r.high, 6.0) }
         let bars = bf.svg"${l.contender(h, t, clock, true)}${l.contender(h, t, clock, false)}"
         heats.push(faded(brand.ramp(t, h.from - 0.4, h.from - 0.1), bf.svg"${brand.mono(h.words, r.names, h.y - 14.0, size: l.text * 0.92)}$bars"))
     }
     let notes: Vec<bf.Svg> = [brand.mono(n.0, l.width.to_f64() / 2.0, n.1, size: l.text * 0.85, fill: brand.QUIET, anchor: .Middle) for n in r.notes]
     bf.svg"""
     $notes$heats${p.wet_rippled(11.0, 5.0) { x, y => 1.5 * (x * 0.05 + y * 0.05 + t * 3.0).sin() }}
-    ${l.caption("the same film, the same PC.|seven rounds, seven wins.", t, 4.1)}
+    ${l.caption("it makes the film while|you go on working.", t, 4.1)}
     """
 }
 
@@ -281,14 +281,14 @@ fn Layout.contender(l: Layout, h: Heat, t: f64, clock: f64, mine: bool) -> bf.Sv
     let r = l.race
     let done = h.from + h.long
     let over = t > done
-    let (time, other) = if mine { (h.times.ours, h.times.theirs) } else { (h.times.theirs, h.times.ours) }
+    let (time, other) = if mine { (h.ours, h.theirs) } else { (h.theirs, h.ours) }
     let top = if mine { h.y } else { h.y + r.high + r.gap }
     let (now, size, first) = (std.f64.min(clock, time), r.high * 0.8, numbers.clearly(time, other))
-    let (end, shown) = (r.x + now * r.second, numbers.seconds(now))
-    let name = brand.mono(if mine { "bloodyframes" } else { "fframes" }, r.names, top + r.high * 0.5 + r.small * 0.36, size: r.small, fill: if mine { brand.LIGHT } else { brand.QUIET })
-    let block = if !mine && now > 0.2 { brand.hatched(r.x, top, now * r.second, r.high, line: brand.LINE) } else { bf.empty() }
+    let (end, shown) = (r.x + now * r.wide / h.theirs, numbers.seconds(now))
+    let name = brand.mono(if mine { "bloodyframes" } else { h.other.clone() }, r.names, top + r.high * 0.5 + r.small * 0.36, size: r.small, fill: if mine { brand.LIGHT } else { brand.QUIET })
+    let block = if !mine && now > 0.2 { brand.hatched(r.x, top, now * r.wide / h.theirs, r.high, line: brand.LINE) } else { bf.empty() }
     let number = brand.headline(shown, end + 14.0, top + (r.high + size) / 2.0, size, fill: if first || !over { brand.TEXT } else { brand.QUIET })
-    let faster = if first && over { brand.label("FASTER", end + 34.0 + brand.letters_width(shown, size), top + r.high * 0.5 + 8.0, size: r.small, seed: top, fill: if mine { brand.BLOOD } else { brand.TEXT }, show: brand.ramp(t, done, done + 0.15)) } else { bf.empty() }
+    let faster = if first && over { brand.label("LIGHTER", end + 34.0 + brand.letters_width(shown, size), top + r.high * 0.5 + 8.0, size: r.small, seed: top, fill: if mine { brand.BLOOD } else { brand.TEXT }, show: brand.ramp(t, done, done + 0.15)) } else { bf.empty() }
     bf.svg"$name$block$number$faster"
 }
 

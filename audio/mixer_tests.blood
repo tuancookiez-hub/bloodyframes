@@ -102,6 +102,13 @@ test "filters and compressor reach their documented levels" {
     assert near(c.curve(0.0), -15.0, 0.000001) && c.curve(-30.0) == -30.0
 }
 
+test "the master stands among the tracks" {
+    let list = "[{\"master\":{\"gainDb\":3,\"limit\":false,\"lookahead\":0.01}},{\"file\":\"a.wav\"}]"
+    let m = audio_master(list)?
+    assert m.gain_db == 3.0 && !m.limit && m.lookahead_ms == 10.0 && m.release_ms == 80.0 && m.declick
+    assert audio_tracks(list)?.len() == 1 && audio_master("")?.ceiling_db == -1.0
+}
+
 test "a mistake in the audio list is said in words" {
     let said = ""
     let _ = try { audio_tracks("[{\"file\":\"a\",\"effects\":[{\"type\":\"reverb\"}]}]")?.len() } catch { SceneError { message } => { said = message; 0u64 } }

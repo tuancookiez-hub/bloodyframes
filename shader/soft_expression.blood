@@ -1,0 +1,310 @@
+/// Values in a shader: signs, names, members, and what may be done with which type.
+namespace bloodyframes
+
+/// Reads a value, with commas.
+priv fn glsl_all(mut p: GlslParser) -> u64 fails { GlslWrong } {
+    let a = glsl_assigned(mut p)?
+    while glsl_text(p, 0) == "," {
+        let line = glsl_line(p)
+        p.at += 1
+        let b = glsl_assigned(mut p)?
+        a = glsl_add(mut p.t, GlslNode { op: .Comma, ty: p.t.nodes[b].ty, line, list: [a, b] })
+    }
+    a
+}
+
+/// Reads a value that ends at a comma.
+priv fn glsl_assigned(mut p: GlslParser) -> u64 fails { GlslWrong } {
+    glsl_in(mut p)?
+    defer { p.deep -= 1 }
+    let a = glsl_pick(mut p)?
+    let line = glsl_line(p)
+    let sign = glsl_text(p, 0).to_owned()
+    if !glsl_among(sign, "= += -= *= /= %= <<= >>= &= |= ^=") { return a }
+    p.at += 1
+    glsl_changed(mut p, a, line)?
+    let b = glsl_assigned(mut p)?
+    let (to, from) = (p.t.nodes[a].ty, p.t.nodes[b].ty)
+    if sign == "=" { return glsl_add(mut p.t, GlslNode { op: .Set, ty: to, line, list: [a, glsl_fit(mut p, b, to, line)?] }) }
+    // The sign says whether the two go together, and the result has to fit into the first.
+    let calculated = glsl_two(mut p, sign[0..sign.len() - 1].clone(), a, b, line)?
+    if p.t.nodes[calculated].ty != to { fail GlslWrong { line, what: "`$sign` cannot put ${glsl_a(p.t, from)} into ${glsl_a(p.t, to)}" } }
+    let value = p.t.nodes[calculated].list[1]
+    glsl_add(mut p.t, GlslNode { op: .Set, ty: to, line, text: sign[0..sign.len() - 1].clone(), list: [a, value] })
+}
+
+/// Reads a value without assignments.
+priv fn glsl_pick(mut p: GlslParser) -> u64 fails { GlslWrong } {
+    let a = glsl_joined(mut p, 0)?
+    let line = glsl_line(p)
+    if !glsl_try(mut p, "?") { return a }
+    a = glsl_fit(mut p, a, GLSL_FLAG, line)?
+    let b = glsl_all(mut p)?
+    glsl_want(mut p, ":")?
+    let c = glsl_assigned(mut p)?
+    let (tb, tc) = (p.t.nodes[b].ty, p.t.nodes[c].ty)
+    if tb != tc { if glsl_becomes(tb, tc) { b = glsl_fit(mut p, b, tc, line)? } else { c = glsl_fit(mut p, c, tb, line)? } }
+    glsl_add(mut p.t, GlslNode { op: .Pick, ty: p.t.nodes[b].ty, line, list: [a, b, c] })
+}
+
+/// Reads values with signs between them that bind more strongly than `least`.
+priv fn glsl_joined(mut p: GlslParser, least: u64) -> u64 fails { GlslWrong } {
+    let a = glsl_single(mut p)?
+    while true {
+        let binds = glsl_binds(glsl_text(p, 0))
+        if binds <= least { break }
+        let (line, sign) = (glsl_line(p), glsl_text(p, 0).to_owned())
+        p.at += 1
+        let b = glsl_joined(mut p, binds)?
+        a = glsl_two(mut p, sign, a, b, line)?
+    }
+    a
+}
+
+/// Reads a value with what stands before it.
+priv fn glsl_single(mut p: GlslParser) -> u64 fails { GlslWrong } {
+    glsl_in(mut p)?
+    defer { p.deep -= 1 }
+    let line = glsl_line(p)
+    let sign = glsl_text(p, 0).to_owned()
+    match sign {
+        "+" | "-" | "!" | "~" | "++" | "--" => {}
+        _ => { let n = glsl_first(mut p)?; return glsl_behind(mut p, n)? }
+    }
+    p.at += 1
+    let a = glsl_single(mut p)?
+    let ty = p.t.nodes[a].ty
+    let base = glsl_base(ty)
+    let fits = match sign { "!" => base == GLSL_BOOL, "~" => base == GLSL_INT || base == GLSL_UINT, _ => base > GLSL_BOOL }
+    if !fits { fail GlslWrong { line, what: "`$sign` does not go with ${glsl_a(p.t, ty)}" } }
+    match sign {
+        "+" => a,
+        "-" => {
+            // A number with its sign is still a number.
+            if p.t.nodes[a].op is .Number { return glsl_number(mut p.t, -p.t.nodes[a].value, ty, line) }
+            glsl_add(mut p.t, GlslNode { op: .Minus, ty, line, list: [a] })
+        }
+        "!" => glsl_add(mut p.t, GlslNode { op: .Not, ty, line, list: [a] }),
+        "~" => glsl_add(mut p.t, GlslNode { op: .Flip, ty, line, list: [a] }),
+        _ => { glsl_changed(mut p, a, line)?; glsl_add(mut p.t, GlslNode { op: .Count, ty, line, text: sign[0..1].clone(), n: 1, list: [a] }) }
+    }
+}
+
+/// Reads what stands behind a value: `[1]`, `.xyz`, `++`.
+priv fn glsl_behind(mut p: GlslParser, first: u64) -> u64 fails { GlslWrong } {
+    let a = first
+    while true {
+        let line = glsl_line(p)
+        let ty = p.t.nodes[a].ty
+        if glsl_try(mut p, "[") {
+            let i = glsl_all(mut p)?
+            glsl_want(mut p, "]")?
+            a = glsl_place_in(mut p, a, i, line)?
+        } else if glsl_try(mut p, ".") {
+            let name = glsl_new_name(mut p)?
+            if glsl_is_list(ty) && name == "length" {
+                glsl_want(mut p, "(")?
+                glsl_want(mut p, ")")?
+                a = glsl_number(mut p.t, p.t.lists[(ty - GLSL_LIST).to_u64()].1.to_f64(), GLSL_WHOLE, line)
+            } else { a = glsl_member(mut p, a, name, line)? }
+        } else if glsl_text(p, 0) == "++" || glsl_text(p, 0) == "--" {
+            if glsl_base(ty) < GLSL_INT { fail GlslWrong { line, what: "`${glsl_text(p, 0)}` does not go with ${glsl_a(p.t, ty)}" } }
+            glsl_changed(mut p, a, line)?
+            a = glsl_add(mut p.t, GlslNode { op: .Count, ty, line, text: glsl_text(p, 0)[0..1].clone(), list: [a] })
+            p.at += 1
+        } else { break }
+    }
+    a
+}
+
+/// `a[i]`
+priv fn glsl_place_in(mut p: GlslParser, a: u64, i: u64, line: u64) -> u64 fails { GlslWrong } {
+    let ty = p.t.nodes[a].ty
+    let (of, many) = if glsl_is_list(ty) { p.t.lists[(ty - GLSL_LIST).to_u64()] } else if glsl_is_matrix(ty) { (glsl_vec(GLSL_FLOAT, glsl_rows(ty)), glsl_columns(ty).to_u64()) } else { (glsl_vec(glsl_base(ty), 1), glsl_size(ty).to_u64()) }
+    if many < 2 && !glsl_is_list(ty) { fail GlslWrong { line, what: "${glsl_a(p.t, ty)} has no parts to count with [ ]" } }
+    let kind = glsl_base(p.t.nodes[i].ty)
+    if glsl_size(p.t.nodes[i].ty) != 1 || (kind != GLSL_INT && kind != GLSL_UINT) { fail GlslWrong { line, what: "a whole number is needed in [ ], and this is ${glsl_a(p.t, p.t.nodes[i].ty)}" } }
+    if glsl_constant(p.t, i) is .Some(v) { if v < 0.0 || v >= many.to_f64() { fail GlslWrong { line, what: "[${v.to_i64()}] is outside of ${glsl_a(p.t, ty)}" } } }
+    glsl_add(mut p.t, GlslNode { op: .Index, ty: of, line, list: [a, i] })
+}
+
+/// `a.name`
+priv fn glsl_member(mut p: GlslParser, a: u64, name: str, line: u64) -> u64 fails { GlslWrong } {
+    let ty = p.t.nodes[a].ty
+    if glsl_is_struct(ty) {
+        let fields = p.t.structs[(ty - GLSL_STRUCT).to_u64()].fields.clone()
+        for i in 0..fields.len() { if fields[i].0 == name { return glsl_add(mut p.t, GlslNode { op: .Field, ty: fields[i].1, line, n: i, list: [a] }) } }
+        fail GlslWrong { line, what: "${glsl_a(p.t, ty)} has no $name" }
+    }
+    let size = glsl_size(ty).to_u64()
+    if size > 1 && name.len() <= 4 {
+        for set in ["xyzw", "rgba", "stpq"] {
+            let places = ""
+            for k in 0..name.len() { let at = set.find(name[k..k + 1]) ?? 9; if at < size { places.push("$at") } }
+            if places.len() == name.len() { return glsl_add(mut p.t, GlslNode { op: .Swizzle, ty: glsl_vec(glsl_base(ty), name.len().to_u32()), line, text: places, list: [a] }) }
+        }
+    }
+    fail GlslWrong { line, what: "${glsl_a(p.t, ty)} has no .$name" }
+}
+
+/// Reads a number, a name, a call, or something in brackets.
+priv fn glsl_first(mut p: GlslParser) -> u64 fails { GlslWrong } {
+    let line = glsl_line(p)
+    let w = p.words[p.at].clone()
+    if glsl_try(mut p, "(") {
+        let n = glsl_all(mut p)?
+        glsl_want(mut p, ")")?
+        return n
+    }
+    if w.kind is .Number { p.at += 1; return glsl_read_number(mut p, w.text, line)? }
+    if !(w.kind is .Name) { fail GlslWrong { line, what: if w.kind is .End { "the shader ends in the middle of something" } else { "a value is missing before `${w.text}`" } } }
+    if w.text == "true" || w.text == "false" { p.at += 1; return glsl_number(mut p.t, if w.text == "true" { 1.0 } else { 0.0 }, GLSL_FLAG, line) }
+    let ty = glsl_type_here(p)
+    if ty != GLSL_NO_TYPE {
+        p.at += 1
+        ty = glsl_brackets(mut p, ty)?
+        glsl_want(mut p, "(")?
+        let list = glsl_values(mut p)?
+        return glsl_make(mut p, ty, list, line)?
+    }
+    p.at += 1
+    if glsl_try(mut p, "(") { let list = glsl_values(mut p)?; return glsl_call(mut p, w.text, list, line)? }
+    let i = p.names.len()
+    while i > 0 {
+        i -= 1
+        if p.names[i].name != w.text || p.names[i].kind { continue }
+        let v = p.names[i].n
+        p.t.vars[v].used = true
+        return glsl_add(mut p.t, GlslNode { op: .Var, ty: p.t.vars[v].ty, line, n: v })
+    }
+    fail GlslWrong { line, what: "undefined variable \"${w.text}\"" }
+}
+
+/// Reads the values of a call up to its closing bracket.
+priv fn glsl_values(mut p: GlslParser) -> Vec<u64> fails { GlslWrong } {
+    let out: Vec<u64> = []
+    if glsl_text(p, 0) == "void" && glsl_text(p, 1) == ")" { p.at += 1 }
+    while glsl_text(p, 0) != ")" {
+        out.push(glsl_assigned(mut p)?)
+        if !glsl_try(mut p, ",") { break }
+    }
+    glsl_want(mut p, ")")?
+    out
+}
+
+priv fn glsl_read_number(mut p: GlslParser, text: str, line: u64) -> u64 fails { GlslWrong } {
+    let hex = text.starts_with("0x") || text.starts_with("0X")
+    let last = text.byte(text.len() - 1)
+    let real = !hex && (text.contains(".") || text.contains("e") || text.contains("E") || last == 'f' || last == 'F')
+    if !real {
+        let v = glsl_whole(text) ?? { fail GlslWrong { line, what: "`$text` is not a number" } }
+        return glsl_number(mut p.t, v.to_f64(), if last == 'u' || last == 'U' { glsl_vec(GLSL_UINT, 1) } else { GLSL_WHOLE }, line)
+    }
+    let plain = if last == 'f' || last == 'F' { text[0..text.len() - 1].clone() } else { text.clone() }
+    // GLSL lets a point stand without a digit before or behind it.
+    let whole = (if plain.starts_with(".") { "0$plain" } else { plain }).replace(".e", ".0e").replace(".E", ".0e")
+    let value = std.num.parse_f64(if whole.ends_with(".") { "${whole}0" } else { whole }) catch { _ => { fail GlslWrong { line, what: "`$text` is not a number" } } }
+    glsl_number(mut p.t, value, GLSL_REAL, line)
+}
+
+/// A node for a number.
+priv fn glsl_number(mut t: GlslTree, value: f64, ty: u32, line: u64) -> u64 {
+    let base = glsl_base(ty)
+    let v = glsl_as(base, base, value)
+    glsl_add(mut t, GlslNode { op: .Number, ty, line, text: if base == GLSL_FLOAT { glsl_c_real(v) } else { glsl_c_whole(base, v) }, value: v })
+}
+
+/// A whole number or a bool, as C writes it.
+priv fn glsl_c_whole(base: u32, v: f64) -> str {
+    if base == GLSL_UINT { return "${v.to_u32()}u" }
+    let i = v.to_i32()
+    // C has no name for the lowest one.
+    if i < 0 { "(${i + 1}-1)" } else { "$i" }
+}
+
+/// A number with a point, as C writes it.
+priv fn glsl_c_real(v: f64) -> str {
+    if v.is_nan() { return "NAN_" }
+    if !v.is_finite() { return if v > 0.0 { "INF_" } else { "(-INF_)" } }
+    let s = "${v.to_f32()}"
+    if !s.contains(".") && !s.contains("e") { s.push(".0") }
+    if s.starts_with("-") { "(${s}f)" } else { "${s}f" }
+}
+
+/// Whether GLSL turns the first type into the second by itself.
+priv fn glsl_becomes(from: u32, to: u32) -> bool { from == to || (glsl_size(from) > 0 && glsl_size(from) == glsl_size(to) && glsl_base(to) == GLSL_FLOAT && (glsl_base(from) == GLSL_INT || glsl_base(from) == GLSL_UINT)) }
+
+/// The value as a type that is needed.
+priv fn glsl_fit(mut p: GlslParser, a: u64, ty: u32, line: u64) -> u64 fails { GlslWrong } {
+    let from = p.t.nodes[a].ty
+    if from == ty { return a }
+    if !glsl_becomes(from, ty) { fail GlslWrong { line, what: "${glsl_a(p.t, ty)} is needed here, and this is ${glsl_a(p.t, from)}" } }
+    glsl_turn(mut p, a, ty, line)
+}
+
+/// The value as a type of the same size.
+priv fn glsl_turn(mut p: GlslParser, a: u64, ty: u32, line: u64) -> u64 {
+    if p.t.nodes[a].ty == ty { return a }
+    if p.t.nodes[a].op is .Number { return glsl_number(mut p.t, glsl_as(glsl_base(p.t.nodes[a].ty), glsl_base(ty), p.t.nodes[a].value), ty, line) }
+    glsl_add(mut p.t, GlslNode { op: .Make, ty, line, list: [a] })
+}
+
+/// `a sign b`
+priv fn glsl_two(mut p: GlslParser, sign: str, x: u64, y: u64, line: u64) -> u64 fails { GlslWrong } {
+    let (a, b) = (x, y)
+    let (ta, tb) = (p.t.nodes[a].ty, p.t.nodes[b].ty)
+    let bad = "`$sign` does not go with ${glsl_a(p.t, ta)} and ${glsl_a(p.t, tb)}"
+    if sign == "==" || sign == "!=" {
+        if ta != tb { if glsl_becomes(ta, tb) { a = glsl_turn(mut p, a, tb, line) } else if glsl_becomes(tb, ta) { b = glsl_turn(mut p, b, ta, line) } else { fail GlslWrong { line, what: bad } } }
+        return glsl_add(mut p.t, GlslNode { op: .Two, ty: GLSL_FLAG, line, text: sign.clone(), list: [a, b] })
+    }
+    let (ba, bb) = (glsl_base(ta), glsl_base(tb))
+    if ba == 0 || bb == 0 { fail GlslWrong { line, what: bad } }
+    if sign == "&&" || sign == "||" || sign == "^^" {
+        if ba != GLSL_BOOL || ta != tb { fail GlslWrong { line, what: bad } }
+        return glsl_add(mut p.t, GlslNode { op: .Two, ty: ta, line, text: sign.clone(), list: [a, b] })
+    }
+    if ba == GLSL_BOOL || bb == GLSL_BOOL { fail GlslWrong { line, what: bad } }
+    if sign == "<<" || sign == ">>" {
+        if ba == GLSL_FLOAT || bb == GLSL_FLOAT || (glsl_size(tb) != 1 && glsl_size(tb) != glsl_size(ta)) { fail GlslWrong { line, what: bad } }
+        return glsl_add(mut p.t, GlslNode { op: .Two, ty: ta, line, text: sign.clone(), list: [a, b] })
+    }
+    // Whole numbers become ones with a point beside such a number.
+    if ba != bb {
+        if ba != GLSL_FLOAT && bb != GLSL_FLOAT { fail GlslWrong { line, what: "$bad. Write int(...) or uint(...) around one of them" } }
+        if ba != GLSL_FLOAT { ta = glsl_vec(GLSL_FLOAT, glsl_size(ta)); a = glsl_turn(mut p, a, ta, line) } else { tb = glsl_vec(GLSL_FLOAT, glsl_size(tb)); b = glsl_turn(mut p, b, tb, line) }
+    }
+    let base = glsl_base(ta)
+    if glsl_among(sign, "< > <= >=") {
+        if glsl_size(ta) != 1 || glsl_size(tb) != 1 { fail GlslWrong { line, what: "$bad. There are lessThan(a, b) and its relatives for that" } }
+        return glsl_add(mut p.t, GlslNode { op: .Two, ty: GLSL_FLAG, line, text: sign.clone(), list: [a, b] })
+    }
+    if base == GLSL_FLOAT && glsl_among(sign, "% & | ^") { fail GlslWrong { line, what: if sign == "%" { "$bad. There is mod(a, b) for numbers with a point" } else { bad } } }
+    let ty = if ta == tb && !(sign == "*" && glsl_is_matrix(ta)) { ta } else if glsl_size(ta) == 1 { tb } else if glsl_size(tb) == 1 { ta } else { GLSL_NO_TYPE }
+    if sign == "*" && ty == GLSL_NO_TYPE {
+        if glsl_is_matrix(ta) && glsl_is_matrix(tb) { if glsl_columns(ta) == glsl_rows(tb) { ty = glsl_matrix(glsl_columns(tb), glsl_rows(ta)) } }
+        else if glsl_is_matrix(ta) { if glsl_size(tb) == glsl_columns(ta) { ty = glsl_vec(GLSL_FLOAT, glsl_rows(ta)) } }
+        else if glsl_is_matrix(tb) { if glsl_size(ta) == glsl_rows(tb) { ty = glsl_vec(GLSL_FLOAT, glsl_columns(tb)) } }
+    }
+    if ty == GLSL_NO_TYPE { fail GlslWrong { line, what: bad } }
+    glsl_add(mut p.t, GlslNode { op: .Two, ty, line, text: sign.clone(), list: [a, b] })
+}
+
+/// Checks that a value can be changed, and remembers that its variable is.
+priv fn glsl_changed(mut p: GlslParser, a: u64, line: u64) fails { GlslWrong } {
+    let at = a
+    while !(p.t.nodes[at].op is .Var) {
+        let op = p.t.nodes[at].op
+        if op is .Swizzle {
+            let places = p.t.nodes[at].text.clone()
+            for k in 1..places.len() { if places[0..k].contains(places[k..k + 1]) { fail GlslWrong { line, what: "one part is named twice, so it cannot be changed" } } }
+        } else if !(op is .Field | .Index) { fail GlslWrong { line, what: "only a variable can be changed, and this is a value" } }
+        at = p.t.nodes[at].list[0]
+    }
+    let v = p.t.nodes[at].n
+    let name = p.t.vars[v].name.clone()
+    if p.t.vars[v].store is .Uniform { fail GlslWrong { line, what: "$name is a `uniform` and cannot be changed" } }
+    if p.t.vars[v].store is .Const { fail GlslWrong { line, what: "$name is `const` and cannot be changed" } }
+    if v == p.t.coord { fail GlslWrong { line, what: "$name cannot be changed" } }
+    p.t.vars[v].sets += 1
+}

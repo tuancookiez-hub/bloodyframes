@@ -86,7 +86,8 @@ test "the encoder on the card gets every frame in its place, also those that sta
                     std.sys.Fs.make_dir_all("$at/parts")?
                     let done = std.sync.Atomic.new(0u64)
                     let said = ""
-                    let whole = export_with(e, r, scene, Fonts { list: [] }, "$at/parts", "$at/out.mp4", done, 6, encoder) catch { SceneError { message } => { said = message.clone(); false }, std.sys.IoError { path, .. } => { said = path.clone(); false } }
+                    let fonts = Fonts { list: [] }
+                    let whole = export_with(e, r, scene, mut fonts, "$at/parts", "$at/out.mp4", done, 6, encoder) catch { SceneError { message } => { said = message.clone(); false }, std.sys.IoError { path, .. } => { said = path.clone(); false } }
                     GpuSys.encoder_close(encoder)
                     if first > 0 { assert said.contains("frame 160"); continue }
                     assert said == ""

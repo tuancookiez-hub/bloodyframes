@@ -1,5 +1,5 @@
 /// Filters of a layer on the card. A layer's effects become one list of steps for gpu_filter.c, which runs a kernel of
-/// gpu_filter_kernel.c for each. The formulas are those of paint/effect.blood, which stays the definition.
+/// gpu_filter_kernel.glsl for each. The formulas are those of paint/effect.blood, which stays the definition.
 namespace bloodyframes
 
 /// The kernels, numbered as in gpu_filter.c.
@@ -48,8 +48,10 @@ priv struct CardPlan {
 
 priv fn card_int(mut c: CardPlan, v: i64) { c.data.push(std.num.clamp(v, -2000000000, 2000000000).to_i32().cast_unsigned()) }
 priv fn card_real(mut c: CardPlan, v: f64) { c.data.push(std.f32.to_bits(v.to_f32())) }
-priv fn card_double(mut c: CardPlan, v: f64) {
-    let bits = std.f64.to_bits(v)
+/// A `Place` of gpu_both.glsl.
+@overflow(wrap)
+priv fn card_far(mut c: CardPlan, v: f64) {
+    let bits = card_place(v).cast_unsigned()
     c.data.push((bits & 0xFFFF_FFFFu64).to_u32())
     c.data.push((bits >> 32).to_u32())
 }
@@ -62,8 +64,6 @@ priv fn card_all(w: u64, h: u64) -> Area { Area { x0: 0, y0: 0, x1: w.to_i64(), 
 
 /// Adds a step that writes `w` x `h` pixels and keeps those in `keep`. Its settings follow by `card_int` and the like.
 priv fn card_step(mut c: CardPlan, kernel: i32, a: Planned, b: i32, w: u64, h: u64, keep: Area) -> Planned {
-    // Settings may begin with doubles.
-    if c.data.len() % 2 == 1 { c.data.push(0u32) }
     for v in [kernel, a.at, b, w.to_i32(), h.to_i32(), w.to_i32(), h.to_i32(), c.data.len().to_i32()] { c.steps.push(v) }
     for v in [w.to_i64(), h.to_i64(), a.w.to_i64(), a.h.to_i64(), keep.x0, keep.y0, keep.x1, keep.y1] { card_int(mut c, v) }
     Planned { at: (c.steps.len() / 8).to_i32(), w, h, linear: a.linear }
@@ -311,7 +311,7 @@ priv fn card_plan(id: u64, mut c: CardPlan, mut p: Painter, st: Step, source: Pl
             let out = card_step(mut c, CARD_NOISE, Planned { at: -1i32, ..source }, -1i32, w, h, keep)
             // Browsers sample at the pixel's centre and then half a unit further.
             let q = inv.apply(here.x0.to_f64() + 0.5, here.y0.to_f64() + 0.5)
-            for v in [q.x + 0.5, q.y + 0.5, inv.a, inv.b, inv.c, inv.d, ax, ay] { card_double(mut c, v) }
+            for v in [(q.x + 0.5) * ax, (q.y + 0.5) * ay, inv.a * ax, inv.b * ay, inv.c * ax, inv.d * ay] { card_far(mut c, v) }
             for v in [octaves.to_i64(), if fractal { 1 } else { 0 }, if stitch.is_some() { 1 } else { 0 }, sw.to_i64(), sh.to_i64()] { card_int(mut c, v) }
             for v in grid.lattice { c.data.push(v.to_u32()) }
             for v in grid.slopes { card_real(mut c, v) }
@@ -330,10 +330,9 @@ priv fn card_plan(id: u64, mut c: CardPlan, mut p: Painter, st: Step, source: Pl
             let a = card_input(mut c, source, done, st.a, st.linear)
             let map = card_input(mut c, source, done, st.b, st.linear_b)
             let out = card_step(mut c, CARD_DISPLACE, a, map.at, w, h, keep)
-            card_double(mut c, x)
-            card_double(mut c, y)
             c.data.push(across)
             c.data.push(down)
+            for scale in [x, y] { for v in displaced(scale) { card_int(mut c, v) } }
             out
         }
         .Light { lamp, surface, strength, shine, color } => {

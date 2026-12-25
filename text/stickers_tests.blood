@@ -1,0 +1,118 @@
+/// Emoji made of pictures, and glyphs joined by `morx`, with a font made on the spot.
+namespace bloodyframes
+
+/// Turns glyphs 1 2 into glyph 3.
+priv fn tiny_states() -> TinyTable {
+    let data: Vec<u8> = []
+    puts(mut data, [2, 0, 0, 1])
+    // One chain, always on, with one machine that joins.
+    put32(mut data, 1); put32(mut data, 16 + 12 + 118); put32(mut data, 0); put32(mut data, 1)
+    put32(mut data, 12 + 118); put32(mut data, 2); put32(mut data, 1)
+    // 6 classes; then where the classes, states, entries, actions, numbers and results are.
+    for n in [6u64, 28, 38, 74, 92, 100, 104] { put32(mut data, n) }
+    puts(mut data, [8, 1, 2, 4, 5])
+    for row in [[0u64, 0, 0, 0, 1, 0], [0, 0, 0, 0, 1, 0], [0, 0, 0, 0, 1, 2]] { puts(mut data, row) }
+    puts(mut data, [0, 0, 0, 2, 0x8000, 0, 0, 0xA000, 0])
+    put32(mut data, 0x3FFF_FFFF); put32(mut data, 0xFFFF_FFFF)
+    puts(mut data, [0, 0, 3, 0, 0, 0, 0, 0, 0])
+    TinyTable { tag: "morx", data }
+}
+
+/// Two sets of pictures, 4 and 8 pixels to an em. Only glyph 3 has one: 2 wide, 3 high, 1 to the right and 1 down.
+priv fn tiny_stickers(glyphs: u64) -> TinyTable fails { image.Error } {
+    let data: Vec<u8> = []
+    puts(mut data, [1, 1, 0, 2])
+    let body: Vec<u8> = []
+    let sets: Vec<u64> = []
+    for em in [4u64, 8] {
+        let red: Vec<u8> = []
+        for _i in 0u64..6 { for c in [255u8, if em == 8 { 0u8 } else { 255u8 }, 0u8, 255u8] { red.push(c) } }
+        let file = image.png_encode(image.Image { w: 2u32, h: 3u32, pixels: red })?
+        sets.push(16 + body.len())
+        puts(mut body, [em, 72])
+        let head = 4 + (glyphs + 1) * 4
+        for g in 0..glyphs + 1 { put32(mut body, if g <= 3 { head } else { head + 8 + file.len() }) }
+        puts(mut body, [1, 65535, 0x706E, 0x6720])
+        for b in file { body.push(b) }
+    }
+    for s in sets { put32(mut data, s) }
+    for b in body { data.push(b) }
+    TinyTable { tag: "sbix", data }
+}
+
+test "a font's machine joins two glyphs into one" {
+    let f = tiny_fonts(tiny_font("Tiny", 400, "abc", [tiny_states()]))?
+    assert [g.id for g in f.shape(tiny_style("Tiny"), "ab")] == [3]
+    assert [g.id for g in f.shape(tiny_style("Tiny"), "cabba")] == [3, 3, 2, 1]
+}
+
+test "only the pictures a text shows are read, from the largest set" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = "${dir.path()}/pictures.ttf"
+        std.sys.Fs.write(path, tiny_font("Pictures", 400, "ab\u{1F680}", [tiny_states(), tiny_stickers(4)?]))?
+        let font = open_font(path, 0) ?? { assert false; return }
+        assert font.stickers.is_some() && find_table(font.data.view_of(), 0, "sbix").1 == 0
+        let f = Fonts { list: [move font], own: 1 }
+        find_stickers(mut f, "<text>a b&#x1F680;</text>")
+        let look = tiny_style("Pictures")
+        let g = f.shape(look, "ab")[0]
+        assert g.id == 3
+        let layers = f.layers(look, g, 100.0, 50.0)
+        assert layers.len() == 1 && layers[0].ink == .Picture
+        // 10 units to an em of 8 pixels, on an outline that starts at 0, 0.
+        assert layers[0].view.a == 1.25 && layers[0].view.e == 101.25 && layers[0].view.f == 50.0 - 2.0 * 1.25
+        assert f.layers(look, f.shape(look, "a")[0], 0.0, 0.0).len() == 0
+    }
+}
+
+/// Google's way: glyph 3 has the picture `file`, 1 to the right and with its top 2 above the baseline, where 8 pixels make an em.
+priv fn tiny_bitmaps(file: Vec<u8>) -> Vec<TinyTable> {
+    let list: Vec<u8> = []
+    puts(mut list, [3, 0, 0, 1])
+    for n in [56u64, 24, 1, 0, 0, 0, 0, 0, 0, 0] { put32(mut list, n) }
+    puts(mut list, [3, 3, 0x0808, 0x2001])
+    puts(mut list, [3, 3, 0, 8, 1, 17, 0, 4, 0, 0])
+    put32(mut list, 9 + file.len())
+    let data: Vec<u8> = [0u8, 3u8, 0u8, 0u8, 3u8, 2u8, 1u8, 2u8, 4u8]
+    put32(mut data, file.len())
+    for b in file { data.push(b) }
+    [TinyTable { tag: "CBLC", data: list }, TinyTable { tag: "CBDT", data }]
+}
+
+/// One packed document with a green square for glyph 1 and one in the colour of the text for glyph 2.
+priv fn tiny_drawings() -> TinyTable {
+    let text = std.bytes.of_str("<svg xmlns='http://www.w3.org/2000/svg'><g id='glyph1'><rect y='-500' width='500' height='500' fill='#0f0'/></g><path id='glyph2' d='M0 0V-500H500V0z'/></svg>")
+    let packed = std.compress.gzip.compress(text.view_of())
+    let data: Vec<u8> = []
+    puts(mut data, [0, 0, 10, 0, 0, 1, 1, 2, 0, 14])
+    put32(mut data, packed.len())
+    for b in packed { data.push(b) }
+    TinyTable { tag: "SVG ", data }
+}
+
+test "pictures of emoji as Google keeps them, and letters that are SVG" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let red: Vec<u8> = []
+        for _i in 0u64..6 { for c in [255u8, 0u8, 0u8, 255u8] { red.push(c) } }
+        let file = image.png_encode(image.Image { w: 2u32, h: 3u32, pixels: red })?
+        std.sys.Fs.write("${dir.path()}/bitmaps.ttf", tiny_font("Bitmaps", 400, "ab\u{1F680}", tiny_bitmaps(file)))?
+        std.sys.Fs.write("${dir.path()}/drawings.ttf", tiny_font("Drawings", 400, "ab", [tiny_drawings()]))?
+        let f = load_fonts(dir.path(), [])?
+        let doc = "<svg viewBox='0 0 40 20'><text font-size='10' x='2' y='15' font-family='Drawings' fill='#00f'>ab</text><text font-size='10' x='24' y='15' font-family='Bitmaps'>&#x1F680;</text></svg>"
+        f.prepare(doc)
+        assert f.ready(doc)
+        let look = tiny_style("Bitmaps")
+        let layers = f.layers(look, f.shape(look, "\u{1F680}")[0], 100.0, 50.0)
+        assert layers.len() == 1 && layers[0].view.a == 1.25 && layers[0].view.e == 101.25 && layers[0].view.f == 50.0 - 2.0 * 1.25
+        let p = Painter.new(40, 20)?
+        p.clear(0xFFFF_FFFFu32)
+        draw_tree(mut p, Tree.parse(doc)?, f)
+        p.flush()
+        // A green square, a blue one, the red picture, and nothing between them.
+        assert [std.bytes.load_u32_le(p.canvas.pixels.view_of(), (y * 40 + x) * 4) for (x, y) in [(4u64, 12u64), (14, 12), (26, 14), (9, 12)]] == [0xFF00_FF00u32, 0xFFFF_0000u32, 0xFF00_00FFu32, 0xFFFF_FFFFu32]
+    }
+}

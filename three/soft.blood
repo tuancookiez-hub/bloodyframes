@@ -1,0 +1,323 @@
+/// 3D on the processor, for computers whose graphics driver cannot draw it. It draws the same message as three.c and follows the shaders in
+/// three_shaders.h, so that a scene looks the same. A point goes through soft_points.blood to the screen, soft_tile.blood finds what each
+/// pixel shows, soft_light.blood lights it with the help of soft_shadow.blood and soft_sheet.blood, and soft_after.blood finishes the picture.
+namespace bloodyframes
+
+/// A texture, panorama or studio with its smaller copies, kept under a key of its own.
+priv const KEEP_SHEET: u32 = 5
+
+/// Draws what three.c would. `spec` is the message described in store.blood. `make_missing` makes what is not kept yet.
+priv fn three_soft(spec: [u8], width: u64, height: u64, lists: ThreeLists, lend: str -> Result<Option<Footage>, str>) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
+    // What this picture uses stays in memory until it is done.
+    let held: Vec<u64> = []
+    defer soft_give(held)
+    for i in 0..lists.shapes.len() { soft_hold(mut held, lists.shapes[i], i, lists, lend)? }
+    for i in 0..lists.textures.len() {
+        let at = SceneSys.made_take(soft_sheet_key(lists.textures[i]))
+        if at != 0 { held.push(at) } else { soft_hold(mut held, lists.textures[i], lists.shapes.len() + i, lists, lend)? }
+    }
+    let (pixels, words) = (Vec.filled<u8>(width * height * 4, 0u8), Vec.filled<u8>(400, 0u8))
+    let n = SceneSys.made_soft(spec, mut pixels.slice_mut(0, width * height * 4), mut words.slice_mut(0, 400), width.to_u32(), height.to_u32()).to_u64()
+    if n > 0 { fail SceneError { message: std.text.from_utf8_slice(words.view_of()[0..n]) ?? "" } }
+    Picture { width, height, pixels: move pixels }
+}
+
+/// The box around all that the message would draw, whose textures were left out.
+priv fn three_around(spec: [u8], lists: ThreeLists) -> SoftBox needs { SceneSys, std.sys.Fs } fails { SceneError } {
+    let held: Vec<u64> = []
+    defer soft_give(held)
+    for i in 0..lists.shapes.len() { soft_hold(mut held, lists.shapes[i], i, lists, { _ => .Ok(.None) })? }
+    let (box, words) = (Vec.filled<u8>(24, 0u8), Vec.filled<u8>(400, 0u8))
+    // A picture without a size is the question for the box.
+    let n = SceneSys.made_soft(spec, mut box.slice_mut(0, 24), mut words.slice_mut(0, 400), 0u32, 0u32).to_u64()
+    if n > 0 { fail SceneError { message: std.text.from_utf8_slice(words.view_of()[0..n]) ?? "" } }
+    SoftBox { low: v3(f_at(box, 0), f_at(box, 4), f_at(box, 8)), high: v3(f_at(box, 12), f_at(box, 16), f_at(box, 20)) }
+}
+/// Writes it as six numbers.
+priv fn soft_measure(s: SoftScene, now: SoftMoment, spec: [u8], mut out: [u8]) {
+    let box = soft_nowhere()
+    for m in now.meshes {
+        let body: view SoftShape = s.shapes[m.shape]
+        let moved = soft_moved(body, m, spec, now)
+        let (b, at): ([u8], u64) = if moved.len() > 0 { (moved.view_of(), 0) } else { (body.b, SHAPE_AT) }
+        let (n, from): (u64, u64) = if m.copies >= 0 { s.copies[m.copies.to_u64()] } else { (1, 0) }
+        for i in 0..n {
+            let place = if m.copies >= 0 { pose_in(m.pose, soft_pose(spec, from + i * 60)) } else { m.pose }
+            for k in 0..body.points { box = soft_stretch(box, pose_point(place, soft_v3([soft_real(b, at + k * 12), soft_real(b, at + k * 12 + 4), soft_real(b, at + k * 12 + 8)]))) }
+        }
+    }
+    let six: [f64; 6] = [box.low.x, box.low.y, box.low.z, box.high.x, box.high.y, box.high.z]
+    for i in 0u64..6 { std.bytes.store_u32_le_slice(mut out, i * 4, six[i].to_f32().to_bits()) }
+}
+
+priv fn soft_give(held: Vec<u64>) needs { SceneSys } { for at in held { SceneSys.made_give(at) } }
+/// Keeps a thing in memory, made first when nobody has yet. `n` is its number for `make_missing`.
+priv fn soft_hold(mut held: Vec<u64>, key: u64, n: u64, lists: ThreeLists, lend: str -> Result<Option<Footage>, str>) needs { SceneSys, std.sys.Fs } fails { SceneError } {
+    for _i in 0..8 {
+        let at = SceneSys.made_take(key)
+        if at != 0 { held.push(at); return }
+        make_missing(lists, n, lend)?
+    }
+    fail soft_full()
+}
+
+/// The drawing itself, called through three_store.c: only a function that C calls may read memory that C keeps. All it needs is there already.
+/// Gives 0, or the length of what is wrong in `words`.
+@export("bf_made_soft_draw") pub fn bf_made_soft_draw(spec: [u8], mut out: [u8], mut words: [u8], width: u32, height: u32, hands: u32) -> u32 {
+    provide { std.Unsafe, SceneSys, std.tasks.PoolTasks } {
+        let held: Vec<u64> = []
+        defer soft_give(held)
+        // A film has a worker for every thread. One picture alone gets half of them, so that everything else stays quick.
+        let half = std.num.max<u64>(std.tasks.Tasks.width() / 2, 1)
+        try { soft_all(spec, mut out, mut held, width.to_u64(), height.to_u64(), if hands == 0u32 { half } else { std.num.min<u64>(half, hands.to_u64()) })?; 0u32 } catch {
+            SceneError { message } => { let b = std.bytes.of_str(message); let n = std.num.min<u64>(b.len(), words.len); for i in 0..n { words[i] = b[i] }; n.to_u32() }
+        }
+    }
+}
+priv fn soft_all(spec: [u8], mut out: [u8], mut held: Vec<u64>, width: u64, height: u64, hands: u64) needs { SceneSys, std.Unsafe, std.tasks.Tasks } fails { SceneError } {
+    let p = SoftIn { b: spec, at: 4 }
+    let s = SoftScene { samples: soft_num(mut p)?.to_u64(), exposure: soft_num(mut p)?, tone: soft_num(mut p)?.to_u64(), bloom: soft_point(mut p)?, shapes: [], sheets: [], looks: [], copies: [] }
+    for _i in 0..soft_count(mut p)? { let key = soft_key(mut p)?; s.shapes.push(soft_shape(soft_kept(mut held, key) ?? { fail soft_full() })?) }
+    for _i in 0..soft_count(mut p)? {
+        let key = soft_key(mut p)?
+        let own = soft_sheet_key(key)
+        if soft_kept(mut held, own) is .None { soft_keep_sheet(own, soft_sheet_from(soft_kept(mut held, key) ?? { fail soft_full() }))? }
+        s.sheets.push(sheet_of(soft_kept(mut held, own) ?? { fail soft_full() }))
+    }
+    for _i in 0..soft_count(mut p)? { s.looks.push(soft_look(mut p, s.sheets.len())?) }
+    for _i in 0..soft_count(mut p)? { let n = soft_count(mut p)?; let at = soft_skip(mut p, n * 15)?; s.copies.push((n, at)) }
+    let moments = soft_count(mut p)?
+    if moments == 0 { fail soft_damaged() }
+    if width == 0 { soft_measure(s, soft_moment(mut p, s)?, spec, mut out); return }
+
+    let (frame, keys, sum): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
+    let n = width * height * 4
+    for i in 0..moments {
+        let now = soft_moment(mut p, s)?
+        let r = soft_ready(s, now, spec, mut held, width, height, moments, i, hands)?
+        // Without anything that needs the whole picture, each row of tiles goes to its bytes right away.
+        if hands == 1 && moments == 1 && s.bloom[0] <= 0.0f32 && !soft_blurred(now) { soft_straight(s, now, r, mut out); return }
+        if i == 0 { frame = Vec.filled(n, 0.0f32) }
+        if i == 1 { sum = Vec.filled(n, 0.0f32); soft_more(mut sum.slice_mut(0, n), frame.view_of(), 1.0f32 / moments.to_f32()) }
+        if soft_blurred(now) && keys.len() == 0 { keys = Vec.filled(n / 4, 0.0f32) }
+        soft_drawn(s, now, r, soft_blurred(now), hands, mut frame, mut keys)
+        if soft_blurred(now) { soft_focus(mut frame.slice_mut(0, n), keys.view_of(), width, height, now.focus, now.blur * height.to_f32() / 1080.0f32) }
+        if i > 0 { soft_more(mut sum.slice_mut(0, n), frame.view_of(), 1.0f32 / moments.to_f32()) }
+    }
+    if moments > 1 { soft_finished(s, mut sum.slice_mut(0, n), width, height, mut out) } else { soft_finished(s, mut frame.slice_mut(0, n), width, height, mut out) }
+}
+priv fn soft_key(mut p: SoftIn) -> u64 fails { SceneError } { let at = soft_skip(mut p, 2)?; std.bytes.load_u64_le(p.b, at) }
+
+priv fn soft_full() -> SceneError { SceneError { message: "This 3D scene needs more memory than there is for shapes and textures" } }
+
+/// What is kept under `key`, without a copy.
+priv fn soft_kept(mut held: Vec<u64>, key: u64) -> Option<[u8]> needs { SceneSys, std.Unsafe } {
+    let at = SceneSys.made_take(key)
+    if at == 0 { return .None }
+    held.push(at)
+    .Some(std.ffi.Ptr.from_raw<[u8]>(at).read())
+}
+@overflow(wrap) priv fn soft_sheet_key(key: u64) -> u64 { key * 0x9E37_79B9_7F4A_7C15 + 0x5EE7 }
+priv fn soft_keep_sheet(key: u64, move sheet: Vec<u8>) needs { SceneSys } fails { SceneError } {
+    let p = start_keep(key, KEEP_SHEET)
+    p.b.push_bytes(sheet.view_of())
+    keep_packet(p)?
+}
+/// A panorama has three floats for each point, a texture four bytes.
+priv fn soft_sheet_from(b: [u8]) -> Vec<u8> {
+    let points = std.bytes.load_u32_le(b, 0).to_u64() * std.bytes.load_u32_le(b, 4).to_u64()
+    if b.len == 8 + points * 12 { sheet_of_panorama(b) } else { sheet_of_texture(b) }
+}
+/// The studio of a moment, the same for all pictures that use it.
+priv fn soft_studio(mut held: Vec<u64>, look: Vec<f32>) -> SoftSheet needs { SceneSys, std.Unsafe } fails { SceneError } {
+    let key = key_of("studio")
+    for v in look { key = soft_sheet_key(key ^ v.to_bits().to_u64()) }
+    if soft_kept(mut held, key) is .None { soft_keep_sheet(key, sheet_of_studio(look.view_of()))? }
+    sheet_of(soft_kept(mut held, key) ?? { fail soft_full() })
+}
+
+priv fn soft_blurred(m: SoftMoment) -> bool { !m.flat && m.blur > 0.0f32 && m.focus > 0.0f32 }
+
+/// Where cards have the samples of a pixel, in sixteenths of it.
+priv const SOFT_SPOTS: [[f32; 2]; 15] = [
+    [8.0f32, 8.0f32], [12.0f32, 12.0f32], [4.0f32, 4.0f32], [6.0f32, 2.0f32], [14.0f32, 6.0f32], [2.0f32, 10.0f32], [10.0f32, 14.0f32],
+    [9.0f32, 5.0f32], [7.0f32, 11.0f32], [13.0f32, 9.0f32], [5.0f32, 3.0f32], [3.0f32, 13.0f32], [1.0f32, 7.0f32], [11.0f32, 15.0f32], [15.0f32, 1.0f32],
+]
+
+/// The camera of a moment. In a picture of many moments each takes fewer samples than a card does, in places of its own. Together they are
+/// still four times as many as wanted, so that a thing that moves fast has no steps in its edges.
+priv fn soft_eye(s: SoftScene, m: SoftMoment, w: u64, h: u64, moments: u64, which: u64) -> SoftEye {
+    let samples: u64 = 1
+    while samples < s.samples && samples < 8 { samples *= 2 }
+    let grid = samples
+    if moments > 1 && samples > 1 {
+        while samples > 1 && samples / 2 * moments >= grid * 4 { samples /= 2 }
+        while grid < samples * moments && grid < 8 { grid *= 2 }
+    }
+    let (across, up): ([f32; 8], [f32; 8]) = ([0.0f32; 8], [0.0f32; 8])
+    for i in 0..samples { let spot = SOFT_SPOTS[grid - 1 + (which * samples + i) % grid]; across[i] = spot[0] / 16.0f32; up[i] = spot[1] / 16.0f32 }
+    let deep = v3_dot(v3(m.view[2].to_f64(), m.view[6].to_f64(), m.view[10].to_f64()), m.forward)
+    let least = if m.flat { 0.0f32 } else { std.f64.max((1.0 - deep) / m.view[14].to_f64(), 0.0).to_f32() }
+    SoftEye { view: m.view, camera: m.camera, forward: m.forward, flat: m.flat, mirrored: false, plane: [0.0f32; 4], wide: w, high: h, samples, grid, across, up, least }
+}
+/// The camera on the other side of the mirror, which sees things where the mirror shows them.
+priv fn soft_mirrored(e: SoftEye, m: SoftMoment, w: u64, h: u64) -> SoftEye {
+    let n = m.mirror_way
+    let off = -v3_dot(n, m.mirror_at)
+    let camera = v3_sub(e.camera, v3_times(n, 2.0 * (v3_dot(n, e.camera) + off)))
+    let view = e.view
+    let way: [f64; 3] = [n.x, n.y, n.z]
+    for r in 0u64..4 {
+        let d = 2.0 * (e.view[r].to_f64() * n.x + e.view[4 + r].to_f64() * n.y + e.view[8 + r].to_f64() * n.z)
+        for k in 0u64..3 { view[k * 4 + r] = (e.view[k * 4 + r].to_f64() - d * way[k]).to_f32() }
+    }
+    let half: [f32; 8] = [0.5f32; 8]
+    SoftEye {
+        view, camera, forward: v3_sub(e.forward, v3_times(n, 2.0 * v3_dot(n, e.forward))), flat: e.flat, mirrored: true,
+        plane: [n.x.to_f32(), n.y.to_f32(), n.z.to_f32(), (v3_dot(n, camera) + off).to_f32()], wide: w, high: h, samples: 1, grid: 1, across: half, up: half, least: e.least,
+    }
+}
+
+/// How many points a scene can have, copies among them.
+priv const SOFT_MOST: u64 = 40_000_000
+
+/// Everything about a view that is ready before a pixel is drawn. `glass` is the sheet with what the mirror shows, or nothing.
+priv struct SoftReady { eye: SoftEye, light: SoftLight, seen: SoftSeen, bins: SoftBins, glass: Vec<u8> }
+
+/// Brings what depends on the camera into the light.
+priv fn soft_aim(mut l: SoftLight, m: SoftMoment, eye: SoftEye) {
+    l.back = soft_of(v3_times(eye.forward, -1.0))
+    l.shift = soft_of(v3_sub(eye.camera, m.camera))
+    for i in 0..m.lamps.len() { l.lamps[i].at = soft_of(v3_sub(soft_v3(m.lamps[i].at), eye.camera)) }
+}
+priv fn soft_ready(s: SoftScene, m: SoftMoment, spec: [u8], mut held: Vec<u64>, w: u64, h: u64, moments: u64, which: u64, hands: u64) -> SoftReady needs { SceneSys, std.Unsafe, std.tasks.Tasks } fails { SceneError } {
+    // Each point takes 64 bytes, and their places are 32 bit numbers.
+    let points: u64 = 0
+    for mesh in m.meshes { points += s.shapes[mesh.shape].points * (if mesh.copies >= 0 { s.copies[mesh.copies.to_u64()].0 } else { 1 }) }
+    if points > SOFT_MOST { fail SceneError { message: "This 3D scene has ${points / 1_000_000} million points. Without a graphics card that draws 3D it can have ${SOFT_MOST / 1_000_000}" } }
+    let sky: [f32; 9] = [0.0f32; 9]
+    let boxes: Vec<[f32; 6]> = []
+    if m.env == 1 {
+        for i in 0u64..9 { sky[i] = m.studio[i] }
+        for i in 0..(m.studio.len() - 9) / 8 {
+            let at = 9 + i * 8
+            let k = 4.0f32 * m.studio[at + 3].sin() * m.studio[at + 7].sin() / std.f32.PI
+            boxes.push([m.studio[at], m.studio[at + 1], m.studio[at + 2], m.studio[at + 4] * k, m.studio[at + 5] * k, m.studio[at + 6] * k])
+        }
+    }
+    let map = if m.env == 1 { soft_studio(mut held, m.studio)? } else if m.env == 2 { s.sheets[m.env_map] } else { sheet_none(spec) }
+    let moved = [soft_moved(s.shapes[mesh.shape], mesh, spec, m) for mesh in m.meshes]
+    let shadows = [soft_shadow(s, m, spec, moved, c) for c in m.casters]
+    let light = SoftLight {
+        flat: m.flat, back: [0.0f32; 3], shift: [0.0f32; 3], env: m.env, power: m.env_power, turn_cos: m.env_turn.cos(), turn_sin: -m.env_turn.sin(), map, sky, boxes,
+        ambient: m.ambient, above: m.above, below: m.below, fog: m.fog, fog_color: m.fog_color, fog_from: m.fog_from, fog_to: m.fog_to, lamps: m.lamps.clone(), shadows: move shadows,
+    }
+    let eye = soft_eye(s, m, w, h, moments, which)
+    let glass: Vec<u8> = []
+    let wanted = false
+    for mesh in m.meshes { if m.mirror && s.looks[mesh.look].mirror > 0.0f32 { wanted = true } }
+    if wanted {
+        let back = soft_mirrored(eye, m, (w.to_f32() * m.mirror_scale).ceil().to_u64(), (h.to_f32() * m.mirror_scale).ceil().to_u64())
+        soft_aim(mut light, m, back)
+        let seen = soft_seen(s, m, spec, moved, back)
+        let bins = soft_bins(seen, back)
+        let r = SoftReady { eye: back, light: move light, seen: move seen, bins: move bins, glass: [] }
+        let (frame, none): (Vec<f32>, Vec<f32>) = (Vec.filled(r.eye.wide * r.eye.high * 4, 0.0f32), [])
+        soft_drawn(s, m, r, false, hands, mut frame, mut none)
+        glass = sheet_of_mirror(frame.view_of(), r.eye.wide, r.eye.high)
+        light = move r.light
+    }
+    soft_aim(mut light, m, eye)
+    let seen = soft_seen(s, m, spec, moved, eye)
+    let bins = soft_bins(seen, eye)
+    SoftReady { eye, light: move light, seen: move seen, bins: move bins, glass: move glass }
+}
+
+/// The inverse of the camera's matrix, for the environment behind everything.
+priv fn soft_inverse(m: [f32; 16]) -> [f32; 16] {
+    let (a, out): ([f64; 32], [f32; 16]) = ([0.0f64; 32], [0.0f32; 16])
+    for i in 0u64..4 { for k in 0u64..4 { a[i * 8 + k] = m[k * 4 + i].to_f64() }; a[i * 8 + 4 + i] = 1.0 }
+    for i in 0u64..4 {
+        let best = i
+        for r in i..4 { if a[r * 8 + i].abs() > a[best * 8 + i].abs() { best = r } }
+        for k in 0u64..8 { let v = a[i * 8 + k]; a[i * 8 + k] = a[best * 8 + k]; a[best * 8 + k] = v }
+        let k = a[i * 8 + i]
+        if k == 0.0 { return out }
+        for c in 0u64..8 { a[i * 8 + c] /= k }
+        for r in 0u64..4 { if r != i { let f = a[r * 8 + i]; for c in 0u64..8 { a[r * 8 + c] -= f * a[i * 8 + c] } } }
+    }
+    for i in 0u64..4 { for k in 0u64..4 { out[k * 4 + i] = a[i * 8 + 4 + k].to_f32() } }
+    out
+}
+
+priv fn soft_view(s: SoftScene, m: SoftMoment, r: SoftReady, keyed: bool) -> SoftView {
+    SoftView {
+        scene: s, light: r.light, eye: r.eye, seen: r.seen, bins: r.bins, mirror: if r.glass.len() > 0 { sheet_of(r.glass.view_of()) } else { sheet_none(r.glass.view_of()) }, mirrored: r.glass.len() > 0,
+        ground: if m.ground == 2 && m.env == 0 { 0 } else { m.ground }, ground_color: m.ground_look, blur: m.ground_look[0], back: soft_inverse(r.eye.view), keyed,
+    }
+}
+/// Draws the whole picture of a view, and with `keyed` also one over the distance of each pixel. `hands` is how many threads do it.
+priv fn soft_drawn(s: SoftScene, m: SoftMoment, r: SoftReady, keyed: bool, hands: u64, mut frame: Vec<f32>, mut keys: Vec<f32>) needs { std.tasks.Tasks } {
+    let (w, h) = (r.eye.wide, r.eye.high)
+    let v = soft_view(s, m, r, keyed)
+    if hands > 1 {
+        let lanes: Vec<u64> = [n for n in 0..hands]
+        let parts = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane => soft_lane(v, lane, hands) }
+        for lane in 0..hands { soft_lane_back(parts[lane].0, parts[lane].1, lane, hands, w, h, mut frame, mut keys) }
+        return
+    }
+    let t = soft_tile(r.eye.samples, s.looks.len())
+    for row in 0..(h + SOFT_TILE - 1) / SOFT_TILE {
+        let (from, to) = (row * SOFT_TILE * w, std.num.min<u64>((row + 1) * SOFT_TILE, h) * w)
+        soft_row(v, mut t, row, mut frame.slice_mut(from * 4, to * 4), mut keys.slice_mut(if keyed { from } else { 0 }, if keyed { to } else { 0 }))
+    }
+}
+/// Every row of tiles whose turn it is, one after the other, and the nearness of their pixels.
+priv fn soft_lane(v: SoftView, lane: u64, hands: u64) -> (Vec<f32>, Vec<f32>) {
+    let (w, h) = (v.eye.wide, v.eye.high)
+    let (one, rows) = (SOFT_TILE * w, { let n: u64 = 0; let row = lane; while row * SOFT_TILE < h { n += 1; row += hands }; n })
+    let (colors, keys) = (Vec.filled<f32>(rows * one * 4, 0.0f32), Vec.filled<f32>(if v.keyed { rows * one } else { 0 }, 0.0f32))
+    let t = soft_tile(v.eye.samples, v.scene.looks.len())
+    for i in 0..rows {
+        let size = std.num.min<u64>(SOFT_TILE, h - (lane + i * hands) * SOFT_TILE) * w
+        soft_row(v, mut t, lane + i * hands, mut colors.slice_mut(i * one * 4, (i * one + size) * 4), mut keys.slice_mut(if v.keyed { i * one } else { 0 }, if v.keyed { i * one + size } else { 0 }))
+    }
+    (move colors, move keys)
+}
+priv fn soft_copied(mut to: [f32], from: [f32]) { let _ = to.copy_from(from) }
+/// Puts these rows into the picture.
+priv fn soft_lane_back(colors: Vec<f32>, near: Vec<f32>, lane: u64, hands: u64, w: u64, h: u64, mut frame: Vec<f32>, mut keys: Vec<f32>) {
+    let (one, row, from) = (SOFT_TILE * w, lane, 0u64)
+    while row * SOFT_TILE < h {
+        let (to, size) = (row * one, std.num.min<u64>(SOFT_TILE, h - row * SOFT_TILE) * w)
+        soft_copied(mut frame.slice_mut(to * 4, (to + size) * 4), colors.view_of()[from * 4..(from + size) * 4])
+        if near.len() > 0 { soft_copied(mut keys.slice_mut(to, to + size), near.view_of()[from..from + size]) }
+        from += one
+        row += hands
+    }
+}
+/// The same, to bytes at once.
+priv fn soft_straight(s: SoftScene, m: SoftMoment, r: SoftReady, mut out: [u8]) {
+    let (w, h) = (r.eye.wide, r.eye.high)
+    let v = soft_view(s, m, r, false)
+    let t = soft_tile(r.eye.samples, s.looks.len())
+    let (part, keys) = (Vec.filled<f32>(w * SOFT_TILE * 4, 0.0f32), Vec.filled<f32>(0, 0.0f32))
+    for row in 0..(h + SOFT_TILE - 1) / SOFT_TILE {
+        let rows = std.num.min<u64>(SOFT_TILE, h - row * SOFT_TILE)
+        soft_row(v, mut t, row, mut part.slice_mut(0, rows * w * 4), mut keys.slice_mut(0, 0))
+        for y in 0..rows { let to = h - 1 - row * SOFT_TILE - y; soft_finish(part.view_of()[y * w * 4..(y + 1) * w * 4], mut out[to * w * 4..(to + 1) * w * 4], to, s.exposure, s.tone) }
+    }
+}
+/// Row `row` of the tiles, from its lowest pixels.
+priv fn soft_row(v: SoftView, mut t: SoftTile, row: u64, mut out: [f32], mut keys: [f32]) { for i in 0..v.bins.across { soft_draw(v, mut t, i, row, mut out, mut keys) } }
+
+/// Adds the glow, then brings all rows to bytes, the top one first.
+priv fn soft_finished(s: SoftScene, mut frame: [f32], w: u64, h: u64, mut out: [u8]) {
+    let (glow, gw, gh): (Vec<f32>, u64, u64) = if s.bloom[0] > 0.0f32 { soft_glow(frame, w, h, s.bloom) } else { ([], 1, 1) }
+    let large = soft_resize(gw, gh, w, h, [(0.0, 1.0)])
+    for y in 0..h {
+        if glow.len() > 0 { soft_resized(mut large, glow.view_of(), y, mut frame[y * w * 4..(y + 1) * w * 4], s.bloom[0]) }
+        let to = h - 1 - y
+        soft_finish(frame[y * w * 4..(y + 1) * w * 4], mut out[to * w * 4..(to + 1) * w * 4], to, s.exposure, s.tone)
+    }
+}

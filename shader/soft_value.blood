@@ -1,0 +1,619 @@
+/// From the values of a shader to C. A vector, a matrix or a struct is not one thing there: each of its numbers stands for itself, so
+/// that eight pixels share a register. What is calculated gets a name, `t` and a number, and is used by that.
+namespace bloodyframes
+
+/// `parts` is the C of each number, in the order of `glsl_leaves`; that of a list is an array. `wide`: each pixel has its own.
+/// `fixed`: it is known already, so its C can stand anywhere.
+priv struct GlslValue { ty: u32, wide: bool, fixed: bool, parts: Vec<str> }
+
+/// Something with a name, or a part of it. `v` is its variable, or NOWHERE. `at` says which thing of a list is meant, or is empty.
+/// With `pick`, one group of `parts` is meant, out of `groups`.
+priv struct GlslPlace { v: u64, ty: u32, wide: bool, fixed: bool, parts: Vec<str>, at: str = "", at_wide: bool = false, groups: u64 = 1, pick: str = "", pick_wide: bool = false }
+
+/// Work that costs less than this is done for all pixels, which takes less time than asking who needs it.
+priv const GLSL_CHEAP: u64 = 40
+/// Whatever calls, repeats or chooses costs at least this.
+priv const GLSL_LONG: u64 = 1000
+
+/// The letter of a number in a `Cell`.
+priv fn glsl_cell(base: u32) -> str { match base { GLSL_FLOAT => "f", GLSL_UINT => "u", _ => "i" } }
+
+/// The C of number `k` of a variable.
+priv fn glsl_slot(o: GlslOut, t: GlslTree, v: u64, k: u64) -> str {
+    if o.fixed[v].len() > 0 { return o.fixed[v][k].clone() }
+    if o.cells[v] == NOWHERE { return if o.spots[v] { "g->v${v}_$k" } else { "v${v}_$k" } }
+    let leaves = glsl_leaves(t, t.vars[v].ty)
+    let at = o.cells[v]
+    for i in 0..k { at += std.num.max(leaves[i].many, 1) }
+    let kind = glsl_cell(leaves[k].base)
+    if leaves[k].many > 0 { "(&u[$at].$kind)" } else { "u[$at].$kind" }
+}
+
+priv fn glsl_place_of(o: GlslOut, t: GlslTree, v: u64) -> GlslPlace {
+    let ty = t.vars[v].ty
+    let known = o.fixed[v].len() > 0
+    GlslPlace { v, ty, wide: o.wide[v] && !known, fixed: known, parts: [glsl_slot(o, t, v, k) for k in 0..glsl_leaves(t, ty).len()] }
+}
+
+/// A new name for `text`, unless it has one already.
+priv fn glsl_hold(mut o: GlslOut, base: u32, wide: bool, text: str) -> str {
+    if text.starts_with("t") && glsl_whole(text[1..text.len()]) is .Some(_) { return text.clone() }
+    let id = glsl_new(mut o)
+    glsl_put(mut o, "const ${glsl_c(base, wide)} t$id = $text;")
+    "t$id"
+}
+
+/// The value under names of its own, so that nothing can change it.
+priv fn glsl_held(mut o: GlslOut, t: GlslTree, v: GlslValue) -> GlslValue {
+    if v.fixed { return v.clone() }
+    let out = v.clone()
+    let leaves = glsl_leaves(t, v.ty)
+    for k in 0..leaves.len() { out.parts[k] = if leaves[k].many == 0 { glsl_hold(mut o, leaves[k].base, v.wide, v.parts[k]) } else { glsl_copied(mut o, leaves[k], v.wide, "(${v.parts[k]})[k]") } }
+    out
+}
+
+/// A new list of numbers. `text` gives number `k` of it.
+priv fn glsl_copied(mut o: GlslOut, leaf: GlslLeaf, wide: bool, text: str) -> str {
+    let (id, many) = (glsl_new(mut o), glsl_many(mut o, leaf.many))
+    glsl_put(mut o, "${glsl_c(leaf.base, wide)} t$id$many; for (int k = 0; k < ${leaf.many}; k++) t$id[k] = $text;")
+    "t$id"
+}
+
+/// Number `k` of a value to be handed on, for each pixel if `wide`. A list is copied for that, and one that all functions can change.
+priv fn glsl_handed(mut o: GlslOut, v: GlslValue, k: u64, leaf: GlslLeaf, wide: bool) -> str {
+    if leaf.many == 0 { return glsl_part(v, k, leaf.base, wide) }
+    if (!wide || v.wide) && !v.parts[k].contains("g->") { return v.parts[k].clone() }
+    glsl_copied(mut o, leaf, wide, glsl_widened("(${v.parts[k]})[k]", leaf.base, wide && !v.wide))
+}
+
+/// `text`, for each of the eight pixels if `need`.
+priv fn glsl_widened(text: str, base: u32, need: bool) -> str {
+    if !need { text.clone() } else if base == GLSL_BOOL { "(I)(-($text))" } else { "(${glsl_c(base, true)})($text)" }
+}
+
+/// Number `k` of a value, for each pixel if `wide`. A single number stands for all of a vector.
+priv fn glsl_part(v: GlslValue, k: u64, base: u32, wide: bool) -> str { glsl_widened(v.parts[std.num.min(k, v.parts.len() - 1)], base, wide && !v.wide) }
+
+/// Several values. Those before one that changes something are put aside first.
+priv fn glsl_several(mut o: GlslOut, t: GlslTree, list: Vec<u64>) -> Vec<GlslValue> {
+    let out: Vec<GlslValue> = []
+    for i in 0..list.len() {
+        let v = glsl_value(mut o, t, list[i])
+        let later = false
+        for k in i + 1..list.len() { if t.nodes[list[k]].acts { later = true } }
+        out.push(if later { glsl_held(mut o, t, v) } else { v })
+    }
+    out
+}
+
+/// Nothing but zeros.
+priv fn glsl_zero(mut o: GlslOut, t: GlslTree, ty: u32) -> GlslValue {
+    let parts: Vec<str> = []
+    for l in glsl_leaves(t, ty) {
+        if l.many == 0 { parts.push(if l.base == GLSL_FLOAT { "0.0f" } else { "0" }); continue }
+        let id = glsl_new(mut o)
+        o.statics.push("static const ${glsl_c(l.base, false)} c$id[${l.many}];\n")
+        parts.push("c$id")
+    }
+    GlslValue { ty, wide: false, fixed: true, parts }
+}
+
+/// Writes what it takes to have a value, and gives it.
+priv fn glsl_value(mut o: GlslOut, t: GlslTree, at: u64) -> GlslValue {
+    let n = t.nodes[at]
+    match n.op {
+        .Number => GlslValue { ty: n.ty, wide: false, fixed: true, parts: [n.text.clone()] },
+        .Var | .Field | .Swizzle | .Index => { let p = glsl_place(mut o, t, at); glsl_read(mut o, t, p) }
+        .Make => glsl_made(mut o, t, at),
+        .Minus | .Not | .Flip => {
+            let v = glsl_value(mut o, t, n.list[0])
+            let sign = match n.op { .Minus => "-", .Not => if v.wide { "~" } else { "!" }, _ => "~" }
+            glsl_calculated(mut o, n.ty, v.wide, v.fixed, ["($sign$x)" for x in v.parts])
+        }
+        .Count => {
+            let p = glsl_place(mut o, t, n.list[0])
+            let old = glsl_held(mut o, t, glsl_read(mut o, t, p))
+            let one = if glsl_base(n.ty) == GLSL_FLOAT { "1.0f" } else { "1" }
+            let new = glsl_calculated(mut o, n.ty, old.wide, false, ["($x ${n.text} $one)" for x in old.parts])
+            glsl_write(mut o, t, p, new)
+            if n.n == 1 { new } else { old }
+        }
+        .Two => {
+            if (n.text == "&&" || n.text == "||") && (t.nodes[n.list[1]].acts || t.nodes[n.list[1]].cost > GLSL_CHEAP) { return glsl_only_if(mut o, t, at) }
+            let v = glsl_several(mut o, t, n.list)
+            glsl_signed(mut o, t, n.ty, n.text, v[0], v[1], n.list[1])
+        }
+        .Set => {
+            let p = glsl_place(mut o, t, n.list[0])
+            let v = glsl_value(mut o, t, n.list[1])
+            if n.text != "" { let old = glsl_read(mut o, t, p); v = glsl_signed(mut o, t, n.ty, n.text, old, v, n.list[1]) }
+            glsl_write(mut o, t, p, v)
+            v
+        }
+        .Pick => glsl_picked(mut o, t, at),
+        .Comma => { let _ = glsl_value(mut o, t, n.list[0]); glsl_value(mut o, t, n.list[1]) }
+        .Call => glsl_called(mut o, t, at),
+        _ => glsl_function_of(mut o, t, at),
+    }
+}
+
+/// A value from the C of its numbers. What is known stays as it is, the rest is calculated here and now.
+priv fn glsl_calculated(mut o: GlslOut, ty: u32, wide: bool, fixed: bool, texts: Vec<str>) -> GlslValue {
+    let short = true
+    for x in texts { if x.len() > 200 { short = false } }
+    if fixed && short { return GlslValue { ty, wide, fixed: true, parts: texts.clone() } }
+    GlslValue { ty, wide, fixed: false, parts: [glsl_hold(mut o, glsl_base(ty), wide, x) for x in texts] }
+}
+
+/// What a name with its `.` and `[ ]` stands for.
+priv fn glsl_place(mut o: GlslOut, t: GlslTree, at: u64) -> GlslPlace {
+    let n = t.nodes[at]
+    match n.op {
+        .Var => { return glsl_place_of(o, t, n.n) }
+        .Field | .Swizzle | .Index => {}
+        // A value without a name, such as what a function gives.
+        _ => { let v = glsl_value(mut o, t, at); return GlslPlace { v: NOWHERE, ty: v.ty, wide: v.wide, fixed: v.fixed, parts: v.parts } }
+    }
+    let p = glsl_place(mut o, t, n.list[0])
+    let of = p.ty
+    p.ty = n.ty
+    // Which of the numbers in a group are meant.
+    let kept: Vec<u64> = []
+    match n.op {
+        .Field => {
+            let fields = t.structs[(of - GLSL_STRUCT).to_u64()].fields
+            let first: u64 = 0
+            for i in 0..n.n { first += glsl_leaves(t, fields[i].1).len() }
+            for k in 0..glsl_leaves(t, n.ty).len() { kept.push(first + k) }
+        }
+        .Swizzle => { for k in 0..n.text.len() { kept.push((n.text.byte(k) - '0').to_u64()) } }
+        _ => {
+            let i = n.list[1]
+            if glsl_is_list(of) {
+                let (at_new, wide) = glsl_counted(mut o, t, i, t.lists[(of - GLSL_LIST).to_u64()].1)
+                glsl_deeper(mut o, mut p, t.lists[(of - GLSL_LIST).to_u64()].1, at_new, wide)
+                return p
+            }
+            let each = if glsl_is_matrix(of) { glsl_rows(of).to_u64() } else { 1 }
+            let many = if glsl_is_matrix(of) { glsl_columns(of).to_u64() } else { glsl_size(of).to_u64() }
+            if glsl_constant(t, i) is .Some(c) { for k in 0..each { kept.push(c.to_u64() * each + k) } } else {
+                let (which, wide) = glsl_counted(mut o, t, i, many)
+                if p.groups > 1 { which = glsl_hold(mut o, GLSL_INT, wide || p.pick_wide, "(${p.pick} * $many + $which)") }
+                p.pick = which
+                p.pick_wide = wide || p.pick_wide
+                p.groups *= many
+                return p
+            }
+        }
+    }
+    let size = p.parts.len() / p.groups
+    let parts: Vec<str> = []
+    for g in 0..p.groups { for k in kept { parts.push(p.parts[g * size + k].clone()) } }
+    p.parts = parts
+    p
+}
+
+/// The value behind `[`, never below 0 nor above the last of `many`, and whether it is wide.
+priv fn glsl_counted(mut o: GlslOut, t: GlslTree, at: u64, many: u64) -> (str, bool) {
+    if glsl_constant(t, at) is .Some(c) { return ("${std.num.min(c.to_u64(), many - 1)}", false) }
+    let v = glsl_value(mut o, t, at)
+    let text = if glsl_base(v.ty) == GLSL_UINT { "(${glsl_c(GLSL_INT, v.wide)})(${v.parts[0]})" } else { v.parts[0].clone() }
+    (glsl_hold(mut o, GLSL_INT, v.wide, "at_($text, $many)"), v.wide)
+}
+
+/// Goes from a list of `many` to the thing `at` in it. A list in a list lies in one piece.
+priv fn glsl_deeper(mut o: GlslOut, mut p: GlslPlace, many: u64, at: str, wide: bool) {
+    let both = wide || p.at_wide
+    p.at = if p.at == "" { at.clone() } else { glsl_hold(mut o, GLSL_INT, both, "(${p.at} * $many + $at)") }
+    p.at_wide = both
+}
+
+/// What stands at a place now.
+priv fn glsl_read(mut o: GlslOut, t: GlslTree, p: GlslPlace) -> GlslValue {
+    if p.at == "" && p.groups == 1 { return GlslValue { ty: p.ty, wide: p.wide, fixed: p.fixed, parts: p.parts.clone() } }
+    let leaves = glsl_leaves(t, p.ty)
+    let wide = p.wide || p.at_wide || p.pick_wide
+    let out = GlslValue { ty: p.ty, wide, fixed: false, parts: [] }
+    for k in 0..leaves.len() {
+        let (base, many) = (leaves[k].base, leaves[k].many)
+        let found: Vec<str> = []
+        for g in 0..p.groups {
+            let name = p.parts[g * leaves.len() + k].clone()
+            found.push(if p.at == "" { name } else if many == 0 { glsl_hold(mut o, base, p.wide || p.at_wide, if p.at_wide { "get_($name, ${p.at})" } else { "($name)[${p.at}]" }) }
+                else if p.at_wide { glsl_copied(mut o, leaves[k], true, "get_($name, ${p.at} * $many + k)") } else { "($name + ${p.at} * $many)" })
+        }
+        if p.groups == 1 { out.parts.push(found[0].clone()); continue }
+        let narrow = !(p.wide || p.at_wide)
+        let text = glsl_widened(found[p.groups - 1], base, p.pick_wide && narrow)
+        for back in 1..p.groups {
+            let g = p.groups - 1 - back
+            text = if p.pick_wide { "sel_(${p.pick} == $g, ${glsl_widened(found[g], base, narrow)}, $text)" } else { "(${p.pick} == $g ? ${found[g]} : $text)" }
+        }
+        out.parts.push(glsl_hold(mut o, base, wide, text))
+    }
+    out
+}
+
+/// Whether pixels are missing here that need what the variable held before.
+priv fn glsl_partial(o: GlslOut, v: u64) -> bool {
+    if o.spots[v] && o.func != NOWHERE { if o.partly[o.func] { return true } }
+    for i in o.homes[v]..o.frames.len() { if o.frames[i].loose { return true } }
+    false
+}
+
+/// Puts a value to a place, for the pixels at work.
+priv fn glsl_write(mut o: GlslOut, t: GlslTree, p: GlslPlace, v: GlslValue) {
+    if p.v == NOWHERE { return }
+    let some = glsl_partial(o, p.v)
+    if (some || v.wide || p.at_wide || p.pick_wide) && !o.wide[p.v] { o.wide[p.v] = true; o.changed = true }
+    let wide = o.wide[p.v]
+    let mask = glsl_mask(o)
+    let leaves = glsl_leaves(t, p.ty)
+    // `a.xy = a.yx` reads all before it writes any.
+    let from = if leaves.len() > 1 { glsl_held(mut o, t, v) } else { v.clone() }
+    for k in 0..leaves.len() { for g in 0..p.groups {
+        let (base, many) = (leaves[k].base, leaves[k].many)
+        let name = p.parts[g * leaves.len() + k].clone()
+        let new = if many == 0 { glsl_part(from, k, base, wide) } else { glsl_widened("(${from.parts[k]})[k]", base, wide && !from.wide) }
+        let place = if many == 0 { p.at.clone() } else if p.at == "" { "k" } else { "${p.at} * $many + k" }
+        // Whom it is for: the pixels at work, and in a group those who picked this place.
+        let mine = "(${p.pick} == $g)"
+        let who = if p.groups == 1 { "" } else if p.pick_wide || !wide { mine.clone() } else { "((I)(-$mine))" }
+        if some { who = if p.groups == 1 { mask.clone() } else if p.pick_wide { "($mask & $mine)" } else { "($mask & -$mine)" } }
+        let each = if many == 0 { "" } else { "for (int k = 0; k < $many; k++) " }
+        if p.at_wide { glsl_put(mut o, "${each}put_($name, $place, ${if who == "" { "ALL" } else { who }}, $new);"); continue }
+        let to = if place == "" { name } else { "$name[$place]" }
+        glsl_put(mut o, "$each$to = ${if who == "" { new } else if wide { "sel_($who, $new, $to)" } else { "($who ? $new : $to)" }};")
+    } }
+}
+
+/// The C that turns a number into another kind.
+priv fn glsl_turned(text: str, from: u32, to: u32, wide: bool) -> str {
+    if from == to { return text.clone() }
+    let c = glsl_c(to, wide)
+    match to {
+        GLSL_BOOL => "($text != 0)",
+        GLSL_FLOAT => if !wide { "(float)($text)" } else if from == GLSL_BOOL { "flag_($text)" } else { "float_($text)" },
+        _ => if from == GLSL_BOOL { if wide { "($c)(-($text))" } else { "($c)($text)" } } else if from != GLSL_FLOAT { "($c)($text)" } else if to == GLSL_INT { "int_($text)" } else { "uint_($text)" },
+    }
+}
+
+/// `vec3(a, b)` and its like.
+priv fn glsl_made(mut o: GlslOut, t: GlslTree, at: u64) -> GlslValue {
+    let ty = t.nodes[at].ty
+    let list = glsl_several(mut o, t, t.nodes[at].list)
+    let (wide, fixed) = (false, true)
+    for v in list { wide = wide || v.wide; fixed = fixed && v.fixed }
+    if glsl_is_list(ty) { return glsl_made_list(mut o, t, ty, list, wide, fixed) }
+    let leaves = glsl_leaves(t, ty)
+    let parts: Vec<str> = []
+    if glsl_is_struct(ty) {
+        for v in list { let own = glsl_leaves(t, v.ty); for k in 0..own.len() { parts.push(glsl_handed(mut o, v, k, own[k], wide)) } }
+        return GlslValue { ty, wide, fixed, parts }
+    }
+    // C leaves open what becomes of a number that is too large for a whole one, so what is known does not get there.
+    let base = glsl_base(ty)
+    if base == GLSL_INT || base == GLSL_UINT {
+        for k in 0..leaves.len() { if glsl_known(t, at, k) is .Some(v) { parts.push(glsl_c_whole(base, v)) } }
+        if parts.len() == leaves.len() { return GlslValue { ty, wide: false, fixed: true, parts } }
+        parts.clear()
+        fixed = false
+    }
+    // All numbers that are given, as the kind that is needed.
+    let given: Vec<str> = []
+    for v in list { let from = glsl_base(v.ty); for k in 0..v.parts.len() {
+        if given.len() == leaves.len() { break }
+        let text = glsl_turned(v.parts[k], from, base, v.wide)
+        if from != base && !v.fixed { text = glsl_hold(mut o, base, v.wide, text) }
+        given.push(glsl_widened(text, base, wide && !v.wide))
+    } }
+    let first = if list.len() > 0 { list[0].ty } else { ty }
+    if glsl_is_matrix(ty) && list.len() == 1 && (glsl_is_matrix(first) || glsl_size(first) == 1) {
+        // The diagonal of a number, or what two matrices have in common.
+        for c in 0..glsl_columns(ty) { for r in 0..glsl_rows(ty) {
+            let one = glsl_widened(if c == r { "1.0f" } else { "0.0f" }, GLSL_FLOAT, wide)
+            parts.push(if !glsl_is_matrix(first) { if c == r { given[0].clone() } else { one } } else if c < glsl_columns(first) && r < glsl_rows(first) { list[0].parts[(c * glsl_rows(first) + r).to_u64()].clone() } else { one })
+        } }
+    } else { for k in 0..leaves.len() { parts.push(given[std.num.min(k, given.len() - 1)].clone()) } }
+    GlslValue { ty, wide, fixed, parts }
+}
+
+/// `float[3](a, b, c)`
+priv fn glsl_made_list(mut o: GlslOut, t: GlslTree, ty: u32, list: Vec<GlslValue>, wide: bool, fixed: bool) -> GlslValue {
+    let own = glsl_leaves(t, t.lists[(ty - GLSL_LIST).to_u64()].0)
+    let parts: Vec<str> = []
+    for j in 0..own.len() {
+        let (id, base, many) = (glsl_new(mut o), own[j].base, own[j].many)
+        let c = glsl_c(base, wide)
+        if many > 0 {
+            let all = glsl_many(mut o, many * list.len())
+            glsl_put(mut o, "$c t$id$all;")
+            for i in 0..list.len() { glsl_put(mut o, "for (int k = 0; k < $many; k++) t$id[${many * i} + k] = ${glsl_widened("(${list[i].parts[j]})[k]", base, wide && !list[i].wide)};") }
+            parts.push("t$id")
+            continue
+        }
+        let all = std.text.join([glsl_part(v, j, base, wide) for v in list], ", ")
+        if fixed { o.statics.push("static const $c c$id[] = {$all};\n") } else { let n = glsl_many(mut o, list.len()); glsl_put(mut o, "const $c t$id$n = {$all};") }
+        parts.push(if fixed { "c$id" } else { "t$id" })
+    }
+    let known = fixed
+    for l in own { if l.many > 0 { known = false } }
+    GlslValue { ty, wide, fixed: known, parts }
+}
+
+/// `x / b` or `x % b` for number `k` of two whole values. `by` is what b always is, or nothing. A 0 behind the sign must not reach C, which
+/// could then do anything.
+priv fn glsl_divided(sign: str, a: GlslValue, b: GlslValue, k: u64, x: str, by: Option<f64>) -> str {
+    let (base, wide) = (glsl_base(a.ty), a.wide || b.wide)
+    let .Some(v) = by else { return "${if sign == "/" { "div_" } else { "rem_" }}(${glsl_part(a, k, base, wide)}, ${glsl_part(b, k, base, wide)})" }
+    if v == 0.0 { return if sign == "/" && base == GLSL_INT { glsl_widened("-1", base, a.wide) } else { x.clone() } }
+    if sign == "/" && v == -1.0 { return "(-$x)" }
+    let y = glsl_c_whole(base, v)
+    if a.fixed || sign == "/" { return "($x $sign $y)" }
+    // The rest is found as if there were no numbers below 0, see rem_ in soft_kit.h.
+    "(${glsl_c(base, a.wide)})((${glsl_c(GLSL_UINT, a.wide)})$x % (uint)$y)"
+}
+
+/// `a sign b`, which gives a `ty`. `by` is the node of b.
+priv fn glsl_signed(mut o: GlslOut, t: GlslTree, ty: u32, sign: str, a: GlslValue, b: GlslValue, by: u64) -> GlslValue {
+    if sign == "==" || sign == "!=" { return glsl_compared(mut o, t, sign, a, b) }
+    if sign == "*" && (glsl_is_matrix(a.ty) || glsl_is_matrix(b.ty)) && glsl_size(a.ty) != 1 && glsl_size(b.ty) != 1 { return glsl_product(mut o, ty, a, b) }
+    let (wide, fixed, base) = (a.wide || b.wide, a.fixed && b.fixed, glsl_base(a.ty))
+    let many = std.num.max(a.parts.len(), b.parts.len())
+    // Dividing is multiplying with 1/b, on cards too, and for a vector by a number that is found once.
+    let turned: Vec<str> = []
+    let real = sign == "/" && base == GLSL_FLOAT && !fixed
+    if real { for y in b.parts { turned.push(if b.fixed { "(1.0f / $y)" } else { glsl_hold(mut o, GLSL_FLOAT, b.wide, "1.0f / $y") }) } }
+    let texts: Vec<str> = []
+    for k in 0..many {
+        let bools = base == GLSL_BOOL
+        let x = if bools { glsl_part(a, k, base, wide) } else { a.parts[std.num.min(k, a.parts.len() - 1)].clone() }
+        let y = if bools { glsl_part(b, k, base, wide) } else { b.parts[std.num.min(k, b.parts.len() - 1)].clone() }
+        texts.push(match sign {
+            "&&" => "($x & $y)", "||" => "($x | $y)", "^^" => "($x ^ $y)",
+            "/" if real => { let by = turned[std.num.min(k, turned.len() - 1)].clone(); if x == "1.0f" { by } else { "($x * $by)" } }
+            "/" | "%" if base != GLSL_FLOAT => glsl_divided(sign, a, b, k, x, glsl_known(t, by, k)),
+            "<<" | ">>" => "(${glsl_part(a, k, base, wide)} $sign (${glsl_c(base, b.wide)})($y & 31))",
+            _ => "($x $sign $y)",
+        })
+    }
+    glsl_calculated(mut o, ty, wide, fixed, texts)
+}
+
+/// Whether two values are the same in all their numbers.
+priv fn glsl_compared(mut o: GlslOut, t: GlslTree, sign: str, a: GlslValue, b: GlslValue) -> GlslValue {
+    let leaves = glsl_leaves(t, a.ty)
+    let wide = a.wide || b.wide
+    let texts: Vec<str> = []
+    for k in 0..leaves.len() {
+        let (base, many) = (leaves[k].base, leaves[k].many)
+        if many == 0 { texts.push("(${glsl_part(a, k, base, wide)} $sign ${glsl_part(b, k, base, wide)})"); continue }
+        let id = glsl_new(mut o)
+        let (x, y) = (glsl_widened("(${a.parts[k]})[k]", base, wide && !a.wide), glsl_widened("(${b.parts[k]})[k]", base, wide && !b.wide))
+        glsl_put(mut o, "${glsl_c(GLSL_BOOL, wide)} t$id = ${if sign == "==" { if wide { "ALL" } else { "1" } } else { if wide { "NONE" } else { "0" } }}; for (int k = 0; k < $many; k++) t$id ${if sign == "==" { "&" } else { "|" }}= $x $sign $y;")
+        texts.push("t$id")
+    }
+    glsl_calculated(mut o, GLSL_FLAG, wide, a.fixed && b.fixed && texts.len() == 1, ["(${std.text.join(texts, if sign == "==" { " & " } else { " | " })})"])
+}
+
+/// A sum of products. Every step rounds once, and in the order in which cards do it.
+priv fn glsl_products(mut o: GlslOut, wide: bool, pairs: Vec<(str, str)>) -> str {
+    let text = "(${pairs[0].0} * ${pairs[0].1})"
+    for i in 1..pairs.len() { text = "fma_(${pairs[i].0}, ${pairs[i].1}, $text)" }
+    glsl_hold(mut o, GLSL_FLOAT, wide, text)
+}
+
+/// A product with a matrix in it.
+priv fn glsl_product(mut o: GlslOut, ty: u32, a: GlslValue, b: GlslValue) -> GlslValue {
+    let wide = a.wide || b.wide
+    // A vector on the left is a matrix of one row, on the right of one column.
+    let rows = if glsl_is_matrix(a.ty) { glsl_rows(a.ty) } else { 1 }
+    let inner = if glsl_is_matrix(a.ty) { glsl_columns(a.ty) } else { glsl_size(a.ty) }
+    let columns = if glsl_is_matrix(b.ty) { glsl_columns(b.ty) } else { 1 }
+    let parts: Vec<str> = []
+    for c in 0..columns { for r in 0..rows {
+        let pairs: Vec<(str, str)> = []
+        for i in 0..inner { pairs.push((glsl_part(a, (i * rows + r).to_u64(), GLSL_FLOAT, wide), glsl_part(b, (c * inner + i).to_u64(), GLSL_FLOAT, wide))) }
+        if rows > 1 { let first = pairs[0].clone(); pairs[0] = pairs[1].clone(); pairs[1] = first }
+        parts.push(glsl_products(mut o, wide, pairs))
+    } }
+    GlslValue { ty, wide, fixed: false, parts }
+}
+
+/// Room for a value that is found on two ways. Each number is 0 until then.
+priv fn glsl_rooms(mut o: GlslOut, t: GlslTree, ty: u32, wide: bool) -> GlslValue {
+    let parts: Vec<str> = []
+    for l in glsl_leaves(t, ty) { let (id, many) = (glsl_new(mut o), glsl_many(mut o, l.many)); glsl_put(mut o, "${glsl_c(l.base, wide)} t$id$many = {0};"); parts.push("t$id") }
+    GlslValue { ty, wide, fixed: false, parts }
+}
+
+/// Fills such a room, or only the part for the pixels in `mask`.
+priv fn glsl_fill(mut o: GlslOut, t: GlslTree, room: GlslValue, v: GlslValue, mask: str) {
+    let leaves = glsl_leaves(t, room.ty)
+    for k in 0..leaves.len() {
+        let list = leaves[k].many > 0
+        let to = if list { "${room.parts[k]}[k]" } else { room.parts[k].clone() }
+        let new = if list { glsl_widened("(${v.parts[k]})[k]", leaves[k].base, room.wide && !v.wide) } else { glsl_part(v, k, leaves[k].base, room.wide) }
+        glsl_put(mut o, "${if list { "for (int k = 0; k < ${leaves[k].many}; k++) " } else { "" }}$to = ${if mask != "" && room.wide { "sel_($mask, $new, $to)" } else { new }};")
+    }
+}
+
+/// `a ? b : c`
+priv fn glsl_picked(mut o: GlslOut, t: GlslTree, at: u64) -> GlslValue {
+    let n = t.nodes[at]
+    if glsl_constant(t, n.list[0]) is .Some(c) { return glsl_value(mut o, t, n.list[if c != 0.0 { 1u64 } else { 2u64 }]) }
+    let c = glsl_value(mut o, t, n.list[0])
+    let leaves = glsl_leaves(t, n.ty)
+    let lists = false
+    for l in leaves { if l.many > 0 { lists = true } }
+    let (b, d) = (t.nodes[n.list[1]].clone(), t.nodes[n.list[2]].clone())
+    if !b.acts && !d.acts && !lists && b.cost + d.cost <= GLSL_CHEAP * 2 {
+        let v = glsl_several(mut o, t, [n.list[1], n.list[2]])
+        let wide = c.wide || v[0].wide || v[1].wide
+        let texts: Vec<str> = []
+        for k in 0..leaves.len() {
+            let (x, y) = (glsl_part(v[0], k, leaves[k].base, wide), glsl_part(v[1], k, leaves[k].base, wide))
+            texts.push(if c.wide { "sel_(${c.parts[0]}, $x, $y)" } else { "(${c.parts[0]} ? $x : $y)" })
+        }
+        return GlslValue { ty: n.ty, wide, fixed: false, parts: [glsl_hold(mut o, leaves[k].base, wide, texts[k]) for k in 0..texts.len()] }
+    }
+    // Each way is walked only if some pixel takes it.
+    let room = glsl_rooms(mut o, t, n.ty, o.loose[at])
+    for way in 0u64..2 {
+        let mask = ""
+        if c.wide { mask = glsl_fork(mut o, if way == 0 { c.parts[0].clone() } else { "~${c.parts[0]}" }, false) } else {
+            glsl_put(mut o, if way == 0 { "if (${c.parts[0]}) {" } else { "else {" })
+            glsl_open(mut o, .Branch, "", false, 0, NOWHERE)
+        }
+        let v = glsl_value(mut o, t, n.list[way + 1])
+        if c.wide || v.wide { glsl_loosen(mut o, at) }
+        glsl_fill(mut o, t, room, v, if way == 0 { "" } else { mask })
+        glsl_close(mut o)
+        glsl_put(mut o, "}")
+    }
+    room
+}
+
+/// `a && b` and `a || b` when b is much work, or changes something: it is only looked at where a leaves the answer open.
+priv fn glsl_only_if(mut o: GlslOut, t: GlslTree, at: u64) -> GlslValue {
+    let n = t.nodes[at]
+    let both = n.text == "&&"
+    let a = glsl_value(mut o, t, n.list[0])
+    let room = glsl_rooms(mut o, t, GLSL_FLAG, o.loose[at])
+    let name = room.parts[0].clone()
+    glsl_put(mut o, "$name = ${glsl_part(a, 0, GLSL_BOOL, room.wide)};")
+    if a.wide { glsl_loosen(mut o, at); let _ = glsl_fork(mut o, if both { a.parts[0].clone() } else { "~${a.parts[0]}" }, false) } else {
+        glsl_put(mut o, if both { "if (${a.parts[0]}) {" } else { "if (!${a.parts[0]}) {" })
+        glsl_open(mut o, .Branch, "", false, 0, NOWHERE)
+    }
+    let b = glsl_value(mut o, t, n.list[1])
+    if b.wide { glsl_loosen(mut o, at) }
+    glsl_put(mut o, "$name ${if both { "&" } else { "|" }}= ${glsl_part(b, 0, GLSL_BOOL, room.wide)};")
+    glsl_close(mut o)
+    glsl_put(mut o, "}")
+    room
+}
+
+/// Calls a function of the shader's own.
+priv fn glsl_called(mut o: GlslOut, t: GlslTree, at: u64) -> GlslValue {
+    let (f, list) = (t.nodes[at].n, t.nodes[at].list.clone())
+    let params = t.funcs[f].params.clone()
+    let some = o.func != NOWHERE && o.partly[o.func]
+    for w in o.frames { if w.loose { some = true } }
+    if some && !o.partly[f] { o.partly[f] = true; o.changed = true }
+    // What goes in and comes out has a place of its own meanwhile.
+    let given = "g, u, ${glsl_mask(o)}"
+    let back: Vec<(GlslPlace, GlslValue)> = []
+    let ins = [list[k] for k in 0..list.len() if t.vars[params[k]].store is .In]
+    let values = glsl_several(mut o, t, ins)
+    let next: u64 = 0
+    for k in 0..list.len() {
+        let (v, ty) = (params[k], t.vars[params[k]].ty)
+        let (inside, gets) = (t.vars[v].store is .In, t.vars[v].store is .InOut)
+        let leaves = glsl_leaves(t, ty)
+        if inside {
+            let one = values[next].clone()
+            next += 1
+            if one.wide && !o.wide[v] { o.wide[v] = true; o.changed = true }
+            let wide = o.wide[v]
+            for j in 0..leaves.len() { given.push(", ${glsl_handed(mut o, one, j, leaves[j], wide)}") }
+            continue
+        }
+        let p = glsl_place(mut o, t, list[k])
+        let room = glsl_rooms(mut o, t, ty, o.wide[v])
+        if gets {
+            let old = glsl_read(mut o, t, p)
+            if old.wide && !o.wide[v] { o.wide[v] = true; o.changed = true }
+            glsl_fill(mut o, t, room, old, "")
+        }
+        for j in 0..leaves.len() { given.push(", ${if leaves[j].many == 0 { "&" } else { "" }}${room.parts[j]}") }
+        back.push((p, room))
+    }
+    let ty = t.funcs[f].ty
+    let leaves = glsl_leaves(t, ty)
+    let out = GlslValue { ty, wide: o.gives[f], fixed: false, parts: [] }
+    if leaves.len() == 1 && leaves[0].many == 0 { out.parts.push(glsl_hold(mut o, leaves[0].base, o.gives[f], "f$f($given)")) } else {
+        if leaves.len() > 0 { out = glsl_rooms(mut o, t, ty, o.gives[f]) }
+        for j in 0..leaves.len() { given.push(", ${if leaves[j].many == 0 { "&" } else { "" }}${out.parts[j]}") }
+        glsl_put(mut o, "f$f($given);")
+    }
+    for b in back { glsl_write(mut o, t, b.0, b.1) }
+    out
+}
+
+/// Calls a function of GLSL. Those of one number are in soft_kit.h under their name with a `_` behind it.
+priv fn glsl_function_of(mut o: GlslOut, t: GlslTree, at: u64) -> GlslValue {
+    let (name, ty) = (t.nodes[at].text.clone(), t.nodes[at].ty)
+    let v = glsl_several(mut o, t, t.nodes[at].list)
+    let wide = false
+    for a in v { wide = wide || a.wide }
+    if name.starts_with("tex") { return glsl_looked(mut o, name, ty, v, wide) }
+    let base = glsl_base(v[0].ty)
+    let size = v[0].parts.len()
+    for a in v { size = std.num.max(size, a.parts.len()) }
+    let x = [glsl_part(v[0], k, base, wide) for k in 0..size]
+    let y = if v.len() > 1 { [glsl_part(v[1], k, glsl_base(v[1].ty), wide) for k in 0..size] } else { [] }
+    let z = if v.len() > 2 { [glsl_part(v[2], k, glsl_base(v[2].ty), wide) for k in 0..size] } else { [] }
+    let texts: Vec<str> = []
+    match name {
+        "dot" | "length" | "distance" => {
+            let (a, b) = (x.clone(), if name == "dot" { y.clone() } else { x.clone() })
+            if name == "distance" { a = [glsl_hold(mut o, GLSL_FLOAT, wide, "(${x[k]} - ${y[k]})") for k in 0..size]; b = a.clone() }
+            let sum = glsl_products(mut o, wide, [(a[k].clone(), b[k].clone()) for k in 0..size])
+            texts.push(if name == "dot" { sum } else { "sqrt_($sum)" })
+        }
+        "normalize" => {
+            let sum = glsl_products(mut o, wide, [(x[k].clone(), x[k].clone()) for k in 0..size])
+            let by = glsl_hold(mut o, GLSL_FLOAT, wide, "inversesqrt_($sum)")
+            for k in 0..size { texts.push("(${x[k]} * $by)") }
+        }
+        "cross" => { for k in 0u64..3 { let (i, j) = ((k + 1) % 3, (k + 2) % 3); texts.push("fma_(${x[i]}, ${y[j]}, -(${x[j]} * ${y[i]}))") } }
+        "reflect" => {
+            let sum = glsl_products(mut o, wide, [(y[k].clone(), x[k].clone()) for k in 0..size])
+            for k in 0..size { texts.push("fma_(-2.0f * $sum, ${y[k]}, ${x[k]})") }
+        }
+        "any" => { texts.push("(${std.text.join(x, " | ")})") }
+        "all" => { texts.push("(${std.text.join(x, " & ")})") }
+        _ => { for k in 0..size { texts.push(glsl_each_of(t, at, name, base, wide, v, k, x[k], if k < y.len() { y[k].clone() } else { "" }, if k < z.len() { z[k].clone() } else { "" })) } }
+    }
+    GlslValue { ty, wide, fixed: false, parts: [glsl_hold(mut o, glsl_base(ty), wide, text) for text in texts] }
+}
+
+/// The C of a function that takes each number for itself. `v` are the values, `x`, `y` and `z` their numbers `k`.
+priv fn glsl_each_of(t: GlslTree, at: u64, name: str, base: u32, wide: bool, v: Vec<GlslValue>, k: u64, x: str, y: str, z: str) -> str {
+    match name {
+        "radians" => "($x * 0.017453292f)", "degrees" => "($x * 57.29578f)",
+        "atan" => if v.len() == 2 { "atan2_($x, $y)" } else { "atan_($x)" },
+        "roundEven" => "round_($x)",
+        // As drivers do it, and it also works for numbers below 0.
+        "pow" => {
+            let by = glsl_known(t, t.nodes[at].list[1], k) ?? 99.0
+            if by == 0.0 { "1.0f" } else if by == 1.0 { x.clone() } else if by == 2.0 { "($x * $x)" } else if by == 3.0 { "($x * $x * $x)" } else if by == 0.5 { "sqrt_($x)" } else if by == -1.0 { "(1.0f / $x)" } else { "pow_($x, $y)" }
+        }
+        "min" | "max" => if v[1].fixed || base != GLSL_FLOAT { "${name}c_($x, $y)" } else if v[0].fixed { "${name}c_($y, $x)" } else { "${name}_($x, $y)" },
+        "clamp" => { let c = if base != GLSL_FLOAT || (v[1].fixed && v[2].fixed) { "c" } else { "" }; "min${c}_(max${c}_($x, $y), $z)" }
+        "mix" => if glsl_base(v[2].ty) == GLSL_BOOL { if wide { "sel_($z, $y, $x)" } else { "($z ? $y : $x)" } } else { "fma_($z, $y - $x, $x)" },
+        "lessThan" => "($x < $y)", "lessThanEqual" => "($x <= $y)", "greaterThan" => "($x > $y)", "greaterThanEqual" => "($x >= $y)", "equal" => "($x == $y)", "notEqual" => "($x != $y)",
+        "not" => if wide { "(~$x)" } else { "(!$x)" },
+        "isnan" => "($x != $x)", "isinf" => "(abs_($x) == INF_)",
+        "floatBitsToInt" => "ibits_($x)", "floatBitsToUint" => "ubits_($x)", "intBitsToFloat" | "uintBitsToFloat" => "fbits_($x)",
+        // What all pixels share has no slope.
+        "dFdx" | "dFdy" | "fwidth" => if wide { "${name}_($x)" } else { "0.0f" },
+        "mod" => "mod_($x, $y)", "step" => "step_($x, $y)", "smoothstep" => "smoothstep_($x, $y, $z)",
+        _ => "${name}_($x)",
+    }
+}
+
+/// Reads a picture. The first value says which. Where all pixels look at the same spot, one answer does for all.
+priv fn glsl_looked(mut o: GlslOut, name: str, ty: u32, v: Vec<GlslValue>, wide: bool) -> GlslValue {
+    let which = "&g->tex[${v[0].parts[0]}]"
+    if name == "textureSize" {
+        let lod = glsl_part(v[1], 0, GLSL_INT, wide)
+        return GlslValue { ty, wide, fixed: false, parts: [glsl_hold(mut o, GLSL_INT, wide, "size_($which, $lod, $k)") for k in 0u64..2] }
+    }
+    let given = which.clone()
+    for i in 1..v.len() { let base = glsl_base(v[i].ty); for k in 0..v[i].parts.len() { given.push(", ${glsl_part(v[i], k, base, true)}") } }
+    let id = glsl_new(mut o)
+    glsl_put(mut o, "F t$id[4]; ${name}${if name == "texture" { "${v.len() - 1}" } else { "" }}_($given, t$id);")
+    GlslValue { ty, wide, fixed: false, parts: [glsl_hold(mut o, GLSL_FLOAT, wide, if wide { "t$id[$k]" } else { "t$id[$k][0]" }) for k in 0u64..4] }
+}

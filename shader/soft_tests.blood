@@ -1,0 +1,140 @@
+/// GLSL on the processor: how it is read, what is told about mistakes, and what comes out. These need Clang, but no graphics card.
+namespace bloodyframes
+
+test "macros, conditions and comments are gone when GLSL has been read" {
+    let source = "#define TWICE(x) ((x) * TWO) // a comment\n#define TWO 2.0\n#if defined(TWO) && !(__VERSION__ < 300)\nTWICE(a + b) /* and\nanother */ c\n#else\nnever\n#endif\n#undef TWO\nTWO glue(d)\n#define glue(x) x##_1\nglue(d) \\\nend"
+    assert std.text.join([w.text.clone() for w in glsl_words(source)?], " ") == "( ( a + b ) * 2.0 ) c TWO glue ( d ) d_1 end "
+    // `#line` says what the next line is called.
+    let words = glsl_words("a\n#line 40\nb\n\nc")?
+    assert words[0].line == 1 && words[1].line == 40 && words[2].line == 42
+}
+
+/// The line and the words of the mistake in a shader, or nothing.
+priv fn glsl_mistake(body: str) -> str {
+    try { let t = glsl_tree("out vec4 c;\n#line 1\n$body")?; let _ = glsl_code(t)?; "" } catch { GlslWrong { line, what } => "$line: $what" }
+}
+
+test "a mistake in GLSL is found with its line" {
+    for (body, said) in [
+        ("void main() {\n  c = vec4(oops);\n}", "2: undefined variable \"oops\""),
+        ("void main() {\n  float a = 1.0\n  c = vec4(a);\n}", "2: `;` is missing behind `1.0`"),
+        ("void main() {\n  c = vec3(1);\n}", "2: a vec4 is needed here, and this is a vec3"),
+        ("void main() {\n  c = vec4(1);\n  int i = 1.5;\n}", "3: an int is needed here, and this is a float"),
+        ("float f(vec2 a) { return a.x; }\nvoid main() { c = vec4(f(1.0)); }", "2: there is no f that takes (float)"),
+        ("float f(float x) {\n  return f(x);\n}\nvoid main() { c = vec4(f(1.0)); }", "1: the function f calls itself, and a shader cannot do that"),
+        ("\n#if 1\nvoid main() { c = vec4(1); }", "2: an #if is never closed with #endif"),
+        // Only numbers and names may get into the C that is made of a shader.
+        ("#define X 1.0 ## ; ## f()\nvoid main() { c = vec4(X); }", "2: `##` cannot make one word of `1.0` and `;`"),
+        ("#define X a ## \" ## b\nuniform float X;\nvoid main() { c = vec4(1); }", "2: `##` cannot make one word of `a` and `\"`"),
+        ("void main() { c = vec4(1.5.); }", "1: `1.5.` is not a number"),
+        ("void main() { c = vec4(1f(2).); }", "1: `)` is missing before `(`"),
+        ("const ivec2 n = ivec2(3, 4) * 2;\nfloat a[n.y];\nvoid main() {\n  c = vec4(a[8]);\n}", "4: [8] is outside of a float[8]"),
+        ("float a[3];\nvoid main() { c = vec4(a[int(sqrt(-1.0))]); }", "2: [-2147483648] is outside of a float[3]"),
+        ("struct S { sampler2D p; };\nS s;\nvoid main() { c = texture(s.p, vec2(0)); }", "2: s has a picture, which has to be a `uniform`"),
+        ("float f() { return 1.0; }\nuniform float x = f();\nvoid main() { c = vec4(x); }", "2: the value of x has to be known before anything is drawn"),
+        ("float f(float x) { return f(x); }\nfloat g = f(1.0);\nvoid main() { c = vec4(g); }", "1: the function f calls itself, and a shader cannot do that"),
+    ] { assert glsl_mistake(body) == said }
+}
+
+test "what would take for ever to read, or more room than there is, is told" {
+    let (open, shut) = ("(".repeat(5000), ")".repeat(5000))
+    let calls = std.text.join(["float f$i() { return f${i - 1}(); }" for i in 1u64..9000], "")
+    let macros = std.text.join(["#define A$i A${i - 1} + A${i - 1}\n" for i in 1u64..41], "")
+    let constants = std.text.join(["const float a$i = a${i - 1} + a${i - 1};" for i in 1u64..41], "")
+    let structs = std.text.join(["struct A$i { A${i - 1} a, b; };" for i in 1u64..41], "")
+    for (body, said) in [
+        ("void main() { c = vec4(${open}1.0$shut); }", "1: too much is inside of each other here"),
+        ("void main() { ${"if (true) ".repeat(5000)}c = vec4(1); }", "1: too much is inside of each other here"),
+        ("void main() { c = vec4(1.0${" + 1.0".repeat(5000)}); }", "1: too much is inside of each other here"),
+        ("float f0() { return 1.0; }${calls}void main() { c = vec4(f8999()); }", "1: too many functions call each other up to f5668"),
+        ("#if ${open}1$shut\n#endif", "1: the condition of an #if is too long"),
+        ("#define A0 1.0\n${macros}void main() { c = vec4(A40); }", "42: the macro A1 becomes more and more words"),
+        ("const float a0 = 1.0;${constants}float list[int(a40 / a39)];void main() { c = vec4(list[2]); }", "1: [2] is outside of a float[2]"),
+        ("struct A { float x[65536]; };uniform A a[65536];void main() { c = vec4(1); }", "1: a list of 4294967296 numbers is too much for the processor"),
+        ("struct A0 { float x; };${structs}void main() { c = vec4(1); }", "1: the struct A12 is too much for the processor"),
+        ("#line 9223372036854775807\n#if ((1 << 63) / -1) % -1\n#endif\nvoid main() { c = vec4(1); }", ""),
+    ] { assert glsl_mistake(body) == said }
+    let nested = "struct A { float x[9000]; };A f(A a) { a.x[1] += 1.0; return a; }void main() { A a; c = vec4(${"f(".repeat(20)}a${")".repeat(20)}.x[1]); }"
+    assert glsl_mistake(nested).ends_with("numbers for each pixel, which is too much for the processor")
+}
+
+/// Draws GLSL that writes `c`, eight by two pixels, and gives the bytes of the lower row. Where OpenGL is there, it has to agree.
+priv fn glsl_row(code: str, defined: bool = true) -> Vec<u8> needs { MediaSys, SceneSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { SceneError } {
+    let spec = std.bytes.Bytes.new()
+    spec.push_u32_le(0u32)
+    let text = std.bytes.of_str("8 2 0\nu many 7\n\n\n1 99\n#version 330 core\nout vec4 c;\n#line 1\n$code")
+    spec.push_bytes(text)
+    let m = Media.for_scene("${std.sys.temp_dir()}/bloodyframes-tests/none", "ffmpeg", compiling(Args {}, false))
+    defer m.close()
+    let ours = shader_soft(spec.view_of(), 8, 2, m)?
+    // Where GLSL leaves the answer open, every card has its own.
+    if defined && gl_there() {
+        let card = made_by(0i32, spec.view_of(), 8, 2) catch { SceneError { message } => {
+            std.sys.Stdio.eprintln("OpenGL: $message")
+            fail SceneError { message }
+        } }
+        for i in 0..card.pixels.len() {
+            let apart = card.pixels[i].to_i64() - ours.pixels[i].to_i64()
+            if apart > 1 || apart < -1 { std.sys.Stdio.eprintln("Byte $i is ${ours.pixels[i]}, and ${card.pixels[i]} with OpenGL") }
+            assert apart <= 1 && apart >= -1
+        }
+    }
+    [ours.pixels[i] for i in 32u64..64]
+}
+
+test "pixels that go different ways through a shader each arrive" {
+    let source = "uniform int many;
+int way(int x) {
+    int n = 0;
+    for (int i = 0; i < 10; i++) { if (i == x) continue; if (n > 5) break; if (x == 3 && i == 2) return 50; n += i; }
+    switch (x) { case 0: n += 1; case 1: n += 10; break; case 2: return n; case 5: if (n > 0) break; default: n += 100; }
+    return n;
+}
+struct Both { ivec2 at; float list[3]; };
+void change(inout Both b, out float was, int i) { was = b.list[i]; b.list[i] *= 2.0; b.at.yx += 1; }
+void main() {
+    int x = int(gl_FragCoord.x);
+    Both b = Both(ivec2(x, 0), float[3](1.0, 2.0, 3.0));
+    float was;
+    change(b, was, x % 3);
+    vec2 m = mat2(1, 2, 3, 4) * vec2(10, 1);
+    c = vec4(way(x), b.list[0] + b.list[1] * 10.0 + was * 50.0, x < many ? m.x + float(b.at.x) : (vec2(10, 1) * mat2(1, 2, 3, 4)).y, dFdx(gl_FragCoord.x * gl_FragCoord.x)) / 255.0;
+}"
+    provide { MediaSys, std.sys.Host, SceneSys } {
+        let row = glsl_row(source)?
+        assert [row[i * 4] for i in 0u64..8] == [17u8, 19u8, 8u8, 50u8, 106u8, 6u8, 106u8, 106u8]
+        assert [row[i * 4 + 1] for i in 0u64..8] == [72u8, 141u8, 171u8, 72u8, 141u8, 171u8, 72u8, 141u8]
+        assert [row[i * 4 + 2] for i in 0u64..8] == [14u8, 15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 34u8]
+        assert [row[i * 4 + 3] for i in 0u64..8] == [2u8, 2u8, 6u8, 6u8, 10u8, 10u8, 14u8, 14u8]
+    }
+}
+
+test "constants and lists that change meanwhile are as on a card" {
+    let source = "const float one = sin(1.0);
+uniform float middle = one * 0.5;
+float all[2];
+float lent(float a[2]) { all[0] = 0.9; return a[0]; }
+void main() {
+    all[0] = 0.1;
+    float was = lent(all);
+    c = vec4(was * 100.0, all[0] * 100.0, 7.0, middle * 100.0) / 255.0;
+}"
+    provide { MediaSys, std.sys.Host, SceneSys } {
+        let row = glsl_row(source)?
+        for i in 0u64..32 { assert row[i] == match i % 4 { 0 => 10u8, 1 => 90u8, 2 => 7u8, _ => 42u8 } }
+    }
+}
+
+test "numbers without an answer stop nothing, and are the same everywhere" {
+    let source = "uniform int many;
+void main() {
+    int x = int(gl_FragCoord.x);
+    bool low = int(1e20 * 1e20) < 0 && int(sqrt(-1.0)) < 0;
+    vec3 p = pow(vec3(-1.0), vec3(1.0, 2.0, 3.0));
+    c = vec4(low ? 20.0 : 10.0, x / (many - 7) == -1 && x % (7 - many) == -1 ? 50.0 : 0.0, 10.0 + p.x + p.y * 2.0 + p.z * 4.0, 1.0) / 255.0;
+}"
+    provide { MediaSys, std.sys.Host, SceneSys } {
+        let row = glsl_row(source, false)?
+        for i in 0u64..32 { assert row[i] == match i % 4 { 0 => 20u8, 1 => 50u8, 2 => 7u8, _ => 1u8 } }
+    }
+}

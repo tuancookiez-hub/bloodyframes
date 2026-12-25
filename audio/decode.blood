@@ -35,15 +35,19 @@ priv fn sound_of_wav(d: [u8]) -> Option<Sound> {
     .None
 }
 
-/// Decodes the first sound of `path`. A sound that starts late in its file, as recordings next to a
-/// video often do, gets that silence in front, so second 1 of the sound is second 1 of the picture.
-pub fn decode_sound(ffmpeg: str, path: str) -> Sound needs { std.sys.Process } fails { SceneError } {
+/// Decodes the first sound of `path`, or only so many `seconds` of it. A sound that starts late in its file, as recordings
+/// next to a video often do, gets that silence in front, so second 1 of the sound is second 1 of the picture.
+pub fn decode_sound(ffmpeg: str, path: str, seconds: Option<f64> = .None) -> Sound needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
+    if std.text.ascii_lower_str(path).ends_with(".wav") { if in_file<Sound>(path, { d => wav_sound(d) }) is .Some(s) { return move s } }
     // Ogg Vorbis is left alone: ffmpeg reports its start 128 samples late, and it has no pictures beside it.
-    let filter = if path.ends_with(".ogg") { "aformat=channel_layouts=mono|stereo" } else { "aformat=channel_layouts=mono|stereo,aresample=first_pts=0" }
+    let filter = if path.ends_with(".ogg") { "aformat=channel_layouts=mono|stereo" } else { "aresample=first_pts=0,aformat=channel_layouts=mono|stereo" }
     let bytes = std.bytes.Bytes.with_capacity(1 << 20)
     let ok = false
     try {
-        let child = ffmpeg_reader(ffmpeg, ["-nostdin", "-loglevel", "error", "-i", path.clone(), "-map", "0:a:0", "-af", filter.clone(), "-c:a", "pcm_f32le", "-f", "wav", "-"])?
+        let args: Vec<str> = ["-nostdin", "-loglevel", "error", "-i", path.clone(), "-map", "0:a:0", "-af", filter.clone(), "-c:a", "pcm_f32le"]
+        if seconds is .Some(s) { args.push("-t"); args.push("$s") }
+        for a in ["-f", "wav", "-"] { args.push(a.clone()) }
+        let child = ffmpeg_reader(ffmpeg, args)?
         while true {
             let n = std.sys.ReadPipeChild.read_some(mut child, mut bytes) catch { _ => { break } }
             if n == 0 { break }

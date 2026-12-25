@@ -18,19 +18,25 @@ priv fn shader_told(why: str, program: str, folder: str) -> str needs { std.sys.
     why.clone()
 }
 
+/// Whether the kit may have changed this line of a shader, as it does with `uniform shader photo;` and `photo.eval(p)` of Skia's form.
+priv fn shader_changed(line: str) -> bool { line.contains("bf_eval(") || line.contains("bf_below(") || line.contains("sampler2D") }
+
 /// The line of `text` at which `code` begins, or 0. A block string loses the blanks in front of its lines, so they do not count.
 priv fn shader_first_line(text: str, code: str) -> u64 {
     let lines = [l.trim().clone() for l in text.lines()]
     let wanted = [l.trim().clone() for l in std.text.trim_end(code).lines()]
     if wanted.len() == 0 || wanted.len() > lines.len() { return 0 }
     for at in 0..lines.len() - wanted.len() + 1 {
-        let same = true
+        // `sure`: there is more than changed lines, which would fit anywhere.
+        let (same, sure) = (true, false)
         for n in 0..wanted.len() {
+            if shader_changed(wanted[n]) { continue }
+            sure = sure || wanted[n].len() > 1
             let there = lines[at + n].clone()
             // The first and the last line can share theirs with the quotes around the string.
             if there != wanted[n] && !(n == 0 && there.ends_with(wanted[n])) && !(n + 1 == wanted.len() && there.starts_with(wanted[n])) { same = false; break }
         }
-        if same { return at + 1 }
+        if same && sure { return at + 1 }
     }
     0
 }

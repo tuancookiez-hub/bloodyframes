@@ -316,8 +316,22 @@ priv fn paint(mut p: Painter, d: Doc, s: Style, path: svg.PathBuf, fixed: bool, 
 
 priv fn stroke_it(mut p: Painter, d: Doc, s: Style, path: svg.PathBuf, fixed: bool, box: Option<svg.BBox>, says: f64) {
     if s.stroke is .Nothing || s.line.width <= 0.0 { return }
-    let k = if fixed { 1.0 } else { s.view.max_scale() }
-    let slack = 0.1 / k
+    let slack = 0.1 / (if fixed { 1.0 } else { s.view.max_scale() })
+    let key = Print {}
+    key.path(path)
+    if fixed { key.view(s.view) }
+    for n in [slack, says, s.line.width, s.line.miter_limit, s.dash_shift] { key.number(n) }
+    for n in s.dashes { key.number(n) }
+    key.add((match s.line.cap { .Butt => 0u64, .Round => 1u64, .Square => 2u64 }) + (match s.line.join { .Miter => 0u64, .Round => 4u64, .Bevel => 8u64 }) + (if fixed { 16u64 } else { 0u64 }) + (if s.clip_miters { 32u64 } else { 0u64 }))
+    let made = p.memo.take(key) ?? Outlines { paths: [stroked(s, path, fixed, says, slack)] }
+    p.view = if fixed { svg.tf_identity() } else { s.view }
+    fill_from(mut p, d, s, s.stroke, s.stroke_opacity, made.paths[0], path, .NonZero, box)
+    let size = outlines_size(made)
+    p.memo.put(key, move made, size)
+}
+
+/// The outline of the line around `path`. `says` is how long the document claims the path to be, for its dashes.
+priv fn stroked(s: Style, path: svg.PathBuf, fixed: bool, says: f64, slack: f64) -> svg.PathBuf {
     let line = path.clone()
     if fixed { line.clear(); add_placed(path, s.view, mut line) }
     if s.dashes.len() > 0 {
@@ -332,9 +346,17 @@ priv fn stroke_it(mut p: Painter, d: Doc, s: Style, path: svg.PathBuf, fixed: bo
     }
     let outline = svg.path_buf_new(64)
     let sc = svg.stroke_scratch_new()
+    if s.clip_miters {
+        // Cut into straight pieces first, so that both see the same corners.
+        let strips = strips_of(line, slack)
+        line.clear()
+        for strip in strips { add_strip(strip, mut line) }
+        svg.expand_stroke(line, s.line, slack, mut sc, mut outline)
+        for strip in strips { clip_miters(strip, s.line.width * 0.5, s.line.miter_limit, mut outline) }
+        return outline
+    }
     svg.expand_stroke(line, s.line, slack, mut sc, mut outline)
-    p.view = if fixed { svg.tf_identity() } else { s.view }
-    fill_from(mut p, d, s, s.stroke, s.stroke_opacity, outline, path, .NonZero, box)
+    outline
 }
 
 /// Fills `outline` from a colour, gradient or pattern measured against `shape`.
@@ -398,7 +420,8 @@ priv fn place_image(mut p: Painter, fonts: Fonts, name: str, how: str, s: Style,
     // Out of the album while it is drawn, so an SVG that shows itself ends there.
     let drawing = p.album.drawings.remove(name)
     let at = p.album.names.lookup(name) ?? NOWHERE
-    let (pw, ph): (f64, f64) = if drawing is .Some(t) { size_of(t) } else if at != NOWHERE { (p.album.list[at].width.to_f64(), p.album.list[at].height.to_f64()) } else { (0.0, 0.0) }
+    let below = name.starts_with(BELOW)
+    let (pw, ph): (f64, f64) = if below { below_size(name) } else if drawing is .Some(t) { size_of(t) } else if at != NOWHERE { (p.album.list[at].width.to_f64(), p.album.list[at].height.to_f64()) } else { (0.0, 0.0) }
     let (fw, fh): (f64, f64) = if w < 0.0 && h < 0.0 { (pw, ph) } else if w < 0.0 { (h * pw / std.f64.max(ph, 1.0), h) } else if h < 0.0 { (w, w * ph / std.f64.max(pw, 1.0)) } else { (w, h) }
     p.view = s.view
     let path = svg.path_buf_new(5)
@@ -425,7 +448,7 @@ priv fn place_image(mut p: Painter, fonts: Fonts, name: str, how: str, s: Style,
                 let (left, top) = (std.f64.max(x, fit.e), std.f64.max(y, fit.f))
                 let (right, bottom) = (std.f64.min(x + fw, fit.e + pw * fit.a), std.f64.min(y + fh, fit.f + ph * fit.d))
                 svg.build_rect_path(mut path, left, top, right - left, bottom - top, 0.0, 0.0)
-                let shade = add_shade(mut p, Shade { kind: .Picture, inv, picture: at, smooth: s.smooth })
+                let shade = if below { below_shade(mut p, name, inv) } else { add_shade(mut p, Shade { kind: .Picture, inv, picture: at, smooth: s.smooth }) }
                 fill_as(mut p, path, .NonZero, 0xFF00_0000u32, .Shade, shade, false)
             }
         }

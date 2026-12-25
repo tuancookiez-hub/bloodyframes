@@ -49,6 +49,8 @@ pub struct AudioTrack {
     pub looping: bool = false,
     pub duck: Option<Ducking> = .None,
     pub effects: Vec<SoundEffect> = [],
+    /// The scene it belongs to, or nothing when it is the film's.
+    pub scene: str = "",
 }
 
 priv const BUTTERWORTH: f64 = 0.7071067811865476
@@ -107,21 +109,39 @@ priv fn sound_track_of(c: std.json.Cursor) -> AudioTrack fails { std.json.Bad, S
         file, start: at_least(c.f64_or("start", 0.0)?, 0.0), end: c.opt_f64("end")?, offset: at_least(c.f64_or("offset", 0.0)?, 0.0),
         rate: std.f64.clamp(c.f64_or("rate", 1.0)?, 0.05, 20.0), gain_db: c.f64_or("gainDb", 0.0)?, pan: std.f64.clamp(c.f64_or("pan", 0.0)?, -1.0, 1.0),
         fade_in: at_least(c.f64_or("fadeIn", 0.0)?, 0.0), fade_out: at_least(c.f64_or("fadeOut", 0.0)?, 0.0), curve,
-        voice: c.bool_or("voice", false)?, looping: c.bool_or("loop", false)?, duck: duck_of(c)?, effects,
+        voice: c.bool_or("voice", false)?, looping: c.bool_or("loop", false)?, duck: duck_of(c)?, effects, scene: c.str_or("scene", "")?,
     }
 }
 
-/// Reads a JSON array of tracks. Empty text is no sound.
+/// Reads a JSON array of tracks. Empty text is no sound. It can hold `{"master":{...}}` as well, for `audio_master`.
 pub fn audio_tracks(json: str) -> Vec<AudioTrack> fails { SceneError } {
     let out: Vec<AudioTrack> = []
     if json == "" { return out }
     let bytes = std.bytes.of_str(json)
     try {
         let list = std.json.Cursor.new(bytes.view_of())
-        while list.next_elem()? is .Some(t) { out.push(sound_track_of(t)?) }
+        while list.next_elem()? is .Some(t) { if t.opt_field("master")? is .None { out.push(sound_track_of(t)?) } }
     } catch {
         SceneError { message } => { fail SceneError { message } }
         _ => { fail SceneError { message: "The audio list of the scene is not valid: $json" } }
     }
+    out
+}
+
+/// How the finished mix of the same array is treated.
+pub fn audio_master(json: str) -> Master fails { SceneError } {
+    let out = Master {}
+    if json == "" { return out }
+    let bytes = std.bytes.of_str(json)
+    try {
+        let list = std.json.Cursor.new(bytes.view_of())
+        while list.next_elem()? is .Some(t) {
+            let .Some(m) = t.opt_field("master")? else { continue }
+            out = Master {
+                gain_db: m.f64_or("gainDb", 0.0)?, limit: m.bool_or("limit", true)?, ceiling_db: m.f64_or("ceilingDb", -1.0)?, declick: m.bool_or("declick", true)?,
+                lookahead_ms: m.f64_or("lookahead", 0.005)? * 1000.0, release_ms: m.f64_or("release", 0.08)? * 1000.0,
+            }
+        }
+    } catch { _ => { fail SceneError { message: "The master of the scene's sound is not valid: $json" } } }
     out
 }

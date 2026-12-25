@@ -1,0 +1,21 @@
+namespace bloodyframes
+
+test "text that an edge cuts is told with what to do" {
+    let all = look_box_of(0.0, 0.0, 200.0, 100.0)
+    assert sight_edges(look_box_of(10.0, 10.0, 50.0, 20.0), all) == ""
+    assert sight_edges(look_box_of(-5.2, 10.0, 50.0, 20.0), all) == "left edge, by 6 pixels. Move it right by 6, or make it smaller"
+    assert sight_edges(look_box_of(170.0, 90.0, 50.0, 20.0), all) == "right and bottom edges, by 20 and 10 pixels. Move it left by 20 and up by 10, or make it smaller"
+    assert sight_edges(look_box_of(-50.0, 10.0, 300.0, 20.0), all).contains("300 wide and the picture 200")
+}
+
+test "times without anything to see are told once, with the scenes they fill" {
+    let t = SceneTimeline { fps: 10, frames: 60, scenes: [SceneRange { name: "One", start: 0, end: 30 }, SceneRange { name: "Two", start: 30, end: 60 }] }
+    let list: Vec<Finding> = []
+    let s = Sight { row: .Close, empty: .Some(25) }
+    sight_filled(mut s, 60, t, mut list)
+    s.empty = .Some(3)
+    // Too short to be a mistake.
+    sight_filled(mut s, 9, t, mut list)
+    assert list.len() == 1 && list[0].kind == "empty" && list[0].first == 25 && list[0].last == 59
+    assert list[0].text.starts_with("Nothing is seen from 2.50s to 6.00s, in all of Two.")
+}

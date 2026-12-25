@@ -89,11 +89,15 @@ priv fn solid_of(mut w: Words, dir: str) -> Solid needs { std.sys.Fs } fails { S
             thicken(mut s, [line], depth, bevel, steps)
             s
         }
-        "text" => {
-            let (size, depth, bevel, spacing, room) = (next_num(mut w)?, next_num(mut w)?, next_num(mut w)?, next_num(mut w)?, next_num(mut w)?)
-            let (file, words) = (next_text(mut w)?, next_text(mut w)?)
-            let font = Font.parse(three_read(dir, file)?) catch { _ => { fail SceneError { message: "$file is not a TrueType or OpenType font" } } }
-            solid_text(font, words, size, depth, bevel, spacing, room)?
+        "text" => { let (fonts, words, how, depth, bevel) = next_words(mut w, dir)?; solid_text(fonts, words, how, depth, bevel)? }
+        "glyphs" => {
+            let (size, depth, bevel) = (next_num(mut w)?, next_num(mut w)?, next_num(mut w)?)
+            let fonts = letter_fonts(dir, next_text(mut w)?)?
+            let glyphs: Vec<GlyphPlace> = []
+            while w.at + 2 < w.parts.len() { let (id, x, y) = (next_count(mut w)?, next_num(mut w)?, next_num(mut w)?); glyphs.push(GlyphPlace { id, at: v2(x, y) }) }
+            let s = Solid {}
+            solid_glyphs(mut s, fonts, glyphs, size, depth, bevel)
+            s
         }
         "stl" => { let file = next_text(mut w)?; solid_stl(three_read(dir, file)?, file)? }
         "obj" => { let file = next_text(mut w)?; solid_obj(three_read(dir, file)?, file)? }
@@ -117,6 +121,18 @@ priv fn solid_of(mut w: Words, dir: str) -> Solid needs { std.sys.Fs } fails { S
     }
 }
 
+/// The font in a file, alone, so that no other one steps in for a letter it lacks.
+priv fn letter_fonts(dir: str, file: str) -> Fonts needs { std.sys.Fs } fails { SceneError } {
+    Fonts { list: [Font.parse(three_read(dir, file)?) catch { _ => { fail SceneError { message: "$file is not a TrueType or OpenType font" } } }], own: 1 }
+}
+/// Words, the font for them and how they are set, then depth and bevel.
+priv fn next_words(mut w: Words, dir: str) -> (Fonts, str, Setting, f64, f64) needs { std.sys.Fs } fails { SceneError } {
+    let (size, depth, bevel) = (next_num(mut w)?, next_num(mut w)?, next_num(mut w)?)
+    let how = Setting { size, spacing: next_num(mut w)?, room: next_num(mut w)?, leading: next_num(mut w)? }
+    let fonts = letter_fonts(dir, next_text(mut w)?)?
+    (fonts, next_text(mut w)?, how, depth, bevel)
+}
+
 /// The parts of a merged shape: each is one word, its commas written as percent codes.
 priv fn parted(mut w: Words) -> Vec<str> fails { SceneError } { let n = next_count(mut w)?; let out: Vec<str> = []; for _i in 0..n { out.push(next_text(mut w)?) }; out }
 
@@ -136,6 +152,16 @@ priv fn solid_custom(mut w: Words) -> Solid fails { SceneError } {
     if n == 0 { for i in 0..s.points() / 3 * 3 { s.corners.push(i.to_u32()) } }
     s.corners.truncate(s.corners.len() / 3 * 3)
     if s.normals.len() == 0 { round_normals(mut s) }
+    let bones = next_count(mut w)?
+    for _i in 0..bones { s.bones.push(next_count(mut w)?.to_u32()) }
+    for _i in 0..bones { s.pulls.push(next_num(mut w)?.to_f32()) }
+    even_pulls(mut s)
+    for _i in 0..next_count(mut w)? {
+        let m: Vec<f32> = []
+        for _k in 0..s.points() { put3(mut m, next_v3(mut w)?); put3(mut m, v3(0.0, 0.0, 0.0)) }
+        s.morphs.push(m)
+    }
+    turn_morphs(mut s)
     s
 }
 
@@ -176,7 +202,10 @@ priv fn stl_face(mut s: Solid, normal: V3, a: V3, b: V3, c: V3) {
 
 /// The words of a line, however many spaces or tabs are between them.
 priv fn line_words(line: str) -> Vec<str> { let out: Vec<str> = []; for w in line.replace("\t", " ").trim().split(" ") { if w.len() > 0 { out.push(w.clone()) } }; out }
-priv fn plain_num(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }
+priv fn plain_num(s: str) -> f64 { let v = std.num.parse_f64(s) ?? 0.0; if v.is_finite() { v } else { 0.0 } }
+
+/// More corners than any shape that can be drawn. A face takes two letters for each, and 100 bytes of memory.
+priv const OBJ_CORNERS: u64 = 30_000_000
 
 /// Wavefront OBJ: places, texture places, normals and faces with any number of corners. Materials are left out.
 priv fn solid_obj(d: Vec<u8>, file: str) -> Solid fails { SceneError } {
@@ -203,6 +232,7 @@ priv fn solid_obj(d: Vec<u8>, file: str) -> Solid fails { SceneError } {
                     let p = obj_index(part[0], at.len()) ?? { fail SceneError { message: "$file has a face with the unknown point ${part[0]}" } }
                     let t: Option<u64> = if part.len() > 1 { obj_index(part[1], uv.len()) } else { .None }
                     let n: Option<u64> = if part.len() > 2 { obj_index(part[2], way.len()) } else { .None }
+                    if (t is .None && part.len() > 1 && part[1] != "") || (n is .None && part.len() > 2 && part[2] != "") { fail SceneError { message: "$file has a face whose corner $name is not in the file" } }
                     if n is .None { bare = true }
                     let place = if t is .Some(i) { uv[i] } else { v3(0.0, 0.0, 0.0) }
                     face.push(s.points())
@@ -210,6 +240,7 @@ priv fn solid_obj(d: Vec<u8>, file: str) -> Solid fails { SceneError } {
                     corner(mut s, at[p], if n is .Some(i) { v3_unit(way[i], v3(0.0, 1.0, 0.0)) } else { v3(0.0, 1.0, 0.0) }, place.x, place.y)
                 }
                 if face.len() > 2 { for i in 1..face.len() - 1 { tri(mut s, face[0], face[i], face[i + 1]) } }
+                if s.corners.len() > OBJ_CORNERS || s.points() > OBJ_CORNERS { fail SceneError { message: "$file has more than ${OBJ_CORNERS / 3} triangles, which is more than can be drawn" } }
             }
             _ => {}
         }
@@ -221,7 +252,7 @@ priv fn solid_obj(d: Vec<u8>, file: str) -> Solid fails { SceneError } {
 priv fn obj_index(s: str, n: u64) -> Option<u64> {
     let i = std.num.parse_i64(s) catch { _ => { return .None } }
     if i > 0 && i.to_u64() <= n { return .Some(i.to_u64() - 1) }
-    if i < 0 && (-i).to_u64() <= n { return .Some(n - (-i).to_u64()) }
+    if i < 0 && n.to_i64() + i >= 0 { return .Some((n.to_i64() + i).to_u64()) }
     .None
 }
 
@@ -236,6 +267,7 @@ priv fn load_texture(key: u64, text: str, dir: str, lend: str -> Result<Option<F
     }
     let name = next_text(mut w)?
     if kind == "panorama" { return keep_panorama(key, three_read(dir, name)?, name)? }
+    if name.starts_with("bf-pixels:") { let (w, h, pixels) = pixels_of(name)?; return keep_texture(key, w, h, color, pixels)? }
     if name.contains("#t=") {
         let got = match lend(name) { .Ok(f) => f, .Err(message) => { fail SceneError { message } } }
         let .Some(f) = got else { fail SceneError { message: "The film ${name.split("#t=")[0]} has no frame at this time to put on a 3D surface" } }
@@ -248,7 +280,7 @@ priv fn load_texture(key: u64, text: str, dir: str, lend: str -> Result<Option<F
     }
     let data = three_read(dir, name)?
     if is_drawing(data) { let (w, h) = drawing_size(data); return keep_texture(key, w, h, color, drawn_pixels(std.text.from_utf8_lossy(data.view_of()), w, h, dir)?)? }
-    let im = image.decode(data, image.Caps { max_pixels: 100_000_000 }) catch { _ => { fail SceneError { message: "$name is not a picture that can be read" } } }
+    let im = decoded_picture(data, 100_000_000) catch { _ => { fail SceneError { message: "$name is not a picture that can be read" } } }
     keep_texture(key, im.w.to_u64(), im.h.to_u64(), color, im.pixels)?
 }
 
@@ -265,6 +297,7 @@ priv fn drawn_pixels(markup: str, w: u64, h: u64, dir: str) -> Vec<u8> needs { s
     let tree = Tree.of_frame(doc)?
     let p = Painter.new(w, h) catch { _ => { fail SceneError { message: "A drawing on a 3D surface cannot be $w x $h pixels" } } }
     p.clear(0u32)
+    for name in tree.pictures() { if name.starts_with("bf-pixels:") { p.lend_picture(name, pixels_picture(name)?) } }
     load_pictures(tree, dir, mut p)?
     draw_tree(mut p, tree, fonts)
     p.flush()
@@ -288,7 +321,8 @@ priv fn keep_panorama(key: u64, d: Vec<u8>, name: str) needs { SceneSys } fails 
         if size.len() != 4 || size[0] != "-Y" || size[2] != "+X" { fail SceneError { message: bad } }
         h = std.num.parse_u64(size[1]) ?? 0
         w = std.num.parse_u64(size[3]) ?? 0
-        if w < 2 || h < 1 || w > 32768 || h > 32768 { fail SceneError { message: bad } }
+        // A packed line has at least 4 bytes, and 8 more for every 127 points.
+        if w < 2 || h < 1 || w > 32768 || h > 32768 || h * (4 + w / 127 * 8) > d.len() { fail SceneError { message: bad } }
         let (tw, th) = small_size(w, h)
         sums = Vec.filled<f64>(tw * th * 4, 0.0)
         let row = Vec.filled<u8>(w * 4, 0u8)
@@ -303,7 +337,7 @@ priv fn keep_panorama(key: u64, d: Vec<u8>, name: str) needs { SceneSys } fails 
         w = tw
         h = th
     } else {
-        let im = image.decode(d, image.Caps { max_pixels: 200_000_000 }) catch { _ => { fail SceneError { message: bad } } }
+        let im = decoded_picture(d, 200_000_000) catch { _ => { fail SceneError { message: bad } } }
         let light: Vec<f64> = []
         for i in 0u64..256 { let c = i.to_f64() / 255.0; light.push(if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }) }
         w = im.w.to_u64()

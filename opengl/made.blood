@@ -1,13 +1,19 @@
 /// Pictures computed while a frame is drawn. A scene shows one as an `<image>` whose address starts with
-/// `bf-shader:` or `bf-3d:`; the rest of the address says what to draw.
+/// `bf-shader:`, `bf-below:`, `bf-3d:` or `bf-pixels:`; the rest of the address says what to draw.
 namespace bloodyframes
 
 /// The picture `name` stands for, or nothing when it is an ordinary file.
 priv fn made_picture(name: str, m: Media, mut clips: Clips, mut p: Painter) -> Option<Picture> needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     if name.starts_with("bf-shader:") { return .Some(shader_layer(name[10..name.len()].clone(), m, mut clips, mut p)?) }
+    // It is drawn when all that lies below it is known.
+    if name.starts_with(BELOW) { return .Some(Picture { width: 0, height: 0, pixels: [] }) }
     if name.starts_with("bf-3d:") { return .Some(three_film(name[6..name.len()].clone(), m, mut clips)?) }
+    if name.starts_with("bf-pixels:") { return .Some(pixels_picture(name)?) }
     .None
 }
+
+/// Whether the graphics driver can draw shaders and 3D. When it cannot, the processor does.
+priv fn gl_there() -> bool needs { SceneSys } { SceneSys.made_there() != 0i32 }
 
 /// Runs the C side and gives the finished picture. `kind` is 0 for a shader and 1 for a 3D scene.
 priv fn made_by(kind: i32, spec: [u8], w: u64, h: u64) -> Picture needs { SceneSys } fails { SceneError } {

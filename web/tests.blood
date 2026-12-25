@@ -1,28 +1,200 @@
 namespace bloodyframes
 
-priv fn ask_of(head: str) -> Ask { read_ask("$head\r\n\r\n") ?? Ask { method: "", path: "", query: "", host: "", origin: "", page: false, keep: false } }
+priv const TEST_KEY: str = "0123abcd"
+
+priv fn ask_of(head: str) -> Ask { read_ask("$head\r\n\r\n") ?? Ask { method: "", path: "", query: "", host: "", origin: "", key: "", keep: false } }
+
+priv fn is_welcome(head: str) -> bool { welcome(ask_of(head), 4000u16, TEST_KEY) }
 
 test "only pages of this program are answered" {
     let own = ask_of("GET /frame?n=12&w=640 HTTP/1.1\r\nHost: 127.0.0.1:4000")
     assert own.path == "/frame"
+    own.key = TEST_KEY
     assert ask_number(own, "n", 0) == 12
     assert ask_number(own, "w", 0) == 640
     assert ask_number(own, "missing", 7) == 7
-    assert welcome(own, 4000u16)
-    assert !welcome(own, 4001u16)
-    assert !welcome(ask_of("GET / HTTP/1.1"), 4000u16)
-    assert !welcome(ask_of("GET / HTTP/1.1\r\nHost: evil.example:4000"), 4000u16)
-    assert !welcome(ask_of("GET / HTTP/1.1\r\nHost: 127.0.0.1:4000.evil.example"), 4000u16)
-    assert !welcome(ask_of("POST /still HTTP/1.1\r\nHost: localhost:4000\r\nOrigin: http://evil.example\r\nX-Bloodyframes: 1"), 4000u16)
-    assert !welcome(ask_of("POST /still HTTP/1.1\r\nHost: localhost:4000"), 4000u16)
-    assert welcome(ask_of("POST /still HTTP/1.1\r\nHost: localhost:4000\r\nOrigin: http://localhost:4000\r\nX-Bloodyframes: 1"), 4000u16)
+    assert welcome(own, 4000u16, TEST_KEY)
+    assert !welcome(own, 4001u16, TEST_KEY)
+    assert !is_welcome("GET / HTTP/1.1")
+    assert !is_welcome("GET / HTTP/1.1\r\nHost: evil.example:4000")
+    assert !is_welcome("GET / HTTP/1.1\r\nHost: 127.0.0.1:4000.evil.example")
+    assert !is_welcome("GET / HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nOrigin: null")
+    assert !is_welcome("GET / HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nOrigin: http://localhost:4000")
+    // At port 80 browsers do not name it.
+    assert welcome(ask_of("GET / HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost"), 80u16, TEST_KEY)
+    assert !welcome(ask_of("GET / HTTP/1.1\r\nHost: evil.example"), 80u16, TEST_KEY)
+}
+
+test "everything but the page itself needs its key" {
+    for open in ["/", "/style.css", "/app.js"] { assert is_welcome("GET $open HTTP/1.1\r\nHost: localhost:4000") }
+    for closed in ["/events?since=0", "/sound", "/frame?film=1&n=0", "/svg", "/notes", "/text?name=a.js", "/media", "/other"] {
+        assert !is_welcome("GET $closed HTTP/1.1\r\nHost: localhost:4000")
+        assert is_welcome("GET $closed HTTP/1.1\r\nHost: localhost:4000\r\nX-Bloodyframes: $TEST_KEY")
+    }
+    assert !is_welcome("POST / HTTP/1.1\r\nHost: localhost:4000")
+    let post = "POST /text?name=scene.blood HTTP/1.1\r\nHost: localhost:4000"
+    assert !is_welcome(post)
+    assert !is_welcome("$post\r\nX-Bloodyframes: ")
+    assert !is_welcome("$post\r\nX-Bloodyframes: 1")
+    assert !is_welcome("$post\r\nOrigin: http://evil.example\r\nX-Bloodyframes: $TEST_KEY")
+    assert is_welcome("$post\r\nX-Bloodyframes: $TEST_KEY")
+    assert is_welcome("$post\r\nOrigin: http://localhost:4000\r\nX-Bloodyframes: $TEST_KEY")
+    // Without a key of its own the program answers nobody.
+    assert !welcome(ask_of("$post\r\nX-Bloodyframes: "), 4000u16, "")
 }
 
 test "a request that could be read in two ways is refused" {
     assert read_ask("GET / HTTP/1.1\r\nHost: localhost:1\r\nHost: evil.example\r\n\r\n") is .None
-    assert read_ask("POST /still HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 5\r\n\r\n") is .None
+    assert read_ask("GET / HTTP/1.1\r\nHost: localhost:1\r\nOrigin: http://localhost:1\r\nOrigin: http://evil.example\r\n\r\n") is .None
+    assert read_ask("POST /text HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n") is .None
+    assert read_ask("POST /text HTTP/1.1\r\nHost: localhost:1\r\nTransfer-Encoding: chunked\r\n\r\n") is .None
+    for wrong in ["-1", "+5", "5, 5", "0x10", "", "99999999999", "4194305"] { assert read_ask("POST /text HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: $wrong\r\n\r\n") is .None }
+    assert read_ask("GET / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 5\r\n\r\n") is .None
     assert read_ask("GET http://evil.example/ HTTP/1.1\r\n\r\n") is .None
     assert read_ask("\r\n\r\n") is .None
+}
+
+priv fn heard(text: str) -> str {
+    let d = std.bytes.of_str(text)
+    match hear(d, 4000u16, TEST_KEY) { .Part => "part", .Broken => "broken", .Unwelcome => "unwelcome", .Whole { ask } => "whole ${ask.body}" }
+}
+
+test "a body is waited for, but only from somebody who may send one" {
+    let head = "POST /text HTTP/1.1\r\nHost: localhost:4000\r\nX-Bloodyframes: $TEST_KEY\r\nContent-Length: 6"
+    assert heard(head) == "part"
+    assert heard("$head\r\n\r\n") == "part"
+    assert heard("$head\r\n\r\nabc") == "part"
+    assert heard("$head\r\n\r\nabcäe") == "whole abcäe"
+    assert heard("$head\r\n\r\nabcdefGET / HTTP/1.1") == "broken"
+    assert heard("POST /text HTTP/1.1\r\nHost: localhost:4000\r\nContent-Length: 6\r\n\r\n") == "unwelcome"
+    assert heard("GET / HTTP/1.1\r\nHost: localhost:4000\r\n\r\n") == "whole "
+    assert heard(std.text.repeat("x", ASK_LIMIT + 1)) == "broken"
+}
+
+test "names in a request are read, and nothing is made of broken ones" {
+    let a = ask_of("GET /text?name=media%2Fmy%20voice.srt&b=%ff&c=%&d=1%2B1 HTTP/1.1")
+    assert ask_word(a, "name") == "media/my voice.srt"
+    assert ask_word(a, "b") == ""
+    assert ask_word(a, "c") == "%"
+    assert ask_word(a, "d") == "1+1"
+    assert ask_word(a, "missing") == ""
+}
+
+test "only texts of the film can be read and written" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer leave(move t)
+        let dir = t.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("$dir/film/media/cuts")?
+        std.sys.Fs.make_dir_all("$dir/film/other")?
+        for f in ["film/scene.blood", "film/part.blood", "film/notes.txt", "film/package.blood", "film/media/voice.srt", "film/media/cuts/deep.vtt", "film/media/logo.png", "film/media/tool.blood", "film/other/scene.blood", "secret.blood", "secret.txt"] { std.sys.write_text("$dir/$f", "text of $f")? }
+        let scene = "$dir/film/scene.blood"
+        let names = [x.name.clone() for x in web_texts(scene)]
+        assert names == ["scene.blood", "part.blood", "media/cuts/deep.vtt", "media/voice.srt"]
+        for good in names { assert web_text_path(scene, good) == "$dir/film/$good" }
+        let outside: Vec<str> = ["", ".", "..", "../secret.blood", "..\\secret.blood", "../secret.txt", "media/../../secret.txt", "media/../scene.blood", "./scene.blood", "/scene.blood", "$dir/secret.blood", scene.clone(), "C:/Windows/win.ini", "/etc/passwd", "notes.txt", "package.blood", "media/logo.png", "media/tool.blood", "media", "media/", "other/scene.blood", "scene.blood/", "scene.blood ", "scene.blood.", "scene.blood::$$DATA", "scene.blood:x", "SCENE~1.BLO", "scene.blood\0.txt", "media\\voice.srt", "file://$scene"]
+        for bad in outside {
+            assert web_text_path(scene, bad) == ""
+            assert web_read_text(scene, bad).status == 404
+            assert web_write_text(scene, bad, "", "changed").status == 404
+        }
+        assert std.sys.Fs.read_text("$dir/secret.blood")? == "text of secret.blood"
+    }
+}
+
+test "links lead nowhere" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/away/media")?
+        std.sys.Fs.make_dir_all("/film/media")?
+        for f in ["/away/secret.blood", "/away/media/secret.srt", "/film/scene.blood", "/film/media/own.srt"] { std.sys.write_text(f, "text")? }
+        std.sys.Fs.symlink("/away/secret.blood", "/film/linked.blood")?
+        std.sys.Fs.symlink("/away/media/secret.srt", "/film/media/linked.srt")?
+        std.sys.Fs.symlink("/away/media", "/film/media/folder")?
+        assert [x.name.clone() for x in web_texts("/film/scene.blood")] == ["scene.blood", "media/own.srt"]
+        // The media folder as a whole can be a link too. Its pictures are drawn then, but its texts are not the film's.
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.write_text("/other/scene.blood", "text")?
+        std.sys.Fs.symlink("/away/media", "/other/media")?
+        assert [x.name.clone() for x in web_texts("/other/scene.blood")] == ["scene.blood"]
+    }
+}
+
+test "a file that somebody else changed is not written over" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer leave(move t)
+        let scene = "${t.path().replace("\\", "/")}/scene.blood"
+        std.sys.write_text(scene, "one\r\n")?
+        let first = web_version(std.sys.Fs.read(scene)?)
+        assert web_write_text(scene, "scene.blood", "", "mine").status == 409
+        assert web_write_text(scene, "scene.blood", first, "two ä").status == 200
+        assert std.sys.Fs.read_text(scene)? == "two ä"
+        let second = web_version(std.sys.Fs.read(scene)?)
+        std.sys.write_text(scene, "theirs")?
+        let told = web_write_text(scene, "scene.blood", second, "three")
+        assert told.status == 409
+        assert (std.text.from_utf8(told.body)?).contains("\"text\":\"theirs\"")
+        assert std.sys.Fs.read_text(scene)? == "theirs"
+        // The same words twice are no quarrel.
+        assert web_write_text(scene, "scene.blood", second, "theirs").status == 200
+        assert web_write_text(scene, "scene.blood", web_version(std.sys.Fs.read(scene)?), "bad \0 text").status == 422
+        std.sys.Fs.write(scene, [255u8, 254u8, 0u8])?
+        assert web_read_text(scene, "scene.blood").status == 422
+        std.sys.write_text(scene, std.text.repeat("x", WEB_TEXT_LIMIT + 1))?
+        assert web_bytes(scene)? is .None && web_text_in(scene) is .None && web_texts_json(scene) == "[]"
+        assert (std.text.from_utf8(web_read_text(scene, "scene.blood").body)?).contains("larger than 2 MB")
+        assert web_write_text(scene, "scene.blood", "", "small").status == 422
+    }
+}
+
+test "names in a scene find the files they stand for" {
+    let one = web_pieces("shots/$$name-$${n + 1}.png")
+    assert one == ["shots/", "-", ".png"]
+    assert web_fits(one, "shots/team-3.png")
+    assert !web_fits(one, "shots/team.png") && !web_fits(one, "team-3.png") && !web_fits(one, "shots/-.jpg")
+    assert !web_fits(web_pieces("a$$n-$$m-b.png"), "a-b.png")
+    assert web_fits(web_pieces("logo.png"), "logo.png") && !web_fits(web_pieces("logo.png"), "a/logo.png")
+    let found = web_named("let a = \"logo.png\" // logo2.png\n\nbf.svg\"<image href='$${m.file}.jpg#t=2'/><text x='1'>see film.mp4</text>\"\nlet b = \"https://example.com/x.png\"\nlet c = \"1.5\"")
+    assert found.len() == 2
+    assert found[0].0 == ["logo.png"] && found[0].1 == 1
+    assert found[1].0 == ["", ".jpg"] && found[1].1 == 3
+    assert web_says("font-family='open mono, arial'", "open mono")
+    assert !web_says("let opening = reopen monotone", "open mono")
+}
+
+test "the media list says where files are named and what is missing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer leave(move t)
+        let dir = t.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("$dir/media/cuts")?
+        std.sys.write_text("$dir/scene.blood", "a(\"logo.svg\")\nb(\"cuts/$$n.mp4\", \"gone.wav\")\nc(\"gone.wav\")")?
+        std.sys.write_text("$dir/media/logo.svg", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'/>")?
+        std.sys.write_text("$dir/media/cuts/1.mp4", "no film")?
+        std.sys.write_text("$dir/media/list.json", "[\"logo.svg\"]")?
+        let said = std.text.from_utf8(web_shelf("$dir/scene.blood").body)?
+        assert said.contains("\"name\":\"cuts/1.mp4\",\"kind\":\"clip\",\"size\":7,")
+        assert said.contains("\"uses\":[[\"scene.blood\",2]]}")
+        assert said.contains("\"uses\":[[\"scene.blood\",1],[\"media/list.json\",1]]}")
+        assert said.contains("\"missing\":[{\"name\":\"gone.wav\",\"uses\":[[\"scene.blood\",2],[\"scene.blood\",3]]}]")
+        assert web_media_path("$dir/scene.blood", "cuts/1.mp4") == "$dir/media/cuts/1.mp4"
+        for bad in ["../scene.blood", "cuts", "cuts/../logo.svg", "$dir/media/logo.svg", ""] { assert web_media_path("$dir/scene.blood", bad) == "" }
+        let (wide, high) = picture_size(std.sys.Fs.read("$dir/media/logo.svg")?)
+        assert wide == 40.0 && high == 20.0
+    }
+}
+
+test "a comment from the page has something to say and stays inside the picture" {
+    let (info, _times) = small_film()
+    let .Ok(c) = web_note_of("{\"frame\":500,\"x\":-4,\"y\":70.6,\"marks\":\"box 1 2 30 40\\nline 1 1 2 2\\nrm -rf\",\"text\":\" too fast \"}", info) else { assert false; return }
+    assert c.frame == 89 && c.anchor == (0, 49) && c.marks.len() == 2 && c.text == "too fast"
+    // What is kept for the page is what was understood, and is read again as the same.
+    assert web_marks_text(c.marks) == "box 1 2 30 40\nline 1 1 2 2"
+    assert review_marks(web_marks_text(c.marks), info) == c.marks
+    assert web_note_of("{\"frame\":1,\"text\":\"  \"}", info) is .Err(_)
+    assert web_note_of("{\"frame\":1,\"marks\":\"line 1 2 3 4\"}", info) is .Ok(_)
+    assert web_note_of("frame=1", info) is .Err(_)
+    assert web_note_of("{\"frame\":1,\"text\":\"${std.text.repeat("x", WEB_NOTE_LIMIT + 1)}\"}", info) is .Err(_)
 }
 
 test "sound becomes 16-bit samples, clipped, silence exactly zero" {
@@ -39,5 +211,13 @@ test "sound becomes 16-bit samples, clipped, silence exactly zero" {
 test "progress is found in what render says" {
     assert last_percent("") == 0
     assert last_percent("10% done, about 9 s left\n40% done, about 5 s left\n") == 40
-    assert unprogressed("40% done, about 5 s left\nscene.blood, line 3: oops\n") == "scene.blood, line 3: oops"
+    assert unprogressed("warning: odd\n40% done, about 5 s left\nscene.blood, line 3: oops\n") == "scene.blood, line 3: oops"
+}
+
+test "a part marked in the preview is the same part of the film" {
+    let rates: Vec<u64> = [12, 24, 25, 30, 60]
+    let frames: Vec<u64> = [1, 7, 100, 3599, 99999]
+    for fps in rates { for n in frames { assert SceneTimeline { fps, frames: 100000, scenes: [] }.frame_at(web_seconds(n, fps))? == n } }
+    // Twelve frames a second to look at, thirty in the film.
+    assert SceneTimeline { fps: 30, frames: 300, scenes: [] }.frames_in("${web_seconds(24, 12)}..${web_seconds(60, 12)}")? == (60, 150)
 }

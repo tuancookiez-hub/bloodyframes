@@ -1,0 +1,56 @@
+/// The fonts of an export. Those for emoji and Chinese take over 10 MB each, so all workers read one set together.
+namespace bloodyframes
+
+/// What a worker has of its own: nothing, until it asks for something that is not in the set. From then on a copy with it.
+pub struct OwnFonts { apart: bool = false, fonts: Fonts = Fonts { list: [] } }
+
+pub fn OwnFonts.part(mut o: OwnFonts, shared: Fonts) {
+    o.fonts = shared.clone()
+    o.apart = true
+}
+
+/// `scene_answer` for a worker.
+pub fn OwnFonts.answer(mut o: OwnFonts, shared: Fonts, m: Media, kind: str, args: str) -> Result<str, str> needs { SceneSys, std.sys.Fs, std.sys.Process } {
+    if !o.apart && kind == "text" {
+        if shared.answer_ready(args) is .Some(text) { return .Ok(text) }
+        o.part(shared)
+    }
+    if !o.apart && kind == "captions" {
+        let said = captions_answer(m, args, { st, text => if shared.ready_text(st, text) { .Some(shared.measure(st, text, false)) } else { .None } }) catch { SceneError { message } => { return .Err(message) } }
+        if said is .Some(text) { return .Ok(text) }
+        o.part(shared)
+    }
+    scene_answer(mut o.fonts, m, kind, args)
+}
+
+/// The markup of a frame for whoever only reads it: what it needs may not be open.
+pub fn OwnFonts.glance(mut o: OwnFonts, shared: Fonts, id: u64, index: u64, m: Media) -> str needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    scene_frame_with(id, index, { kind, args => o.answer(shared, m, kind, args) })?
+}
+
+/// `scene_markup` for a worker.
+pub fn OwnFonts.markup(mut o: OwnFonts, shared: Fonts, id: u64, index: u64, m: Media) -> str needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let doc = o.glance(shared, id, index, m)?
+    if !o.apart && !shared.ready(doc) { o.part(shared) }
+    if o.apart { o.fonts.prepare(doc) }
+    doc
+}
+
+/// Parts of a film without scenes, for `open_fonts`.
+priv const LOOKS: u64 = 8
+
+/// Opens what the middle and the end of each scene need, which is nearly always all. What goes wrong here goes wrong again for
+/// a worker, who says so.
+priv fn open_fonts(e: Export, scene: str, mut fonts: Fonts, m: Media) needs { SceneSys, std.sys.Fs, std.sys.Process } {
+    let id = scene_open() catch { _ => { return } }
+    defer scene_close(id)
+    let _ = scene_load(id, scene, mut fonts, m) catch { _ => { return } }
+    let times = scene_timeline_with(id, { kind, args => scene_answer(mut fonts, m, kind, args) }) catch { _ => { return } }
+    let parts: Vec<(u64, u64)> = [(s.start, s.end) for s in times.scenes]
+    if parts.len() == 0 { for i in 0..LOOKS { parts.push((e.first + e.frames * i / LOOKS, e.first + e.frames * (i + 1) / LOOKS)) } }
+    for (start, end) in parts {
+        let (from, to) = (std.num.max(start, e.first), std.num.min(end, e.first + e.frames))
+        if from >= to { continue }
+        for n in [(from + to) / 2, to - 1] { let _ = scene_markup(id, n, mut fonts, m) catch { _ => { return } } }
+    }
+}

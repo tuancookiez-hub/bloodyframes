@@ -1,0 +1,56 @@
+/// What `render` makes of its options and of those that a film has in its own code.
+namespace bloodyframes
+
+priv fn planned(line: str) -> Plan fails { SceneError } { plan_of(Args.parse(line.split(" "))?, "a/film/scene.blood")? }
+
+test "the options of render become a plan" {
+    let p = planned("film")?
+    assert p.out == "film.mp4" && p.kind == "h264" && p.card == "auto" && p.codec == "" && !p.unusual
+    assert planned("film --codec prores")?.out == "film.mov" && planned("film --codec vp9")?.out == "film.webm" && planned("film x.gif")?.kind == ""
+    // An encoder on a card by FFmpeg's name, one that only FFmpeg has, and the processor.
+    let card = planned("film --encoder hevc_nvenc")?
+    assert card.kind == "hevc" && card.card == "nvenc" && card.codec == "libx265"
+    let own = planned("film x.mkv --encoder libaom-av1")?
+    assert own.codec == "libaom-av1" && own.card == "" && own.kind == "" && own.unusual
+    assert planned("film --encoder processor")?.card == "" && planned("film --preset slow")?.card == "" && planned("film --crf 20")?.card == "auto"
+    assert planned("film --set tune=grain --set=-maxrate=4M")?.options == ["-tune", "grain", "-maxrate", "4M"]
+    assert planned("film x.avi")?.unusual && !planned("film x.ts")?.unusual && ending_of("a.b\\film") == "" && ending_of("a.b/x.MP4") == "mp4"
+    for line in ["film --crf 99", "film --encoder amf --crf 20", "film x.webm --encoder nvenc", "film x.gif --codec h265", "film x.png --encoder libx265", "film --set tune", "film --with title"] {
+        assert (try { planned(line)?; "" } catch { SceneError { message } => message }) != ""
+    }
+}
+
+test "the command line wins over what the film says itself" {
+    let export: Vec<Wish> = [Wish { name: w.0.clone(), value: w.1.clone() } for w in [("out", "own.mkv"), ("codec", "h265"), ("crf", "24"), ("preset", "fast"), ("set", "tune=grain"), ("colors", "bt709")]]
+    let info = SceneInfo { width: 64, height: 36, fps: 30, frames: 30, background: "", export }
+    let a = with_own(Args.parse(["film", "--crf", "30", "--set", "aq-mode=2"])?, info, "film/scene.blood")
+    assert a.get("crf", "") == "30" && a.get("codec", "") == "h265" && a.get("preset", "") == "fast" && a.get("out", "") == "own.mkv"
+    // The last one counts for FFmpeg.
+    assert a.all("set") == ["tune=grain", "aq-mode=2"]
+    // What was meant for another encoder goes with it.
+    let b = with_own(Args.parse(["film", "other.mp4", "--codec", "h264"])?, info, "film/scene.blood")
+    assert !b.has("crf") && !b.has("preset") && !b.has("set") && b.get("colors", "") == "bt709"
+    assert plan_of(b, "film/scene.blood")?.out == "other.mp4" && film_file(info, "film/scene.blood") == "own.mkv"
+}
+
+test "a film's own settings are for its own kind of file" {
+    for (line, out, kept) in [("codec=h265 crf=24", "x.mov", "h265 24 no"), ("codec=h265 crf=24", "x.gif", "- - no"), ("codec=h265 crf=24", "x.avi", "- - no"), ("codec=prores alpha=yes", "x.mov", "prores - yes"), ("codec=prores alpha=yes", "x.mp4", "- - no"), ("out=a.webm alpha=yes crf=30", "x.webp", "- - yes")] {
+        let export: Vec<Wish> = [Wish { name: attr_of(w).name.clone(), value: attr_of(w).value.clone() } for w in line.split(" ")]
+        let info = SceneInfo { width: 64, height: 36, fps: 30, frames: 30, background: "", export }
+        let a = with_own(Args { words: ["film", out.clone()] }, info, "film/scene.blood")
+        assert "${a.get("codec", "-")} ${a.get("crf", "-")} ${if a.has("alpha") { "yes" } else { "no" }}" == kept
+        assert plan_of(a, "film/scene.blood")?.out == out
+    }
+}
+
+test "options of a film are found in its code, and others are refused" {
+    let parts: Vec<(str, str)> = [("bf_kit_ask.blood", "bf.option(\"kit\", 1)"), ("scene.blood", "let a = bf.option(\"title\", \"x\")\nlet b: f64 = bf.option<f64>( \"size\", 2.0)")]
+    let names = option_names(parts) ?? []
+    assert names == ["title", "size"]
+    assert unasked([attr_of("title=a")], .Some(names.clone())) == "" && unasked([attr_of("titel=a")], .Some(names)) == "The film has no option titel. It has title, size"
+    // Which names a loop makes nobody knows before.
+    parts.push(("more.blood", "bf.option(\"part-$$n\", \"\")"))
+    assert option_names(parts).is_none()
+    let c = Compiling { with: [attr_of("title=one"), attr_of("title=two=2"), attr_of("empty=")] }
+    assert c.option("title") == "=two=2" && c.option("empty") == "=" && c.option("other") == ""
+}

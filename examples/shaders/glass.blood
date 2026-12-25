@@ -1,0 +1,47 @@
+/// Shaders that change what is drawn below them: a lake that mirrors the evening, a pane of frosted glass and a magnifying glass.
+namespace glass
+
+const SHORE: f64 = 730.0
+
+pub fn film() -> bf.Film { bf.Film { seconds: 8.0, background: "#1b1440" } }
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let t = f.seconds
+    let sun = f.move_to(0.0, 8.0, 560.0, 640.0, .Linear)
+    // Three drops fall into it, after 0.6, 2.4 and 4.2 seconds.
+    let lake = bf.Shader { file: "water.glsl", y: SHORE, height: 1080.0 - SHORE }
+        .numbers("drops", [420.0, 190.0, t - 0.6, 1010.0, 250.0, t - 2.4, 1500.0, 150.0, t - 4.2])
+    let pane = bf.Glass { x: f.move_to(0.0, 8.0, 250.0, 330.0, .Linear), y: 330.0, width: 620.0, height: 320.0, radius: 44.0 }
+    let lens = bf.Glass { x: f.move_to(0.0, 8.0, 1080.0, 1420.0), y: 190.0 + 30.0 * (t * 0.9).sin(), width: 300.0, height: 300.0, radius: 150.0, blur: 0.0, zoom: 1.7, bevel: 60.0, tint: bf.TRANSPARENT }
+    bf.svg"""
+    <defs>
+        <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#1b1440"/><stop offset="0.5" stop-color="#7a2f6f"/><stop offset="0.85" stop-color="#ff7a59"/><stop offset="1" stop-color="#ffc27a"/></linearGradient>
+        <radialGradient id="glow"><stop stop-color="#fff3c9"/><stop offset="0.25" stop-color="#ffd08a" stop-opacity="0.55"/><stop offset="1" stop-color="#ff9a5a" stop-opacity="0"/></radialGradient>
+    </defs>
+    <rect width="1920" height="$SHORE" fill="url(#sky)"/>
+    <circle cx="1230" cy="$sun" r="420" fill="url(#glow)"/>
+    <circle cx="1230" cy="$sun" r="96" fill="#fff0c4"/>
+    <text x="960" y="430" text-anchor="middle" font-family="Georgia" font-weight="700" font-size="300" letter-spacing="6" fill="#ffe7cf">Evening</text>
+    ${hills(560.0, 90.0, 0.0031, t * 4.0, "#5b2a63")}
+    ${hills(630.0, 70.0, 0.0047, 300.0 + t * 9.0, "#371c4e")}
+    ${hills(690.0, 42.0, 0.0083, 900.0 + t * 16.0, "#1a1033")}
+    ${lens.draw(f)}
+    ${pane.draw(f)}
+    <g font-family="Segoe UI" fill="#fff" transform="translate(${pane.x + 48.0} ${pane.y})">
+        <text y="226" font-size="96" font-weight="300">21°</text>
+        <text y="284" font-size="30" opacity="0.85">Clear until midnight, no wind</text>
+    </g>
+    ${lake.image(f)}
+    """
+}
+
+/// A row of hills around the height `y`.
+fn hills(y: f64, high: f64, wide: f64, shift: f64, color: str) -> bf.Svg {
+    let line = "M0 $SHORE"
+    for n in 0..97 {
+        let x = n.to_f64() * 20.0
+        let q = (x + shift) * wide
+        line.push("L$x ${bf.fixed(y - high * (0.6 * q.sin() + 0.3 * (q * 2.3 + 1.0).sin() + 0.12 * (q * 5.1).sin()), 2)}")
+    }
+    bf.svg"<path d='${line}L1920 ${SHORE}Z' fill='$color'/>"
+}

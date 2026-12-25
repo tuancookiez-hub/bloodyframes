@@ -1,0 +1,85 @@
+/// `captions`: what a film says and when, and caption files of every kind turned into the JSON that people can change.
+namespace bloodyframes
+
+/// `captions SCENE [OUT.json]`. A caption file can stand in the place of SCENE.
+priv fn print_captions(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, SceneError } {
+    if a.words.len() == 0 { fail SceneError { message: "Which scene or caption file? captions SCENE [OUT.json]" } }
+    let (_, out) = after_scene(a, "captions", ["json"], false)?
+    let given = a.words[0].replace("\\", "/")
+    let kinds: Vec<str> = ["srt", "vtt", "json"]
+    let tracks: Vec<(str, CaptionTrack)> = if kinds.contains(ending_of(given)) { [(given, captions_in(given)?)] } else { captions_shown(a)? }
+    if out != "" {
+        if tracks.len() != 1 { fail SceneError { message: if tracks.len() == 0 { "There are no captions in this film" } else { "This film has ${tracks.len()} captions, and $out can hold one of them: captions FILE $out, with FILE one of ${std.text.join([t.0.clone() for t in tracks], ", ")}" } } }
+        make_folder_for(out)?
+        std.sys.write_text(out, "${captions_json(tracks[0].1, true)}\n")?
+    }
+    let (list, text): (Vec<str>, str) = ([], "")
+    for (file, track) in tracks {
+        let name = if file == "" { "made in the scene" } else { file }
+        list.push("{\"file\":${if file == "" { "null" } else { std.json.encode(file) }},${captions_json(track, false)[1..]}")
+        text.push("$name: ${track.cues.len()} captions\n")
+        for c in track.cues { text.push("  ${seconds_text(c.start)}..${seconds_text(c.end)}  ${if c.speaker == "" { "" } else { "${c.speaker}: " }}${caption_phrase(c)}\n") }
+    }
+    let saved = if out == "" { "" } else { ",\"out\":${std.json.encode(out)}" }
+    std.sys.Stdio.write_out(if a.has("json") { "{\"captions\":[${std.text.join(list, ",")}]$saved}\n" } else if out != "" { "$out: ${tracks[0].1.cues.len()} captions\n" } else if text == "" { "There are no captions in this film\n" } else { text })?
+}
+
+/// Reads one caption file, wherever it is.
+priv fn captions_in(file: str) -> CaptionTrack needs { std.sys.Fs } fails { SceneError } {
+    let text = std.sys.Fs.read_text(file) catch {
+        std.Malformed { .. } => { fail SceneError { message: "$file is not text in UTF-8" } }
+        std.sys.IoError { kind, path } => { fail SceneError { message: io_told(kind, path) } }
+    }
+    let name = file[folder_of(file).len()..file.len()].clone()
+    read_captions(text, name, CaptionGrouping { max_words: 7, max_chars: 42, max_gap: 0.6, max_seconds: 5.0, hold: 0.0 }, false) catch { SceneError { message } => {
+        // The reader names files as scenes do.
+        let mark = " (media/$name:"
+        let at = message.rfind(mark) ?? { fail SceneError { message: message.replace("media/$name", file) } }
+        fail SceneError { message: "${message[0..at]}\nat $file:${leading_number(message[at + mark.len()..message.len()])}" }
+    } }
+}
+
+/// The captions that the frames of a film ask for, each with its file, or nothing for those that the scene makes.
+priv fn captions_shown(a: Args) -> Vec<(str, CaptionTrack)> needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, SceneError } {
+    let path = scene_path(a, "captions SCENE [OUT.json]")?
+    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(a, true))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let every = std.num.max(r.info.fps / 4, 1)
+    let (out, seen): (Vec<(str, CaptionTrack)>, Set<str>) = ([], Set.new())
+    for f in 0..r.info.frames {
+        if f % every != 0 && !sight_begins(r.times, f) { continue }
+        let _ = scene_markup(r.id, f, mut fonts, m) catch { SceneError { message } => { fail scene_mistake(message, r.files, path, .Some(f)) } }
+        // The first line of what was asked is the file.
+        m.captions.with { mut shelf => for t in shelf.tracks { if seen.insert(t.0.clone()) { out.push((t.0.split("\n")[0].clone(), t.1.clone())) } } }
+    }
+    scene_close(r.id)
+    out
+}
+
+priv fn caption_phrase(c: CaptionCue) -> str {
+    let out = c.text.replace("\n", " / ")
+    for i in 0..c.words.len() { if i > 0 && c.words[i].space_before { out.push(" ") }; out.push(c.words[i].text) }
+    out
+}
+
+/// A track as the reader takes it again, without what is empty. `wide` puts every word on a line of its own.
+priv fn captions_json(t: CaptionTrack, wide: bool) -> str {
+    let (line, inner) = if wide { ("\n  ", "\n    ") } else { ("", "") }
+    let cues: Vec<str> = []
+    for c in t.cues {
+        let words = ["$inner{\"text\":${std.json.encode(w.text)},\"start\":${timeline_number(w.start)},\"end\":${timeline_number(w.end)}${if w.space_before { "" } else { ",\"space_before\":false" }}${caption_more(w.id, "", w.metadata)}}" for w in c.words]
+        let said = if words.len() == 0 { "\"text\":${std.json.encode(c.text)}" } else { "\"words\":[${std.text.join(words, ",")}$line]" }
+        cues.push("$line{\"start\":${timeline_number(c.start)},\"end\":${timeline_number(c.end)}${caption_more(c.id, c.speaker, c.metadata)},$said}")
+    }
+    "{\"cues\":[${std.text.join(cues, ",")}${if wide { "\n" } else { "" }}]}"
+}
+
+priv fn caption_more(id: str, speaker: str, metadata: str) -> str {
+    let out = ""
+    if id != "" { out.push(",\"id\":${std.json.encode(id)}") }
+    if speaker != "" { out.push(",\"speaker\":${std.json.encode(speaker)}") }
+    if metadata != "{}" && metadata != "" { out.push(",\"metadata\":$metadata") }
+    out
+}

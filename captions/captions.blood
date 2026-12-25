@@ -8,7 +8,7 @@ priv struct CaptionAsk { want: str, file: str, source: str, made: bool = false, 
 
 /// All that decides where words go. `width` and `height` are the room for the text itself. `single`: one word at a time.
 @derive(std.Json)
-priv struct CaptionLook { width: f64, height: f64, family: str, size: f64, weight: u64, italic: bool, spacing: f64, line_height: f64, single: bool }
+priv struct CaptionLook { width: f64, height: f64, family: str, size: f64, weight: u64, italic: bool, spacing: f64, stretch: f64 = 100.0, axes: str = "", features: str = "", line_height: f64, single: bool }
 
 /// A word of a cue and its place, seen from the corner of the cue. `said` is its number among the timed words.
 priv struct CaptionPlaced { text: str, x: f64, y: f64, width: f64, said: Option<u64> }
@@ -24,34 +24,33 @@ priv struct CaptionShelf { tracks: Vec<(str, CaptionTrack)>, places: Vec<(str, V
 /// Enough for all captions of a scene. More come together only when a scene changes their size in every frame.
 priv const CAPTIONS_KEPT: u64 = 24
 
-priv fn captions_answer(mut fonts: Fonts, m: Media, question: str) -> str needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+/// `wide` measures a text. When it cannot, and it is needed, there is no answer.
+priv fn captions_answer(m: Media, question: str, wide: (TextStyle, str) -> Option<f64>) -> Option<str> needs { std.sys.Fs } fails { SceneError } {
     let q = std.json.decode<CaptionAsk>(question) catch { _ => { fail SceneError { message: "This question about captions cannot be read: $question" } } }
     let from = "${q.file}\n${q.made} ${std.json.encode(q.grouping)}\n${q.source}"
     m.captions.with { mut shelf =>
         let known: Option<u64> = .None
         for i in 0..shelf.tracks.len() { if shelf.tracks[i].0 == from { known = .Some(i) } }
         if known is .None {
-            let text = if q.file == "" { q.source.clone() } else {
-                match scene_answer(mut fonts, m, "read", q.file) { .Ok(text) => text, .Err(message) => { fail SceneError { message } } }
-            }
+            let text = if q.file == "" { q.source.clone() } else { media_text(m, q.file)? }
             let fresh = read_captions(text, q.file, q.grouping, q.made)?
             if shelf.tracks.len() >= CAPTIONS_KEPT { let _ = shelf.tracks.remove(0) ?? ("", CaptionTrack { cues: [] }) }
             shelf.tracks.push((from.clone(), move fresh))
         }
         let track: view CaptionTrack = shelf.tracks[known ?? shelf.tracks.len() - 1].1
-        let .Some(look) = q.look else { return std.json.encode(track) }
+        let .Some(look) = q.look else { return .Some(std.json.encode(track)) }
         let now = captions_active(track, q.at)
-        if now.len() == 0 { return "[]" }
+        if now.len() == 0 { return .Some("[]") }
         let key = "${std.json.encode(look)}\n$from"
         let laid: Option<u64> = .None
         for i in 0..shelf.places.len() { if shelf.places[i].0 == key { laid = .Some(i) } }
         if laid is .None {
-            let st = TextStyle { family: look.family.clone(), size: look.size, weight: std.num.clamp(look.weight, 1, 1000), italic: look.italic, spacing: look.spacing }
-            let fresh = place_captions(track, q.file, look, { text => fonts.prepare_text(st, text); fonts.measure(st, text, false) })?
+            let st = TextStyle { family: look.family.clone(), size: look.size, weight: std.num.clamp(look.weight, 1, 1000), italic: look.italic, spacing: look.spacing, stretch: look.stretch, axes: settings_of(look.axes), features: settings_of(look.features) }
+            let .Some(fresh) = place_captions(track, q.file, look, { text => wide(st, text) })? else { return .None }
             if shelf.places.len() >= CAPTIONS_KEPT { let _ = shelf.places.remove(0) ?? ("", []) }
             shelf.places.push((key, move fresh))
         }
-        std.json.encode(captions_at(track, q.file, shelf.places[laid ?? shelf.places.len() - 1].1, look, now, q.at, q.x, q.y)?)
+        .Some(std.json.encode(captions_at(track, q.file, shelf.places[laid ?? shelf.places.len() - 1].1, look, now, q.at, q.x, q.y)?))
     }
 }
 
@@ -65,11 +64,13 @@ priv fn captions_active(t: CaptionTrack, seconds: f64) -> Vec<u64> {
 /// Whether only the word being said is shown. A cue without word times is always shown whole.
 priv fn caption_single(look: CaptionLook, cue: CaptionCue) -> bool { look.single && cue.words.len() > 0 }
 
-/// Places every word of the track once, so that nothing moves when another word is being said. Lines are centred.
-priv fn place_captions(t: CaptionTrack, file: str, look: CaptionLook, wide: (str) -> f64) -> Vec<CaptionPlaces> fails { SceneError } {
+/// Places every word of the track once, so that nothing moves when another word is being said. Lines are centred. `None` when
+/// `wide` cannot measure.
+priv fn place_captions(t: CaptionTrack, file: str, look: CaptionLook, wide: (str) -> Option<f64>) -> Option<Vec<CaptionPlaces>> fails { SceneError } {
     if !(look.size > 0.0) || !(look.line_height >= 1.0) { fail SceneError { message: "Captions: the font size must be above 0 and the line height at least 1" } }
     if !(look.width > 0.0 && look.height > 0.0) { fail SceneError { message: "Captions: the rectangle has no room for text" } }
-    let (space, high) = (wide(" "), look.size * look.line_height)
+    let .Some(space) = wide(" ") else { return .None }
+    let high = look.size * look.line_height
     let widths: Map<str, f64> = Map.new()
     let out: Vec<CaptionPlaces> = []
     for n in 0..t.cues.len() {
@@ -90,7 +91,11 @@ priv fn place_captions(t: CaptionTrack, file: str, look: CaptionLook, wide: (str
         for i in 0..tokens.len() {
             let text = tokens[i].0.clone()
             let width = widths.lookup(text) ?? -1.0
-            if width < 0.0 { width = wide(text); widths.insert(text.clone(), width) }
+            if width < 0.0 {
+                let .Some(measured) = wide(text) else { return .None }
+                width = measured
+                widths.insert(text.clone(), width)
+            }
             if width > look.width { fail caption_wrong(file, "cues[$n]", "\"$text\" is ${width.ceil().to_u64()} wide and the captions have ${look.width.floor().to_u64()}. Make the rectangle wider or the font smaller") }
             let line = lines[lines.len() - 1]
             let empty = line.0 == words.len()
@@ -108,7 +113,7 @@ priv fn place_captions(t: CaptionTrack, file: str, look: CaptionLook, wide: (str
         }
         out.push(CaptionPlaces { height, words })
     }
-    out
+    .Some(out)
 }
 
 /// The words on screen at second `at`. The cues `now` stand on top of each other at the bottom of the room, which begins at `x`, `y`.

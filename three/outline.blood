@@ -240,21 +240,84 @@ pub fn solid_path(d: str, depth: f64, bevel: f64, steps: u64, scale: f64) -> Opt
     .Some(s)
 }
 
-/// `room` is 0 for text that starts at x = 0, 0.5 for centred and 1 for text that ends there. Fails with the first letter the
-/// font lacks.
-priv fn solid_text(font: Font, words: str, size: f64, depth: f64, bevel: f64, spacing: f64, room: f64) -> Solid fails { SceneError } {
-    let s = Solid {}
-    let pen = 0.0
-    let lines: Vec<Vec<Vec<V2>>> = []
-    for c in words.chars() {
-        let glyph = font.glyph(c.to_u64())
-        if glyph == 0 { let letter = std.text.from_scalar(c); fail SceneError { message: "The font has no letter \"$letter\"" } }
-        let path = svg.path_buf_new(32)
-        font.outline(glyph, size, pen, 0.0, mut path)
-        lines.push(outlines_of(path))
-        pen += font.advance(glyph) * size + spacing
+/// Letters are shaped at this size and scaled afterwards, because some fonts have other letters for small print.
+priv const LETTER: f64 = 100.0
+
+/// How words are set. `room` is 0 for lines that start at x = 0, 0.5 for centred ones and 1 for those that end there. `leading` is the way
+/// from line to line in sizes of the font.
+@derive(Copy)
+priv struct Setting { size: f64, spacing: f64, room: f64, leading: f64 }
+/// A glyph and where its origin is.
+@derive(Copy)
+priv struct GlyphPlace { id: u64, at: V2 }
+/// A letter with its accents. `order` counts the letters of its line as they are read.
+priv struct LetterPlace { glyphs: Vec<GlyphPlace>, text: str, order: u64, line: u64 }
+
+/// Where the letters of `words` are, spaces too, in the order they are read. The first line stands on y = 0. Fails with the first letter
+/// that the font lacks.
+priv fn letters_of(fonts: Fonts, words: str, how: Setting) -> Vec<LetterPlace> fails { SceneError } {
+    let out: Vec<LetterPlace> = []
+    if !(how.size > 0.0) { return out }
+    let k = how.size / LETTER
+    // Any spacing at all keeps letters such as f and i from being joined into one.
+    let style = TextStyle { family: "", size: LETTER, spacing: if how.spacing == 0.0 { 1e-9 } else { how.spacing / k } }
+    let line: u64 = 0
+    for text in words.replace("\r", "").split("\n") {
+        let glyphs = fonts.shape(style, text)
+        let wide = -how.spacing
+        for g in glyphs { wide += g.advance * k }
+        // Which letter each byte belongs to: accents go with what they are on.
+        let owner: Vec<u64> = []
+        let ends: Vec<u64> = []
+        while owner.len() < text.len() { let end = std.text.next_grapheme(text, owner.len()); while owner.len() < end { owner.push(ends.len()) }; ends.push(end) }
+        let row: Vec<LetterPlace> = []
+        for g in glyphs {
+            let order = owner[g.at]
+            let from = if order > 0 { ends[order - 1] } else { 0 }
+            let own = text[from..ends[order]].clone()
+            if g.id == 0 { fail SceneError { message: "The font has no letter \"$own\"" } }
+            let place = GlyphPlace { id: g.id, at: v2(g.x * k - wide * how.room, -g.y * k - line.to_f64() * how.leading * how.size) }
+            let n = row.len()
+            if n > 0 && row[n - 1].order == order { row[n - 1].glyphs.push(place) } else { row.push(LetterPlace { glyphs: [place], text: own, order, line }) }
+        }
+        row.sort_by { a, b => a.order.cmp(b.order) }
+        for l in move row { out.push(move l) }
+        line += 1
     }
-    let x = -(pen - spacing) * room
-    for letter in lines { for shape in shapes_in([scaled_line(c, 1.0, x, 0.0) for c in letter]) { thicken(mut s, shape, depth, bevel, 2) } }
+    out
+}
+
+/// The outlines of a glyph.
+priv fn glyph_lines(fonts: Fonts, g: GlyphPlace, size: f64) -> Vec<Vec<V2>> {
+    let path = svg.path_buf_new(32)
+    fonts.outline(TextStyle { family: "", size: LETTER }, Glyph { font: 0, id: g.id, at: 0, x: 0.0, y: 0.0, advance: 0.0 }, 0.0, 0.0, mut path)
+    [scaled_line(c, size / LETTER, g.at.x, g.at.y) for c in outlines_of(path)]
+}
+
+priv fn solid_glyphs(mut s: Solid, fonts: Fonts, glyphs: Vec<GlyphPlace>, size: f64, depth: f64, bevel: f64) {
+    for g in glyphs { for shape in shapes_in(glyph_lines(fonts, g, size)) { thicken(mut s, shape, depth, bevel, 2) } }
+}
+
+priv fn solid_text(fonts: Fonts, words: str, how: Setting, depth: f64, bevel: f64) -> Solid fails { SceneError } {
+    let s = Solid {}
+    for l in letters_of(fonts, words, how)? { solid_glyphs(mut s, fonts, l.glyphs, how.size, depth, bevel) }
     s
+}
+
+/// Every letter with something to see, as JSON: its middle, its glyphs seen from there, its text, and which word and line it is in.
+priv fn letters_told(fonts: Fonts, words: str, how: Setting) -> str fails { SceneError } {
+    let out: Vec<str> = []
+    let (word, line, gap): (u64, u64, bool) = (0, 0, false)
+    for l in letters_of(fonts, words, how)? {
+        let (low, high) = (v2(1e30, 1e30), v2(-1e30, -1e30))
+        for g in l.glyphs { for c in glyph_lines(fonts, g, how.size) { for p in c { low = v2(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y)); high = v2(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y)) } } }
+        if low.x > high.x { gap = true; continue }
+        if out.len() > 0 && (gap || l.line != line) { word += 1 }
+        gap = false
+        line = l.line
+        let middle = v2((low.x + high.x) * 0.5, (low.y + high.y) * 0.5)
+        let glyphs = [("${g.id},${g.at.x - middle.x},${g.at.y - middle.y}") for g in l.glyphs]
+        out.push("{\"x\":${middle.x},\"y\":${middle.y},\"glyphs\":[${std.text.join(glyphs, ",")}],\"text\":${std.json.encode(l.text)},\"word\":$word,\"line\":$line}")
+    }
+    "[${std.text.join(out, ",")}]"
 }

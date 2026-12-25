@@ -1,4 +1,4 @@
-/// The scene `new` writes.
+/// The films that `new` writes. They fit every size, and `--size`, `--fps` and `--title` replace the first line of `film` and the title.
 namespace bloodyframes
 
 priv const STARTER: str = r##"
@@ -9,14 +9,22 @@ pub fn film() -> bf.Film {
     bf.Film { width: 1920, height: 1080, fps: 30, seconds: 5.0, background: "#0a0a0a" }
 }
 
-pub fn draw(f: bf.Frame) -> bf.Svg {
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let title = "Hello, video"
+    // Everything is placed on a page whose short side is 1080, whatever the size of the film.
+    let scale = std.num.min(f.width, f.height).to_f64() / 1080.0
+    let (wide, high) = (f.width.to_f64() / scale - 320.0, f.height.to_f64() / scale)
+    // As large as fits.
+    let size = std.f64.min(170.0, 100.0 * wide / bf.Font { size: 100.0 }.width(title))
     // From second 0 to 0.8, from 0 to 240.
     let bar = f.move_to(0.0, 0.8, 0.0, 240.0, .EaseOut)
     bf.svg"""
-    <rect x="160" y="250" width="$bar" height="14" fill="#dc1f3a"/>
-    ${line(f, 0.2, 450.0, 170.0, "#e3e1dd", "Hello, video")}
-    ${line(f, 0.6, 560.0, 56.0, "#a8a195", "Change scene.blood and save it.")}
-    ${[dot(f, n) for n in 0..40]}
+    <g transform="scale($scale) translate(160 ${high * 0.23})">
+      <rect width="$bar" height="14" fill="#dc1f3a"/>
+      ${line(f, 0.2, 50.0 + size * 0.9, size, "#e3e1dd", title)}
+      ${line(f, 0.6, 160.0 + size * 0.9, 52.0, "#a8a195", "Change scene.blood and save it.")}
+      ${[dot(f, n, high * 0.54) for n in 0..(wide / 41.0).to_u64()]}
+    </g>
     """
 }
 
@@ -24,15 +32,135 @@ pub fn draw(f: bf.Frame) -> bf.Svg {
 fn line(f: bf.Frame, at: f64, y: f64, size: f64, fill: str, words: str) -> bf.Svg {
     let rise = f.move_to(at, at + 0.7, 60.0, 0.0, .EaseOut)
     let show = f.move_to(at, at + 0.5, 0.0, 1.0)
+    bf.svg"<text transform='translate(0 $rise)' opacity='$show' y='$y' font-size='$size' fill='$fill'>$words</text>"
+}
+
+fn dot(f: bf.Frame, n: u64, y: f64) -> bf.Svg {
+    let wave = (f.seconds * 2.0 + n.to_f64() * 0.35).sin()
+    bf.svg"<circle cx='${12 + n * 41}' cy='${y + wave * 26.0}' r='${7.0 + wave * 5.0}' fill='#dc1f3a'/>"
+}
+"##
+
+priv const STORY: str = r##"
+/// Three scenes with words and music. Save this file while `preview` is open and the picture follows, about two seconds later.
+namespace scene
+
+const RED: str = "#dc1f3a"
+const PAPER: str = "#f1eee8"
+const HEAD: bf.Font = bf.Font { size: 210.0, weight: 800, spacing: -6.0 }
+
+pub fn film() -> bf.Film {
+    bf.Film {
+        width: 1920, height: 1080, fps: 30, background: "#0a0a0a",
+        // With a voice: `bf.Track { file: "voice.wav", voice: true }`, and `duck: true` makes the music quieter under it.
+        audio: [bf.Track { file: "music.wav", fade_out: 1.0 }],
+        scenes: [
+            bf.Scene { name: "Title", seconds: 3.0 },
+            bf.Scene { name: "Numbers", seconds: 4.0, enter: .Slide(0.5, .Left) },
+            bf.Scene { name: "End", seconds: 3.0, enter: .Overlap(0.6) },
+        ],
+    }
+}
+
+/// The scene that `f` is in. While one comes in over another, this runs once for each of them.
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let p = page(f)
+    let scene = match f.scene { "Title" => title(f, p), "Numbers" => numbers(f, p), _ => ending(f, p) }
+    bf.svg"<g transform='scale(${p.scale})'>$scene</g>"
+}
+
+/// What stays over all scenes: the words from media/words.json as they are said, and a line that shows how far the film is.
+pub fn around(f: bf.Frame, scenes: bf.Svg) -> bf.Svg needs { bf.Renderer } {
+    let p = page(f)
+    let words = bf.Captions { file: "words.json", x: 120.0, y: p.high - 250.0, width: p.wide - 240.0, height: 170.0, font: bf.Font { size: 58.0, weight: 600 }, upcoming: "#ffffff66", active: "#ffffff", spoken: "#ffffff", outline: bf.Band {} }
     bf.svg"""
-    <g transform="translate(0 $rise)" opacity="$show">
-      <text x="160" y="$y" font-size="$size" fill="$fill">$words</text>
+    $scenes
+    <g transform="scale(${p.scale})">
+      ${words.draw(f)}
+      <rect y="${p.high - 10.0}" width="${p.wide * f.index.to_f64() / f.frames.to_f64()}" height="10" fill="$PAPER"/>
     </g>
     """
 }
 
-fn dot(f: bf.Frame, n: u64) -> bf.Svg {
-    let wave = (f.seconds * 2.0 + n.to_f64() * 0.35).sin()
-    bf.svg"<circle cx='${160 + n * 41}' cy='${820.0 + wave * 26.0}' r='${7.0 + wave * 5.0}' fill='#dc1f3a'/>"
+/// Everything is placed on a page whose short side is 1080, whatever the size of the film.
+struct Page { wide: f64, high: f64, scale: f64 }
+
+fn page(f: bf.Frame) -> Page {
+    let scale = std.num.min(f.width, f.height).to_f64() / 1080.0
+    Page { wide: f.width.to_f64() / scale, high: f.height.to_f64() / scale, scale }
 }
+
+/// `picture`, rising into place from second `at` on.
+fn rise(f: bf.Frame, at: f64, picture: bf.Svg) -> bf.Svg {
+    bf.svg"<g transform='translate(0 ${f.move_to(at, at + 0.7, 70.0, 0.0, .EaseOut)})' opacity='${f.move_to(at, at + 0.4, 0.0, 1.0)}'>$picture</g>"
+}
+
+fn title(f: bf.Frame, p: Page) -> bf.Svg needs { bf.Renderer } {
+    let sun = f.animate([bf.Step { at: 0.0, from: 120.0, to: 230.0, ease: .Spring { mass: 1.0, stiffness: 90.0, damping: 11.0 } }])
+    let words = HEAD.paragraph("Hello, video", p.wide - 240.0, x: 120.0, y: p.high * 0.52)
+    bf.svg"""
+    <circle cx="${p.wide - 290.0}" cy="${p.high * 0.27}" r="$sun" fill="$RED"/>
+    ${rise(f, 0.3, bf.svg"<text $HEAD fill='$PAPER'>$words</text>")}
+    """
+}
+
+fn numbers(f: bf.Frame, p: Page) -> bf.Svg {
+    let days: Vec<(str, f64)> = [("Mon", 24.0), ("Tue", 41.0), ("Wed", 58.0), ("Thu", 83.0)]
+    bf.svg"""
+    <rect width="${p.wide}" height="${p.high}" fill="#17130f"/>
+    ${rise(f, 0.3, bf.svg"<text x='120' y='210' font-size='84' font-weight='700' fill='$PAPER'>Numbers grow</text>")}
+    ${[bar(f, p, n, days[n]) for n in 0..days.len()]}
+    """
+}
+
+/// One of four bars. Each starts a little after the one before it.
+fn bar(f: bf.Frame, p: Page, n: u64, day: (str, f64)) -> bf.Svg {
+    let at = 0.5 + n.to_f64() * 0.15
+    let value = f.move_to(at, at + 0.9, 0.0, day.1, .EaseOut)
+    let (wide, high) = ((p.wide - 330.0) / 4.0, value * (p.high - 680.0) / 83.0)
+    bf.svg"""
+    <g transform="translate(${120.0 + n.to_f64() * (wide + 30.0)} ${p.high - 340.0})" font-size="44" text-anchor="middle">
+      <rect y="${-high}" width="$wide" height="$high" rx="12" fill="${if n == 3 { RED } else { "#4a433b" }}"/>
+      <text x="${wide / 2.0}" y="${-high - 22.0}" fill="$PAPER">${bf.fixed(value, 0)}</text>
+      <text x="${wide / 2.0}" y="62" fill="#a8a195">${day.0}</text>
+    </g>
+    """
+}
+
+/// Comes in as a circle that grows over the scene before it: `f.arrived` goes from 0 to 1.
+fn ending(f: bf.Frame, p: Page) -> bf.Svg needs { bf.Renderer } {
+    let far = std.f64.hypot(p.wide, p.high) / 2.0
+    let words = HEAD.paragraph("Now yours", p.wide - 240.0, x: 120.0, y: p.high * 0.47, align: .Center)
+    let lines = HEAD.lines("Now yours", p.wide - 240.0)
+    let below = p.high * 0.47 + lines[lines.len() - 1].dy + 130.0
+    bf.svg"""
+    <circle cx="${p.wide / 2.0}" cy="${p.high / 2.0}" r="${far * f.arrived * f.arrived}" fill="$RED"/>
+    ${rise(f, 0.4, bf.svg"<text $HEAD fill='$PAPER'>$words</text>")}
+    ${rise(f, 0.7, bf.svg"<text x='${p.wide / 2.0}' y='$below' text-anchor='middle' font-size='52' fill='$PAPER'>Change scene.blood and save it.</text>")}
+    """
+}
+"##
+
+/// Each word and when it is said, as programs that write down speech give it.
+priv const STORY_WORDS: str = r##"
+[
+  { "text": "A", "start": 0.6, "end": 0.75 },
+  { "text": "film", "start": 0.75, "end": 1.1 },
+  { "text": "is", "start": 1.1, "end": 1.25 },
+  { "text": "a", "start": 1.25, "end": 1.35 },
+  { "text": "few", "start": 1.35, "end": 1.65 },
+  { "text": "short", "start": 1.65, "end": 2.0 },
+  { "text": "scenes.", "start": 2.0, "end": 2.6 },
+  { "text": "Each", "start": 3.4, "end": 3.7 },
+  { "text": "bar", "start": 3.7, "end": 4.0 },
+  { "text": "starts", "start": 4.0, "end": 4.4 },
+  { "text": "a", "start": 4.4, "end": 4.5 },
+  { "text": "little", "start": 4.5, "end": 4.8 },
+  { "text": "later.", "start": 4.8, "end": 5.4 },
+  { "text": "Change", "start": 7.4, "end": 7.8 },
+  { "text": "a", "start": 7.8, "end": 7.9 },
+  { "text": "word,", "start": 7.9, "end": 8.3 },
+  { "text": "and", "start": 8.4, "end": 8.6 },
+  { "text": "watch.", "start": 8.6, "end": 9.2 }
+]
 "##

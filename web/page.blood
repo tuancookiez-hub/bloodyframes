@@ -6,10 +6,20 @@ priv const PAGE_HTML: str = r#"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
+<meta name="key" content="">
 <title>bloodyframes</title>
 <link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAF30lEQVR42sWXXYicVxnHf895z/vO9+zOJt2kdtNus23zISKWXEjQKJYIpSDohV4I0l5oQb0QkaYVqxdeaEW96I2tXgjeqIiteiEVq1g/ikhAbDFbu02yiSlJu8nuzvfO+55zHi9mZp1kNzuTGPCBgWGGc/7n/J//8z/PIwxCwQgEgIt7jpfSpH0IKzWvKh4VbiIiRCMRxelakpYWb3/rt+1rsWT0h7/f9e7pXVJ6TDGfcBrmrYgZBxIUdAh4nWM61WDFLAvhp1e0/a33nPvH+hBThl8W548eKKn8qhLZ+5rBk2pgZO9tQ4GKGCxCAJrqCcNbjYSAJGKomIimd6+3RT9yaPnlfykYUTDLd32gqriTZRMt1H2WIhLL1n22RE4Mv+mtcTJtcY8t8NH8DILg0S2LFRTVbCqKk1bwpwV7ZP7cSw0rEJY0O3GbjRfedmlmRJKxtKNUxPLt9pt8p3kBREADf04bPD11N34b3gQEkWTdZ9msTRZWXHZC4Am5uOd4qZ1vLSYSzaUaFDDjaI8RVkLG8dV/sqFKbiQFz9UO8N6kQks9ZnsSQyJGUvUXShvlQ6YTtw6DzKUaZBz46HUcSjQAcCNSaWnAIDuJx/SxZK4Ttw6bYJmJRWSc4EbpjxE2NOAHSwxCWz0HbYEjcZmmemQHCSloLCLBMmNvpK49Sg5DPXg+Wz9DK3gKYnAoVRPx3eo8VRNh6Bd5V8NYJZtJwQNQEENeDE82z7OYdShIhB/oQhVmTUyC8OveGq9kbfJixtJqJwXPi3DW9TjRXOZvaYuysZspsAhNdTzdvkhLPc91L1OLEl6YOczeKCZVvS4TE6fAIHyleZ6/9upUTXKV8AJKQSJ+1F3pUyqGaYnIiRD0FqRABjQ7FCTallYFasYiwJG4zI9rB9hlLBm6ow4mOoCiGOCx0h1UJcJt73Ss+ZT74zI/qd3HXJTQVR0LYCalv6WeY7kqx3JVuiMmIwON5BA+nJ/hmekFEumX5SSb35AGmsFzOWQIgg5YcCg1sfysdoD9Nk+qyob+16S4FQz0q8Dwht/g1axDXgxhQPvQhFaCoyiGrF+UTH6xCTUQI/zb92irx47czgA9VR5ZX+J77UtEQFmifrdxKxmIgBd669d2PBiEWIQeypeb53hodZGX0gYlMYQJmDDXAwwD63Uoe03MH9IGz3evUJRoc+OmOprqNs2oKpbXXJfPrJ9m2ffIMd4JzbWlxMByS2KoGUtNLC/26nyhcXZzwbDrebS4l48XdtPTMOygmBJLM2Q8v3GFkok23XJsFSiQDN71N1yXunpOZR1+n9b5Y6/R/18EQeiq48nKPh4vzdFWz0O5Gb7UOMvl4KhKRCwRv9xY5dPFPVgEh2KQbem2Q3AL1NXz+foZTmYtvCopAUGoSIQM7LCtnnttgUcKs7wZUjzKg/lp9tuDfK5+hleyNtPGsuS6PNt+i69X7qSNJ1Ols83raIedbUkifrGxyp96a1RMghHw2u/vGsFd5ctfLL2DokTU1REjrAbH3VGen9cO8vD6En9JG5TF8kznEmvqyCMcy03xvqRC95qHyY76/Zo67EBkHjiaVJmPctxmYjbo5/n9yRQP5KZoqN80GztwyqIYnp1a4GNrr7HseiQi/LDzNgTHi2md3+1651YGjGM1i4IaieSSz3DBUYxyfH96Pw8k0wj9vr1/SCHTQFPDlnxahI4GZk3M18r7+OT66+Sw5MUgUcyjxb2DVk0xIJmqGs+qKWblUygXFPRDuWp4V1zmq5V9PJirsa6OdXWshv7ncsho7uDxFmFNHR/MTfGpwixNdcwYyw+m7uHh4iyd/sFDIkZBLxSz8ikBWLrz6Dd22/jxhncZQmyQqx6cGw0ZmNSrrs3tJuGOKEdDHRbBq2azNolXXPbNe8+//IRRMC2Jn1rz7nTOmDgNIe2o15sFHxpZhnJ/XGa3iWmowyAaVNPpKI5XvTttJX5qczK62dFskg5a+vV//dHsfx1OJ4kdh9P/93j+Hz0vB8S1JpUHAAAAAElFTkSuQmCC">
 <link rel="stylesheet" href="/style.css">
+<!-- Before the page is shown, because it knows which look was chosen. -->
+<script src="/base.js"></script>
+<script src="/player.js" defer></script>
+<script src="/stage.js" defer></script>
+<script src="/timeline.js" defer></script>
+<script src="/text.js" defer></script>
+<script src="/media.js" defer></script>
+<script src="/notes.js" defer></script>
+<script src="/dock.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -21,100 +31,154 @@ priv const PAGE_HTML: str = r#"<!doctype html>
   <symbol id="i-loop" viewBox="0 0 16 16"><path d="M10 0l4 3-4 3V4H5a3 3 0 0 0-3 3v1H0V7a5 5 0 0 1 5-5h5zM6 16l-4-3 4-3v2h5a3 3 0 0 0 3-3V8h2v1a5 5 0 0 1-5 5H6z"/></symbol>
   <symbol id="i-sound" viewBox="0 0 16 16"><path d="M1 5h3l4-4v14l-4-4H1zM10 4.5a4 4 0 0 1 0 7V9.8a2 2 0 0 0 0-3.6zM10 1.2a7 7 0 0 1 0 13.6v-1.7a5.4 5.4 0 0 0 0-10.2z"/></symbol>
   <symbol id="i-mute" viewBox="0 0 16 16"><path d="M1 5h3l4-4v14l-4-4H1zM10 5.4 11.4 4 13 5.6 14.6 4 16 5.4 14.4 7l1.6 1.6-1.4 1.4L13 8.4 11.4 10 10 8.6 11.6 7z"/></symbol>
+  <symbol id="i-look" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM8 3v10a5 5 0 0 0 0-10z"/></symbol>
   <symbol id="i-full" viewBox="0 0 16 16"><path d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/></symbol>
 </svg>
 
-<header>
+<header id="top">
   <h1 id="name"></h1>
   <p id="facts"></p>
   <p id="link" hidden>not connected</p>
+  <nav id="parts" aria-label="Parts of the page">
+    <button data-part="text" title="The text of the scene (E)">text</button>
+    <button data-part="media" title="The files in media/ (B)">media</button>
+    <button data-part="comments" title="All comments (N)">comments</button>
+    <button data-part="pick" title="Show what an element is (P)">pick</button>
+    <button data-part="render" title="Make the film (G)">render</button>
+    <button data-part="time" title="The time line (T)">time line</button>
+  </nav>
+  <button id="look" title="Light, dark, or as the system has it (D)" aria-label="Light or dark"><svg><use href="&#35;i-look"/></svg></button>
   <button id="help-open" title="Keys (H)">keys</button>
 </header>
 
-<main>
+<main id="desk">
+  <aside id="left" class="dock" aria-label="Left side"></aside>
+  <div class="edge" id="edge-left" role="separator" aria-orientation="vertical" aria-label="Width of the left side" tabindex="0"></div>
+
   <section id="stage" aria-label="Picture">
-    <div id="paper"><canvas id="picture"></canvas><div id="outline" hidden><b></b></div></div>
-    <div id="mistake" role="alert" hidden><h2>mistake</h2><p class="what"></p><p class="where"></p><pre></pre></div>
+    <div id="paper">
+      <canvas id="picture"></canvas>
+      <svg id="marks" aria-hidden="true"></svg>
+      <div id="outline" hidden><b></b></div>
+    </div>
+    <div id="cards"></div>
+    <form id="note" hidden>
+      <textarea id="note-text" rows="1" placeholder="Comment on this picture" aria-label="Comment on this picture"></textarea>
+      <p><span id="note-hint">Enter sends, drag to draw</span><button id="note-send" class="red">send</button></p>
+    </form>
+    <div id="mistake" role="alert" hidden><h2>mistake</h2><p class="what"></p><p><button class="where"></button></p><pre></pre></div>
+    <p id="wait">Reading the scene</p>
     <p id="toast" role="status"></p>
   </section>
-  <aside id="side" hidden>
-    <button id="side-close" title="Close (Esc)">close</button>
-    <div id="picked" hidden>
-      <h2>element</h2>
+
+  <div class="edge" id="edge-right" role="separator" aria-orientation="vertical" aria-label="Width of the right side" tabindex="0"></div>
+  <aside id="right" class="dock" aria-label="Right side"></aside>
+
+  <footer id="foot">
+    <div class="edge" id="edge-time" role="separator" aria-orientation="horizontal" aria-label="Height of the time line" tabindex="0"></div>
+    <nav id="controls" aria-label="Controls">
+      <div>
+        <button id="back" title="Back one frame (Left)"><svg><use href="&#35;i-back"/></svg></button>
+        <button id="play" class="red" title="Play or pause (Space)"><svg><use href="&#35;i-play"/></svg></button>
+        <button id="next" title="On one frame (Right)"><svg><use href="&#35;i-next"/></svg></button>
+      </div>
+      <p id="clock"><b>0:00.00</b><span></span></p>
+      <div>
+        <button id="loop" aria-pressed="false" title="Loop (L)"><svg><use href="&#35;i-loop"/></svg></button>
+        <button id="piece" hidden title="Play everything again (X)"></button>
+        <button id="mute" title="Sound (M)"><svg><use href="&#35;i-sound"/></svg></button>
+        <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
+      </div>
+      <p id="speed"></p>
+      <div class="end">
+        <button id="comment" title="Comment on this picture (C, or a right click)">comment</button>
+        <button id="still" title="Save this frame as a picture (S)">still</button>
+        <button id="zoom" title="Fit or actual size (Ctrl+0, Ctrl+1)">fit</button>
+        <button id="full" title="Full screen (F)"><svg><use href="&#35;i-full"/></svg></button>
+      </div>
+    </nav>
+    <section id="timeline" aria-label="Time line">
+      <div id="tracks" role="slider" tabindex="0" aria-label="Time" aria-valuemin="0">
+        <canvas id="ruler"></canvas>
+        <div id="rows">
+          <canvas id="strip"></canvas>
+          <div id="scenes" class="lane"></div>
+          <div id="sounds" class="lane"><canvas id="waves"></canvas></div>
+          <canvas id="mix" hidden></canvas>
+        </div>
+        <div id="piece-band" hidden><i data-end="from"></i><i data-end="to"></i></div>
+        <div id="ghost" hidden></div>
+        <div id="head"></div>
+        <div id="flags"></div>
+      </div>
+      <div id="map">
+        <div id="overview"><canvas></canvas><div id="pane"><i data-end="from"></i><i data-end="to"></i></div></div>
+        <button id="farther" title="See more of the film (Shift+Z)">-</button>
+        <button id="closer" title="See less, but larger (Z)">+</button>
+        <button id="whole" title="See the whole film (A)">all</button>
+      </div>
+    </section>
+  </footer>
+</main>
+
+<div id="peek" hidden><canvas></canvas><p></p></div>
+
+<div id="shelf" hidden>
+  <section class="part" id="part-text">
+    <header><h2>text</h2><select id="file" aria-label="File"></select><button id="save" title="Save (Ctrl+S)" disabled>save</button></header>
+    <div id="clash" hidden><p>Another program has changed this file.</p><button id="theirs">take theirs</button><button id="mine">save mine over it</button></div>
+    <div id="sheet">
+      <div id="gutter" aria-hidden="true"></div>
+      <div id="lines"><pre id="paint" aria-hidden="true"></pre><textarea id="code" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Text of the file"></textarea></div>
+    </div>
+    <button id="wrong" hidden></button>
+  </section>
+
+  <section class="part" id="part-media">
+    <header><h2>media</h2><button id="tiles" aria-pressed="false" title="Large pictures">large</button></header>
+    <div class="inside" id="files"></div>
+  </section>
+
+  <section class="part" id="part-comments">
+    <header><h2>comments</h2><button id="copy" title="Copy all comments for an agent (Ctrl+Shift+C)">Copy all</button></header>
+    <div class="inside"><p id="no-notes">Right-click the picture to write, or drag with the right button to draw.</p><ol id="notes"></ol></div>
+  </section>
+
+  <section class="part" id="part-pick">
+    <header><h2>pick</h2></header>
+    <div class="inside">
       <p id="hint">Click something in the picture.</p>
       <p id="crumbs"></p>
       <p id="words"></p>
       <table><tbody id="attributes"></tbody></table>
     </div>
-    <div id="making" hidden>
-      <h2>render</h2>
+  </section>
+
+  <section class="part" id="part-render">
+    <header><h2>render</h2></header>
+    <div class="inside">
       <label>part <select id="part"></select></label>
       <label>size <select id="size"><option value="0">full size</option><option value="1">half, quicker</option></select></label>
       <button id="make" class="red">make the film</button>
       <div id="progress" hidden><div id="done"><i></i></div><p></p><button id="cancel">cancel</button></div>
       <p id="made"></p>
     </div>
-  </aside>
-</main>
-
-<footer>
-  <nav id="controls" aria-label="Controls">
-    <div>
-      <button id="back" title="Back one frame (Left)"><svg><use href="&#35;i-back"/></svg></button>
-      <button id="play" class="red" title="Play or pause (Space)"><svg><use href="&#35;i-play"/></svg></button>
-      <button id="next" title="On one frame (Right)"><svg><use href="&#35;i-next"/></svg></button>
-    </div>
-    <p id="clock"><b>0:00.00</b><span></span></p>
-    <div>
-      <button id="loop" aria-pressed="false" title="Loop (L)"><svg><use href="&#35;i-loop"/></svg></button>
-      <button id="mute" title="Sound (M)"><svg><use href="&#35;i-sound"/></svg></button>
-      <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
-    </div>
-    <div class="right">
-      <button id="zoom" title="Fit or actual size (0, 1)">fit</button>
-      <button id="pick" aria-pressed="false" title="Show what an element is (P)">pick</button>
-      <button id="still" title="Save this frame as a picture (S)">still</button>
-      <button id="render" aria-pressed="false" title="Make the film">render</button>
-      <button id="full" title="Full screen (F)"><svg><use href="&#35;i-full"/></svg></button>
-    </div>
-  </nav>
-  <section id="timeline" aria-label="Timeline">
-    <div id="tracks" role="slider" tabindex="0" aria-label="Time" aria-valuemin="0">
-      <div id="ruler"></div>
-      <div id="scenes"></div>
-      <canvas id="wave" hidden></canvas>
-      <div id="sounds"></div>
-      <div id="head"></div>
-    </div>
   </section>
-</footer>
+</div>
 
-<dialog id="help">
-  <h2>keys</h2>
-  <dl>
-    <dt>Space</dt><dd>play or pause</dd>
-    <dt>Left, Right</dt><dd>one frame; with Shift one second</dd>
-    <dt>Up, Down</dt><dd>scene before, scene after</dd>
-    <dt>Home, End</dt><dd>start, end</dd>
-    <dt>L</dt><dd>loop</dd>
-    <dt>M</dt><dd>sound on or off</dd>
-    <dt>F</dt><dd>full screen</dd>
-    <dt>S</dt><dd>save a still</dd>
-    <dt>P</dt><dd>pick an element</dd>
-    <dt>R</dt><dd>load the scene again</dd>
-    <dt>0, 1, +, -</dt><dd>fit, actual size, larger, smaller</dd>
-    <dt>H</dt><dd>this list</dd>
-  </dl>
-  <p>The wheel zooms the picture and dragging moves it. Ctrl and the wheel stretch the timeline.</p>
-  <button id="help-close">close</button>
-</dialog>
+<dialog id="help"><header><h2>keys</h2><button id="help-close">close</button></header><div id="keys"></div></dialog>
 </body>
 </html>
 "#
 
-priv const PAGE_CSS: str = r#":root {
-  --ground: #0a0a0a; --raised: #131212; --line: #2b2928; --mark: #686868;
-  --text: #e3e1dd; --quiet: #a8a195; --red: #dc1f3a; --light: #ff4258; --dark: #7a0f20; --sand: #d1bc8c;
+priv const PAGE_CSS: str = r#"/* Every colour twice: for the light look and for the dark one. The system says which, or base.js. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f7f5f1, #0a0a0a); --raised: light-dark(#ece8e1, #161515); --line: light-dark(#d9d3c9, #2b2928); --mark: light-dark(#8b857b, #7d7975);
+  --text: light-dark(#1e1b18, #e3e1dd); --quiet: light-dark(#625c53, #a8a195); --sand: light-dark(#7d5f17, #d1bc8c);
+  --red: light-dark(#cf1b35, #dc1f3a); --light: light-dark(#bd1230, #ff4258); --dark: light-dark(#f3c6cc, #7a0f20);
+  --scene: light-dark(#efcdd1, #35131a); --scene-low: light-dark(#e2b1b8, #5a1c28); --stripe: light-dark(rgb(255 255 255 / .6), rgb(10 10 10 / .5));
+  --shadow: light-dark(rgb(40 30 20 / .22), rgb(0 0 0 / .55));
   --shout: Anton, Impact, Haettenschweiler, 'Arial Narrow Bold', sans-serif;
   --torn: polygon(0 12%, 4% 3%, 22% 8%, 47% 0, 71% 7%, 96% 1%, 100% 20%, 98% 55%, 100% 88%, 83% 95%, 55% 91%, 30% 100%, 6% 93%, 1% 70%);
 }
@@ -122,16 +186,18 @@ priv const PAGE_CSS: str = r#":root {
 [hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
-  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden;
+  display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden;
   background: var(--ground); color: var(--text);
   font: 13px/1.5 OpenMono, ui-monospace, 'Cascadia Mono', Consolas, Menlo, 'DejaVu Sans Mono', monospace;
+  scrollbar-color: var(--line) transparent; scrollbar-width: thin;
 }
 h1, h2 { font-family: var(--shout); font-weight: 400; text-transform: uppercase; line-height: 1.2; }
-h2 { font-size: 20px; }
+h2 { font-size: 18px; }
+h3 { font: inherit; color: var(--quiet); }
 
 button, select {
   font: inherit; color: var(--text); background: none; border: 1px solid transparent; border-radius: 0;
-  min-height: 34px; padding: 0 10px; cursor: pointer;
+  min-height: 34px; padding: 0 10px; cursor: pointer; white-space: nowrap;
 }
 button:hover { color: var(--light); }
 button:disabled { color: var(--mark); cursor: default; }
@@ -140,34 +206,150 @@ button.red { background: var(--red); color: var(--ground); font-weight: 700; cli
 button.red:hover { background: var(--light); color: var(--ground); }
 button[aria-pressed=true] { background: linear-gradient(-1deg, transparent 3px, var(--red) 3px 6px, transparent 6px); }
 select { background: var(--ground); border-color: var(--line); }
-:focus-visible { outline: 2px solid var(--light); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--light); outline-offset: -2px; }
+.quiet { color: var(--quiet); }
+.bad { color: var(--light); }
 
-header { grid-row: 1; display: flex; align-items: center; gap: 16px; padding: 10px 14px; }
-h1 { font-size: 20px; background: var(--red); color: var(--ground); padding: 3px 14px; clip-path: var(--torn); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#facts { color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#link { color: var(--light); }
-#help-open { margin-left: auto; }
+/* the top */
+#top { position: relative; display: flex; align-items: center; gap: 6px 16px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.compiling #top::after { content: ''; position: absolute; inset: auto 0 -1px 0; height: 2px; background: repeating-linear-gradient(90deg, var(--red) 0 24px, transparent 24px 36px); animation: along .6s linear infinite; }
+@keyframes along { to { background-position-x: 36px; } }
+h1 { font-size: 20px; background: var(--red); color: var(--ground); padding: 3px 14px; clip-path: var(--torn); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 60px; }
+#facts { color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 10 auto; min-width: 0; }
+#link { color: var(--light); white-space: nowrap; }
+#parts { display: flex; margin-left: auto; }
+#parts .unsaved::after { content: ' *'; color: var(--light); }
 
-main { grid-row: 2; display: flex; min-height: 0; border-block: 1px solid var(--line); }
-#stage { position: relative; flex: 1; min-width: 0; overflow: hidden; touch-action: none; cursor: grab; }
+/* where the parts are */
+#desk { display: grid; min-height: 0; min-width: 0; grid-template-rows: minmax(0, 1fr) auto; }
+body[data-shape=wide] #desk { grid-template-areas: 'left a stage b right' 'foot foot foot foot foot'; grid-template-columns: var(--columns); }
+body[data-shape=upright] #desk { grid-template-areas: 'left a right b stage' 'foot foot foot b stage'; grid-template-columns: var(--columns); }
+body[data-shape=small] #desk { grid-template-areas: 'stage' 'right' 'foot'; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto; }
+#left { grid-area: left; }
+#right { grid-area: right; }
+#stage { grid-area: stage; }
+#foot { grid-area: foot; min-width: 0; border-top: 1px solid var(--line); position: relative; }
+#edge-left { grid-area: a; }
+#edge-right { grid-area: b; }
+.dock { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.edge { position: relative; background: var(--line); touch-action: none; z-index: 2; }
+.edge[aria-orientation=vertical] { width: 1px; cursor: col-resize; }
+.edge[aria-orientation=horizontal] { height: 1px; cursor: row-resize; flex: none; }
+#edge-time { position: absolute; inset: -1px 0 auto 0; }
+/* What can be pulled is wider than what is seen. */
+.edge::after { content: ''; position: absolute; inset: -4px; }
+.edge[aria-orientation=vertical]::after { inset-block: 0; }
+.edge[aria-orientation=horizontal]::after { inset-inline: 0; }
+.edge:hover, .edge:focus-visible { background: var(--light); outline: none; }
+body.pulling { user-select: none; }
+
+.part { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; min-width: 0; }
+.part > header { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 14px; flex: none; }
+.part > header h2 { margin-right: auto; }
+.part > header button { color: var(--quiet); padding: 0 8px; min-height: 30px; }
+.part > header button:hover { color: var(--light); }
+.part > header button:disabled { color: var(--mark); }
+.inside, #code, dialog { scrollbar-width: thin; }
+.inside { overflow: auto; padding: 2px 14px 14px; min-height: 0; flex: 1; }
+.inside p { margin-top: 8px; overflow-wrap: anywhere; }
+
+/* the picture */
+#stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; touch-action: none; cursor: grab; container-type: size; }
 #stage.dragging { cursor: grabbing; }
 #stage.picking { cursor: crosshair; }
 #paper { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#paper.broken { outline: 1px dashed var(--mark); }
+#paper.broken #picture { visibility: hidden; }
+/* Before the scene has worked once there is nothing to see or to move in. */
+body:not(.ready) #paper, body:not(.ready) #timeline { visibility: hidden; }
 #picture { display: block; width: 100%; height: 100%; }
+#marks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 #outline { position: absolute; border: 2px solid var(--light); pointer-events: none; min-width: 4px; min-height: 4px; }
 #outline b { position: absolute; left: -2px; bottom: 100%; background: var(--light); color: var(--ground); padding: 0 6px; white-space: nowrap; }
-#mistake { position: absolute; inset: auto 0 0 0; max-height: 100%; overflow: auto; padding: 16px 20px; background: rgb(10 10 10 / .93); border-top: 3px solid var(--red); cursor: auto; user-select: text; touch-action: auto; }
+#mistake { position: absolute; inset: auto 0 0 0; max-height: 100%; overflow: auto; padding: 14px 20px; background: color-mix(in srgb, var(--ground) 94%, transparent); border-top: 3px solid var(--red); cursor: auto; user-select: text; touch-action: auto; z-index: 3; }
 #mistake h2 { display: inline-block; background: var(--red); color: var(--ground); padding: 1px 12px; clip-path: var(--torn); }
-#mistake .what { font-size: 16px; margin-top: 10px; overflow-wrap: anywhere; }
-#mistake .where { color: var(--light); overflow-wrap: anywhere; }
-#mistake pre { font: inherit; color: var(--quiet); margin-top: 8px; overflow-x: auto; }
-#mistake pre b { color: var(--sand); font-weight: 400; background: rgb(122 15 32 / .45); display: inline-block; min-width: 100%; }
-#toast { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: 90%; background: var(--raised); border-left: 4px solid var(--red); padding: 6px 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+#mistake .what { font-size: 16px; margin-top: 8px; overflow-wrap: anywhere; }
+#mistake .where { color: var(--light); padding: 0; min-height: 26px; text-align: left; white-space: normal; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
+#mistake .where:disabled { text-decoration: none; }
+/* The text beside it shows the mistake at its line already. */
+body.writing #mistake.placed { display: none; }
+#mistake pre { font: inherit; color: var(--quiet); margin-top: 4px; overflow-x: auto; }
+#mistake pre b { color: var(--sand); font-weight: 400; background: color-mix(in srgb, var(--dark) 45%, transparent); display: inline-block; min-width: 100%; }
+#wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--quiet); pointer-events: none; }
+#toast { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: 90%; background: var(--raised); border-top: 2px solid var(--red); padding: 6px 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 4; }
 #toast.on { opacity: 1; }
 
-#side { width: 330px; overflow: auto; border-left: 1px solid var(--line); padding: 14px 16px; position: relative; }
-#side-close { position: absolute; right: 6px; top: 8px; color: var(--quiet); }
-#side p { margin-top: 10px; overflow-wrap: anywhere; }
+/* comments */
+#cards { position: absolute; inset: 0; pointer-events: none; }
+.card, #note { position: absolute; left: 0; top: 0; background: color-mix(in srgb, var(--raised) 96%, transparent); cursor: auto; box-shadow: 0 2px 14px var(--shadow); }
+.card { max-width: min(300px, 80%); pointer-events: auto; }
+.card > button { display: flex; gap: 8px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; padding: 7px 12px 7px 7px; min-height: 0; max-height: 86px; overflow: hidden; }
+.card.open > button { max-height: 260px; overflow: auto; }
+/* On a small picture a comment is only its number until it is opened. */
+@container (max-width: 540px) {
+  .card:not(.open) b { display: none; }
+  .card:not(.open) > button { padding: 5px; }
+}
+.card b { font-weight: 400; }
+.card i, .flag { font-style: normal; font-weight: 700; font-size: 11px; line-height: 18px; min-width: 20px; padding: 0 5px; text-align: center; background: var(--red); color: var(--ground); clip-path: var(--torn); flex: none; align-self: flex-start; }
+.dot { position: absolute; left: -5px; top: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--light); box-shadow: 0 0 0 2px #1a0004; }
+.card p { display: flex; align-items: center; justify-content: space-between; color: var(--quiet); border-top: 1px solid var(--line); }
+#note { width: min(330px, calc(100% - 16px)); padding: 10px 10px 8px 12px; z-index: 2; }
+#note textarea { display: block; width: 100%; font: inherit; font-size: 14px; color: var(--text); background: none; border: 0; padding: 0; resize: none; outline: none; overflow-y: auto; touch-action: auto; }
+#note textarea::placeholder { color: var(--mark); }
+#note p { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; color: var(--quiet); }
+#note .red { min-height: 28px; padding: 0 14px; }
+#notes { list-style: none; padding: 0; }
+#notes li { border-top: 1px solid var(--line); }
+#notes button { display: block; width: 100%; padding: 8px 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+#notes b { font-weight: 400; display: block; }
+#notes span { color: var(--quiet); font-size: 12px; }
+#notes .open b { color: var(--light); }
+
+/* the text */
+#file { flex: 0 1 220px; min-width: 60px; min-height: 28px; }
+#clash { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 6px 14px; background: var(--dark); }
+#clash p { margin-right: auto; }
+#sheet { flex: 1; min-height: 0; display: flex; overflow: hidden; line-height: 20px; border-top: 1px solid var(--line); }
+#gutter { flex: none; text-align: right; color: var(--mark); padding: 8px 1ch 0 0; user-select: none; }
+#gutter .bad { color: var(--ground); background: var(--red); }
+#lines { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+#paint, #code { position: absolute; margin: 0; padding: 8px 12px; border: 0; font: inherit; line-height: 20px; white-space: pre; tab-size: 4; letter-spacing: 0; }
+#paint { left: 0; top: 0; min-width: 100%; pointer-events: none; color: var(--text); }
+#paint div { height: 20px; }
+#paint .bad { color: var(--text); background: color-mix(in srgb, var(--dark) 50%, transparent); margin: 0 -12px; padding: 0 12px; }
+#paint em { font-style: normal; color: var(--light); margin-left: 4ch; }
+#paint .k { color: light-dark(#a8122c, #ef7381); }
+#paint .s { color: var(--sand); }
+#paint .c { color: var(--mark); }
+#paint .n { color: light-dark(#6a45a8, #c7b8e0); }
+#paint .t { color: light-dark(#2c6480, #b9cbd6); }
+#code { inset: 0; width: 100%; height: 100%; resize: none; overflow: auto; scrollbar-color: var(--line) var(--ground); background: none; color: transparent; caret-color: var(--text); outline: none; }
+#code::selection { background: color-mix(in srgb, var(--red) 35%, transparent); color: transparent; }
+#wrong { flex: none; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--light); border-top: 1px solid var(--line); padding: 6px 14px; max-height: 30%; overflow: auto; }
+
+/* the files in media/ */
+#files h3 { margin: 14px 0 2px; }
+#files ul { list-style: none; padding: 0; }
+#files .missing li { padding: 6px 0; border-top: 1px solid var(--line); }
+#files .missing b { font-weight: 400; }
+.file { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.file b { font-weight: 400; display: block; overflow-wrap: anywhere; line-height: 1.35; cursor: grab; }
+.file p { margin: 2px 0 0; color: var(--quiet); font-size: 12px; line-height: 1.4; }
+.file .facts.bad { color: var(--light); }
+.uses button { min-height: 22px; padding: 0 10px 0 0; font-size: 12px; color: var(--sand); }
+.look { position: relative; width: 100%; height: 54px; padding: 0; background: var(--raised); overflow: hidden; display: grid; place-items: center; color: var(--mark); cursor: default; }
+.look:hover { color: var(--mark); }
+.look[title] { cursor: pointer; }
+.look > * { grid-area: 1 / 1; min-width: 0; min-height: 0; }
+.look img, .look canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.look q { font-size: 11px; line-height: 1.3; padding: 4px 6px; white-space: normal; text-align: left; color: var(--quiet); overflow: hidden; max-height: 100%; }
+.look.clip:hover::after, .look.playing::after { content: ''; position: absolute; inset-block: 0; left: var(--at, 0); width: 2px; background: var(--light); }
+#files.large ul:not(.missing) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); gap: 4px 14px; }
+#files.large .file { grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; }
+#files.large .look { height: 116px; }
+
+/* pick and render */
 #hint, #made { color: var(--quiet); }
 #crumbs button { min-height: 26px; padding: 0 3px; color: var(--quiet); }
 #crumbs button:last-child { color: var(--light); }
@@ -176,97 +358,1261 @@ table { width: 100%; margin-top: 10px; border-collapse: collapse; }
 td { border-top: 1px solid var(--line); padding: 4px 8px 4px 0; vertical-align: top; overflow-wrap: anywhere; }
 td:first-child { color: var(--quiet); width: 38%; }
 td i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 1px solid var(--mark); }
-#making label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; color: var(--quiet); }
-#making select { flex: 0 1 200px; min-width: 0; }
+#part-render label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; color: var(--quiet); }
+#part-render select { flex: 0 1 200px; min-width: 0; }
 #make { margin-top: 16px; }
 #done { height: 14px; margin-top: 16px; background: repeating-linear-gradient(-45deg, var(--line) 0 2px, transparent 2px 6px); }
 #done i { display: block; height: 100%; width: 0; background: var(--red); transition: width .2s; }
 
-footer { grid-row: 3; min-width: 0; }
-#controls { display: flex; align-items: center; gap: 6px 18px; padding: 8px 14px; flex-wrap: wrap; }
+/* the controls */
+#controls { display: flex; align-items: center; gap: 4px 18px; padding: 6px 14px; flex-wrap: wrap; }
 #controls div { display: flex; align-items: center; gap: 2px; }
-#controls .right { margin-left: auto; }
+#controls .end { margin-left: auto; }
+#clock { white-space: nowrap; }
 #clock b { font-size: 17px; font-weight: 400; font-variant-numeric: tabular-nums; }
 #clock span { color: var(--quiet); margin-left: 10px; font-variant-numeric: tabular-nums; }
+#speed, #piece { color: var(--sand); }
 #volume { width: 90px; accent-color: var(--red); height: 24px; }
 
-#timeline { overflow: auto hidden; padding: 0 14px 12px; max-height: 34vh; overflow-y: auto; }
-#tracks { position: relative; min-width: 100%; cursor: ew-resize; touch-action: pan-y; user-select: none; }
-#ruler { position: relative; height: 20px; color: var(--quiet); font-size: 11px; }
-#ruler span { position: absolute; border-left: 1px solid var(--mark); padding-left: 4px; line-height: 14px; height: 100%; white-space: nowrap; }
-.row { position: relative; height: 24px; margin-top: 2px; }
-.bar { position: absolute; inset-block: 0; padding: 0 7px; line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 2px; }
-#scenes .bar { background: #2a1015; border-left: 3px solid var(--red); }
-#scenes .bar.now { background: var(--red); color: var(--ground); }
-#sounds .bar { color: var(--quiet); background: repeating-linear-gradient(-45deg, var(--line) 0 2px, transparent 2px 6px); border-left: 3px solid var(--mark); }
-#sounds .bar.voice { border-left-color: var(--sand); }
-#sounds .bar span { background: var(--ground); padding: 0 4px; }
-#wave { display: block; width: 100%; height: 34px; margin-top: 4px; }
-#head { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: var(--light); pointer-events: none; }
-#head::before { content: ''; position: absolute; left: -5px; top: 0; border: 6px solid transparent; border-top-color: var(--light); }
+/* the time line */
+#timeline { display: flex; flex-direction: column; height: var(--time, auto); max-height: 46vh; padding: 0 14px 8px; }
+#timeline canvas { display: block; width: 100%; }
+#tracks { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; cursor: ew-resize; touch-action: pan-y; user-select: none; overflow: hidden; }
+#ruler { height: 20px; flex: none; }
+#rows { overflow: hidden auto; min-height: 0; flex: 1 1 auto; scrollbar-width: none; }
+#strip { height: 46px; }
+/* Of a film that is higher than wide little can be seen in a low row. */
+.tall #strip { height: 74px; }
+#timeline.sized #rows { display: flex; flex-direction: column; }
+#timeline.sized #rows > * { flex: none; }
+#timeline.sized #strip { flex: 1 0 34px; max-height: 240px; }
+.lane { position: relative; margin-top: 3px; }
+.bar { position: absolute; padding: 0 7px; white-space: nowrap; overflow: hidden; }
+/* Half a word tells nothing. The pointer still brings up the whole name. */
+.thin span { visibility: hidden; }
+#scenes .bar { height: 24px; line-height: 24px; background: var(--scene); }
+#scenes .bar.now { background: var(--red); color: var(--ground); font-weight: 700; }
+#scenes .over { position: absolute; inset-block: 0; background: repeating-linear-gradient(-45deg, var(--stripe) 0 2px, transparent 2px 6px); }
+#scenes .now .over { opacity: .5; }
+#scenes span { position: relative; z-index: 1; }
+#sounds .bar { height: 30px; line-height: 16px; background: color-mix(in srgb, var(--quiet) 10%, transparent); }
+#sounds .bar.voice { background: color-mix(in srgb, var(--sand) 12%, transparent); }
+#sounds .bar span { background: var(--ground); color: var(--quiet); padding: 1px 5px; margin-left: -7px; font-size: 11px; }
+#waves { position: absolute; inset: 0; height: 100%; }
+#mix { height: 30px; margin-top: 3px; }
+#piece-band { position: absolute; top: 0; bottom: 0; left: 0; pointer-events: none; border-inline: 1px solid var(--sand); }
+#piece-band::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 20px; background: color-mix(in srgb, var(--sand) 20%, transparent); }
+#piece-band i { position: absolute; top: 0; width: 11px; height: 20px; background: var(--sand); pointer-events: auto; cursor: ew-resize; touch-action: none; }
+#piece-band i:first-child { left: 0; clip-path: polygon(0 0, 100% 0, 30% 100%, 0 100%); }
+#piece-band i:last-child { right: 0; clip-path: polygon(0 0, 100% 0, 100% 100%, 70% 100%); }
+#head { position: absolute; top: 0; bottom: 0; left: 0; width: var(--wide, 2px); background: color-mix(in srgb, var(--light) 22%, transparent); border-left: 2px solid var(--light); pointer-events: none; }
+#head::before { content: ''; position: absolute; left: -7px; top: 0; border: 6px solid transparent; border-top-color: var(--light); }
+#ghost { position: absolute; top: 0; bottom: 0; left: 0; border-left: 1px solid var(--quiet); pointer-events: none; }
+#flags { position: absolute; inset: 0 0 auto 0; height: 0; }
+.flag { position: absolute; top: 1px; min-height: 18px; margin-left: -10px; border: 0; z-index: 1; }
+.flag:hover { background: var(--light); color: var(--ground); }
+/* Easier to meet with a finger than it looks. */
+.flag::after { content: ''; position: absolute; inset: -8px -6px; }
+#map { display: flex; align-items: center; gap: 2px; margin-top: 6px; flex: none; }
+#map button { min-height: 22px; padding: 0 8px; color: var(--quiet); }
+#map button:hover { color: var(--light); }
+#overview { position: relative; flex: 1; height: 18px; margin-right: 8px; touch-action: none; cursor: grab; }
+#overview canvas { height: 100%; }
+#overview::after { content: ''; position: absolute; inset-block: 0; left: var(--at, 0); width: 2px; background: var(--light); pointer-events: none; }
+#pane { position: absolute; inset-block: 0; border: 1px solid var(--mark); min-width: 8px; }
+#pane i { position: absolute; inset-block: -1px; width: 8px; cursor: ew-resize; }
+#pane i:first-child { left: -4px; }
+#pane i:last-child { right: -4px; }
+#peek { position: fixed; left: 0; top: 0; z-index: 5; background: var(--raised); padding: 4px; pointer-events: none; box-shadow: 0 2px 14px var(--shadow); }
+#peek canvas { display: block; background: var(--ground); }
+#peek p { color: var(--quiet); padding: 3px 4px 0; font-size: 12px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+#peek b { color: var(--text); font-weight: 400; }
 
-dialog { margin: auto; max-width: min(560px, 94vw); background: var(--raised); color: var(--text); border: 0; border-top: 3px solid var(--red); padding: 20px 24px; }
+/* the keys */
+dialog { margin: auto; width: min(940px, 94vw); max-height: 90vh; overflow: auto; background: var(--raised); color: var(--text); border: 0; border-top: 3px solid var(--red); padding: 16px 24px 22px; }
 dialog::backdrop { background: rgb(0 0 0 / .6); }
-dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 20px; margin: 12px 0; }
-dt { color: var(--sand); } dd { color: var(--text); }
-dialog p { color: var(--quiet); }
+dialog header { display: flex; justify-content: space-between; align-items: center; }
+#keys { columns: 2 380px; column-gap: 36px; }
+#keys section { break-inside: avoid; margin-top: 14px; }
+#keys dl { display: grid; grid-template-columns: 14ch 1fr; gap: 3px 14px; margin-top: 4px; }
+#keys p { margin-top: 6px; }
+dt { color: var(--sand); }
 
-body.full header, body.full #timeline { display: none; }
-body.full main { border: 0; }
-body.full footer { position: fixed; inset: auto 0 0 0; background: rgb(10 10 10 / .85); transition: opacity .25s; }
-body.full.idle footer { opacity: 0; }
+/* full screen */
+body.full { grid-template-rows: minmax(0, 1fr); }
+body.full #top, body.full #timeline, body.full .dock, body.full .edge { display: none; }
+body.full #desk { grid-template: 'stage' minmax(0, 1fr) / minmax(0, 1fr) !important; }
+body.full #foot { position: fixed; inset: auto 0 0 0; background: color-mix(in srgb, var(--ground) 85%, transparent); border: 0; transition: opacity .25s; z-index: 3; }
+body.full.idle #foot { opacity: 0; }
 body.full.idle { cursor: none; }
 
-@media (max-width: 760px) {
-  header { gap: 10px; padding: 8px 10px; }
-  h1 { font-size: 17px; }
-  #help-open { display: none; }
-  main { flex-direction: column; }
-  #side { width: auto; max-height: 55%; border-left: 0; border-top: 1px solid var(--line); }
-  #controls { padding: 6px 8px; gap: 2px 8px; justify-content: space-between; }
-  #controls button { min-height: 42px; }
-  #controls .right { margin: 0; width: 100%; justify-content: space-between; order: 5; }
-  #clock b { font-size: 15px; }
-  #clock span { display: block; margin: 0; font-size: 11px; line-height: 1.1; }
-  #volume { width: 64px; }
-  #timeline { padding: 0 10px calc(10px + env(safe-area-inset-bottom)); max-height: 28vh; }
+@media (max-width: 1180px) { #facts { display: none; } }
+
+/* a small window: one part at a time, below the picture */
+body[data-shape=small] #top { flex-wrap: wrap; padding: 6px 10px 0; gap: 0 10px; }
+body[data-shape=small] h1 { font-size: 17px; }
+body[data-shape=small] #help-open { margin-left: auto; }
+body[data-shape=small] #parts button { padding: 0 7px; }
+body[data-shape=small] #parts { order: 5; margin: 0 -10px; width: calc(100% + 20px); overflow-x: auto; scrollbar-width: none; }
+body[data-shape=small] button { min-height: 42px; }
+/* With a part open the picture needs the room of the rows below it. */
+body[data-shape=small].divided #desk { grid-template-rows: minmax(0, 2fr) minmax(0, 3fr) auto; }
+body[data-shape=small].divided #rows { display: none; }
+body[data-shape=small] #right { border-top: 1px solid var(--line); }
+body[data-shape=small] .side { display: none; }
+body[data-shape=small] #controls { padding: 4px 8px; gap: 0 6px; justify-content: space-between; }
+body[data-shape=small] #controls .end { margin: 0; width: 100%; justify-content: space-between; order: 5; }
+body[data-shape=small] #clock b { font-size: 15px; }
+body[data-shape=small] #clock span { display: block; margin: 0; font-size: 11px; line-height: 1.1; }
+body[data-shape=small] #volume { width: 64px; }
+@media (max-width: 480px) { #volume { display: none; } }
+body[data-shape=small] #timeline { padding: 0 10px calc(6px + env(safe-area-inset-bottom)); max-height: 30vh; }
+body[data-shape=small] #strip { height: 38px; }
+body[data-shape=small].tall #strip { height: 54px; }
+body[data-shape=small] #map button { min-height: 32px; padding: 0 12px; }
+body[data-shape=small] .uses button, body[data-shape=small] #crumbs button { min-height: 32px; }
+body[data-shape=small] .flag { min-height: 18px; }
+/* Telephones zoom the page when a field has smaller letters. */
+body[data-shape=small] #sheet, body[data-shape=small] #note textarea { font-size: 16px; }
+
+/* a telephone on its side has no height to spare */
+@media (max-height: 420px) {
+  body[data-shape=small] #desk { grid-template: 'stage right' minmax(0, 1fr) 'foot foot' auto / minmax(0, 1fr) auto; }
+  body[data-shape=small].divided #desk { grid-template-rows: minmax(0, 1fr) auto; }
+  body[data-shape=small] #right { width: 46vw; border-top: 0; border-left: 1px solid var(--line); }
+  body[data-shape=small] #top { flex-wrap: nowrap; padding: 0 10px; }
+  body[data-shape=small] #parts { order: 0; width: auto; margin: 0 0 0 auto; }
+  body[data-shape=small] #controls .end { width: auto; order: 0; }
+  body[data-shape=small] #timeline { max-height: 66px; }
+  body[data-shape=small] button { min-height: 34px; }
 }
-@media (max-width: 760px) and (orientation: landscape), (max-height: 480px) {
-  header { display: none; }
-  #controls .right { width: auto; }
-  #timeline { max-height: 74px; }
-}
+@media (prefers-reduced-motion: reduce) { *, ::after { transition: none !important; animation: none !important; } }
 "#
 
-priv const PAGE_JS: str = r#"// The preview page. It asks for frames ahead of the time, shows each when it is due, and waits for news of the scene.
+priv const PAGE_APP_JS: str = r#"// News from the program, the controls and the keys. The other scripts have the parts of the page.
+'use strict'
+
+let version = 0
+let born = null
+let problem = null
+
+async function listen() {
+  for (;;) {
+    const reply = await call(`/events?since=${version}`)
+    const news = reply?.ok ? await reply.json().catch(() => null) : null
+    $('link').hidden = !!news
+    if (news) await take(news)
+    else {
+      // The program was stopped. If it comes back at this address it has another key, and the page goes on.
+      version = 0
+      if (reply?.status === 403) await renewKey()
+      await new Promise((done) => setTimeout(done, 1000))
+    }
+  }
+}
+
+async function take(news) {
+  const first = born === null
+  if (!first && born !== news.born) { film = 0; shelf.version = 0 }
+  born = news.born
+  version = news.version
+  hands = news.hands
+  if (first) {
+    document.title = `${news.name}, bloodyframes`
+    $('name').textContent = news.name
+    clock.loop = news.loop
+    sound.muted = news.mute || memory.get('muted', false)
+    sound.level = clamp(memory.get('level', 0.8), 0, 1)
+    sound.turn()
+    showLoop()
+  }
+  problem = news.problem
+  if (news.film !== film && news.scene) takeScene(news)
+  document.body.classList.toggle('compiling', news.compiling)
+  $('wait').hidden = !!scene || !!problem
+  $('wait').textContent = news.compiling ? 'Compiling the scene' : 'Reading the scene'
+  $('facts').textContent = news.compiling ? 'Compiling the scene' : scene ? `${scene.width} x ${scene.height}, ${scene.fps} fps, ${time(length())}` : ''
+  if (news.sound !== sound.version) sound.load(news.sound)
+  takeMedia(news.media)
+  if (scene) laySounds(news.tracks)
+  if (JSON.stringify(news.texts) !== JSON.stringify(files.list)) { mediaChanged(); takeTexts(news.texts) }
+  if (news.notes !== notes.count) loadNotes()
+  showMistake()
+  showMaking(news.render)
+  pump()
+}
+
+function takeScene(news) {
+  const fresh = !scene, was = fresh ? 0 : now(), last = place.get()
+  newFilm(news.film, news.scene)
+  document.body.classList.add('ready')
+  if (fresh) {
+    // After loading the page again one is where one was.
+    const back = last.name === news.name
+    if (back) { clock.piece = last.piece ?? null; Object.assign(lens, last.lens) }
+    clock.at = (back ? clamp(last.frame ?? 0, 0, scene.frames - 1) : news.start) / scene.fps
+    place.set({ name: news.name })
+  } else if (!clock.playing) clock.at = clamp(was, 0, scene.frames - 1) / scene.fps
+  if (lens.span >= length()) wholeLine()
+  layScenes()
+  listNotes()
+  fillParts()
+  dock.lay()
+  if (!view.zoom) fit(); else placePicture()
+  if (fresh && !news.paused && !last.still) start()
+}
+
+let told = null
+function showMistake() {
+  const here = scene && broken.get(now()), m = problem || here || null
+  // The picture of another frame would be a wrong answer to what is wrong with this one.
+  $('paper').classList.toggle('broken', !!here)
+  if (m === told) return
+  told = m
+  showWrong(m)
+  const box = $('mistake'), where = box.querySelector('.where')
+  box.hidden = !m
+  if (!m) return
+  box.querySelector('.what').textContent = m.what
+  where.textContent = m.line ? `${m.name || m.file}, line ${m.line}` : m.file
+  where.disabled = !m.name || !m.line
+  where.onclick = () => { dock.open('text'); showFile(m.name, m.line) }
+  box.classList.toggle('placed', !where.disabled)
+  box.querySelector('pre').replaceChildren(...m.source.map((l) => el(l.startsWith('>') ? 'b' : 'span', {}, `${l}\n`)))
+}
+
+// ---- controls
+
+const use = (button, icon) => { const u = $(button).querySelector('use'); const to = `${'#'}i-${icon}`; if (u.getAttribute('href') !== to) u.setAttribute('href', to) }
+
+let timed = ''
+/// At every tick: `f` is the frame on screen.
+function showTime(f) {
+  const slow = !clock.playing ? '' : pace.stride > 1 ? `one frame in ${pace.stride}, to keep time` : pace.down ? 'smaller, to keep time' : ''
+  const key = `${f} ${film} ${clock.playing} ${slow}`
+  if (key === timed) return
+  timed = key
+  showMistake()
+  $('clock').querySelector('b').textContent = time(f / scene.fps)
+  $('clock').querySelector('span').textContent = `frame ${f} of ${scene.frames}`
+  $('speed').textContent = slow
+  use('play', clock.playing ? 'pause' : 'play')
+}
+addEventListener('pagehide', () => { if (scene) place.set({ frame: now(), still: !clock.playing }) })
+
+const showLoop = () => $('loop').setAttribute('aria-pressed', clock.loop)
+function loop() { sound.swap(() => { clock.loop = !clock.loop }); showLoop() }
+const mute = () => sound.set(sound.level || 0.8, !sound.muted)
+const louder = (by) => { sound.set(sound.level + by, false); toast(`Volume ${Math.round(sound.level * 100)}%`) }
+
+async function still() {
+  if (!scene) return
+  const reply = await post(`/still?film=${film}&n=${now()}`)
+  const said = await reply?.json().catch(() => null)
+  toast(said?.saved ? `Saved ${said.saved}` : `The still was not saved${said?.what ? `: ${said.what}` : ''}`)
+}
+
+function fullScreen() {
+  if (document.fullscreenElement) document.exitFullscreen()
+  else document.documentElement.requestFullscreen?.().catch(() => toast('This browser does not allow full screen'))
+}
+let idling = 0
+function awake() {
+  document.body.classList.remove('idle')
+  clearTimeout(idling)
+  idling = setTimeout(() => document.body.classList.add('idle'), 2500)
+}
+document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('full', !!document.fullscreenElement); awake() })
+document.addEventListener('pointermove', awake)
+
+const help = () => { const d = $('help'); if (d.open) d.close(); else d.showModal() }
+const comment = () => { if (scene) writeNote(filmPoint({ clientX: stage.getBoundingClientRect().left + stage.clientWidth / 2, clientY: stage.getBoundingClientRect().top + stage.clientHeight / 2 })) }
+
+for (const [id, act] of Object.entries({
+  play, loop, mute, still, comment, back: () => step(-1), next: () => step(1), full: fullScreen, 'help-open': help, 'help-close': help,
+  look: nextLook, zoom: () => zoomTo(view.zoom ? 0 : 1), piece: () => setPiece(0, 0), make, cancel: () => post('/cancel'),
+  farther: () => zoomLine(1 / 1.6), closer: () => zoomLine(1.6), whole: wholeLine,
+})) $(id).addEventListener('click', (e) => { act(); if (e.detail) e.currentTarget.blur() })
+
+$('volume').addEventListener('input', (e) => sound.set(e.target.value / 100, false))
+$('volume').addEventListener('pointerup', (e) => e.target.blur())
+for (const kind of ['pointerdown', 'keydown']) document.addEventListener(kind, () => sound.wake(), true)
+
+// ---- keys
+
+/// Every key of the page: [group, how it is written, what it does, the act, the keys as the browser calls them]. Without an act the
+/// key belongs to a part of the page, and is here to be read.
+const KEYS = [
+  ['playing', 'Space', 'play or pause', play, ' '],
+  ['playing', 'Left, Right', 'one frame; with Shift one second', (e) => step((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? scene?.fps ?? 1 : 1)), 'ArrowLeft', 'ArrowRight'],
+  ['playing', ', .', 'one frame', (e) => step(e.key === ',' ? -1 : 1), ',', '.'],
+  ['playing', 'Up, Down', 'scene before, scene after; with Shift louder, quieter', (e) => { const up = e.key === 'ArrowUp'; if (e.shiftKey) louder(up ? 0.1 : -0.1); else jumpScene(up ? -1 : 1) }, 'ArrowUp', 'ArrowDown'],
+  ['playing', '[, ]', 'scene before, scene after', (e) => jumpScene(e.key === '[' ? -1 : 1), '[', ']'],
+  ['playing', 'Home, End', 'the beginning, the end', (e) => { const [from, to] = bounds(); if (e.key === 'End' && clock.playing) halt(); goTo(e.key === 'Home' ? from : to - 1) }, 'Home', 'End'],
+  ['playing', '0 to 9', 'that tenth of the film', (e) => { if (scene) goTo(Math.floor((scene.frames * e.key) / 10)) }, ...'0123456789'],
+  ['playing', 'L', 'loop', loop, 'l'],
+  ['playing', 'M', 'sound on or off', mute, 'm'],
+  ['a part', 'I, O', 'play from here, play to here', (e) => (e.key.toLowerCase() === 'i' ? markFrom() : markTo()), 'i', 'o'],
+  ['a part', 'Y', 'play only this scene', () => pieceOfScene(), 'y'],
+  ['a part', 'X', 'play everything again', () => setPiece(0, 0), 'x'],
+  ['picture', 'Ctrl+0, Ctrl+1', 'fit, actual size', null],
+  ['picture', '+, -', 'larger, smaller', (e) => zoomTo(view.scale * (e.key === '-' ? 0.8 : 1.25)), '+', '=', '-'],
+  ['picture', 'S', 'save a still', still, 's'],
+  ['picture', 'F', 'full screen', fullScreen, 'f'],
+  ['time line', 'Z', 'closer; with Shift farther away', (e) => zoomLine(e.shiftKey ? 1 / 1.6 : 1.6), 'z'],
+  ['time line', 'A', 'the whole film', wholeLine, 'a'],
+  ['the page', 'E', 'the text of the scene', () => editText(), 'e'],
+  ['the page', 'B', 'the files in media/', () => dock.toggle('media'), 'b'],
+  ['the page', 'N', 'all comments', () => dock.toggle('comments'), 'n'],
+  ['the page', 'P', 'pick an element of the picture', () => dock.toggle('pick'), 'p'],
+  ['the page', 'G', 'make the film', () => dock.toggle('render'), 'g'],
+  ['the page', 'T', 'the time line', () => dock.toggle('time'), 't'],
+  ['the page', 'D', 'light, dark, or as the system has it', nextLook, 'd'],
+  ['the page', 'R', 'load the scene again', () => post('/reload'), 'r'],
+  ['the page', 'H', 'this list', help, 'h', '?', 'F1'],
+  ['comments', 'C', 'write one', comment, 'c'],
+  ['comments', 'Enter', 'send it; with Shift a new line', null],
+  ['comments', 'Ctrl+Z, Ctrl+Y', 'undo, redo words and marks', null],
+  ['comments', 'Left, Right', 'the one before, the next one, while one is open', null],
+  ['comments', 'Ctrl+Shift+C', 'copy all', null],
+  ['comments', 'Esc', 'drop it, close it', null],
+  ['text', 'Ctrl+S', 'save', null],
+  ['text', 'Tab, Shift+Tab', 'further in, further out', null],
+  ['text', 'Ctrl+/', 'make lines a comment, or not', null],
+  ['text', 'Esc', 'leave the text, so that the other keys work', null],
+]
+const MOUSE = [
+  'The wheel zooms the picture and dragging moves it.',
+  'A right click on the picture writes a comment there. Dragging with the right button draws, with Shift a box.',
+  'On the time line Ctrl and the wheel zoom, Shift and the wheel move. Shift and dragging mark a part to play, and a double click on a scene plays only that.',
+  'Edges between parts can be pulled. A double click on one undoes it.',
+]
+const ACTS = Object.fromEntries(KEYS.flatMap(([, , , act, ...names]) => names.map((n) => [n, act])))
+
+$('keys').append(...[...new Set(KEYS.map(([group]) => group))].map((group) => el('section', {}, el('h3', {}, group), el('dl', {}, ...KEYS.filter(([g]) => g === group).flatMap(([, name, does]) => [el('dt', {}, name), el('dd', {}, does)])))), el('section', { className: 'mouse' }, el('h3', {}, 'mouse'), ...MOUSE.map((m) => el('p', {}, m))))
+
+function editText() { if (dock.isOpen('text') && document.activeElement !== code) { code.focus(); return } dock.toggle('text'); if (dock.isOpen('text')) code.focus() }
+
+function escape() {
+  if (notes.draft) dropNote()
+  else if (notes.open >= 0) readNote(-1)
+  else if (shelf.playing) hush()
+  else if (dock.small && dock.alone) dock.close(dock.alone)
+  else if (pick.on) dock.close('pick')
+}
+
+document.addEventListener('keydown', (e) => {
+  const ctrl = e.ctrlKey || e.metaKey, on = e.target, letter = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  if (ctrl && !e.altKey && letter === 's') { e.preventDefault(); if (dock.isOpen('text')) save(); return }
+  if (ctrl && e.shiftKey && letter === 'c') { e.preventDefault(); copyNotes(); return }
+  if (e.altKey || on.matches('select, input, textarea')) return
+  if (ctrl) { if (!e.shiftKey && (letter === '0' || letter === '1')) { e.preventDefault(); zoomTo(+letter) } return }
+  if (e.key === ' ' && on.matches('button')) return
+  if ($('help').open && ACTS[letter] !== help) return
+  if (e.key === 'Escape') { escape(); return }
+  // While a comment is open the arrows go from one to the next.
+  if (notes.open >= 0 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.shiftKey) { e.preventDefault(); readNext(e.key === 'ArrowLeft' ? -1 : 1); return }
+  const act = ACTS[letter]
+  if (act) { e.preventDefault(); act(e) }
+})
+
+// ---- render
+
+function fillParts() {
+  const was = $('part').value
+  const options = [['0-0', 'the whole film'], ['piece', 'the marked part'], ...scene.scenes.map((s) => [`${s.start}-${s.end}`, s.name])]
+  $('part').replaceChildren(...options.map(([value, text]) => new Option(text, value)))
+  if (options.some(([v]) => v === was)) $('part').value = was
+  showPiece()
+}
+
+async function make() {
+  const value = $('part').value, p = clock.piece
+  const [from, to] = value === 'piece' ? (p ? [p.from, p.to] : [0, 0]) : value.split('-')
+  const reply = await post(`/render?from=${from}&to=${to}&fps=${scene.fps}&draft=${$('size').value}`)
+  if (!reply || !reply.ok) toast('The render did not start')
+}
+
+let making = 'idle'
+function showMaking(r) {
+  const running = r.state === 'running'
+  $('make').hidden = running
+  $('progress').hidden = !running
+  $('progress').querySelector('i').style.width = `${r.percent}%`
+  $('progress').querySelector('p').textContent = r.percent ? `${r.percent}% done` : 'starting'
+  $('made').textContent = { done: `Saved ${r.text}`, failed: r.text, cancelled: 'Cancelled.' }[r.state] ?? ''
+  if (making === 'running' && !running) toast(r.state === 'done' ? `Saved ${r.text}` : r.state === 'failed' ? 'The render failed' : 'Cancelled')
+  document.querySelector('[data-part=render]').textContent = running ? `${r.percent}%` : 'render'
+  making = r.state
+}
+
+dock.lay()
+listen()
+tick()
+"#
+
+priv const PAGE_BASE_JS: str = r#"// What every part of the page uses: short names, requests, and what the browser remembers.
 'use strict'
 const $ = (id) => document.getElementById(id)
 const clamp = (x, low, high) => Math.min(Math.max(x, low), high)
 
-const post = (path) => fetch(path, { method: 'POST', headers: { 'X-Bloodyframes': '1' } })
+/// A new element: `el('button', { className: 'red', onclick: act }, 'text', another)`.
+function el(tag, given = {}, ...inside) {
+  const e = Object.assign(document.createElement(tag), given)
+  e.append(...inside)
+  return e
+}
 
+// ---- requests
+
+/// Whatever is asked for has to bring the key that stands in the page. Other web sites cannot read it.
+let key = document.querySelector('meta[name=key]').content
+/// The answer, or null when nobody answers.
+const call = (path, options = {}) => fetch(path, { ...options, headers: { 'X-Bloodyframes': key } }).catch(() => null)
+const post = (path, body) => call(path, { method: 'POST', body })
+/// The reason in an answer that is none.
+const reason = async (reply) => (reply ? await reply.text().catch(() => '') : '') || 'The preview does not answer'
+
+/// The program was started again and has another key. The page goes on with that, so text that was not saved yet is not lost.
+async function renewKey() {
+  const page = await fetch('/').then((reply) => reply.text()).catch(() => '')
+  key = page.match(/name="key" content="(\w+)"/)?.[1] ?? key
+}
+
+/// Things to fetch that can wait, one after another: the pictures of the film go first.
+const errands = {
+  list: [], busy: false,
+
+  add(job, soon) {
+    if (soon) this.list.unshift(job); else this.list.push(job)
+    this.next()
+  },
+
+  async next() {
+    if (this.busy || !this.list.length || !atEase()) return
+    this.busy = true
+    await this.list.shift()().catch(() => {})
+    this.busy = false
+    this.next()
+  },
+}
+
+// ---- memory
+
+/// Sizes, open parts and the volume. They are in a cookie because the address has another port at every start, and all else that a
+/// browser keeps belongs to one port.
+const memory = {
+  all: {},
+  read() {
+    try { this.all = JSON.parse(decodeURIComponent(document.cookie.match(/(?:^|; )bloodyframes=([^;]*)/)[1])) } catch { this.all = {} }
+    return this
+  },
+  get(name, otherwise) { return this.all[name] ?? otherwise },
+  set(name, value) {
+    // Another tab may have written something meanwhile.
+    this.read().all[name] = value
+    document.cookie = `bloodyframes=${encodeURIComponent(JSON.stringify(this.all))}; path=/; max-age=31536000; samesite=strict`
+  },
+}.read()
+
+/// Where one was in this film, for when the page is loaded again. It lasts as long as the tab.
+const place = {
+  get() { try { return JSON.parse(sessionStorage.getItem('place')) ?? {} } catch { return {} } },
+  set(what) { try { sessionStorage.setItem('place', JSON.stringify({ ...this.get(), ...what })) } catch { /* It is only for comfort. */ } },
+}
+
+// ---- words
+
+let toasting = 0
+function toast(text) {
+  $('toast').textContent = text
+  $('toast').classList.add('on')
+  clearTimeout(toasting)
+  toasting = setTimeout(() => $('toast').classList.remove('on'), 3500)
+}
+
+const two = (n) => String(n).padStart(2, '0')
+/// Seconds as 1:05.20.
+function time(t) {
+  const c = Math.round(t * 100)
+  return `${Math.floor(c / 6000)}:${two(Math.floor(c / 100) % 60)}.${two(c % 100)}`
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true } catch { /* Some browsers only copy what is selected. */ }
+  const field = document.body.appendChild(el('textarea', { value: text }))
+  const before = document.activeElement
+  field.select()
+  const done = document.execCommand('copy')
+  field.remove()
+  before?.focus?.()
+  return done
+}
+
+/// Follows the pointer from `e` on until it is let go. `move` gets each event, `end` the last one.
+function follow(e, move, end = () => {}) {
+  const on = e.currentTarget
+  try { on.setPointerCapture(e.pointerId) } catch { /* It is gone already. */ }
+  const mine = (act) => (now) => { if (now.pointerId === e.pointerId) act(now) }
+  const moves = mine(move)
+  const ends = mine((now) => {
+    on.removeEventListener('pointermove', moves)
+    for (const kind of ['pointerup', 'pointercancel']) on.removeEventListener(kind, ends)
+    end(now)
+  })
+  on.addEventListener('pointermove', moves)
+  for (const kind of ['pointerup', 'pointercancel']) on.addEventListener(kind, ends)
+}
+
+/// Gives a canvas as many pixels as the screen has for it, and says how large it is in those of the page.
+function fitCanvas(c, w = c.clientWidth, h = c.clientHeight) {
+  const k = devicePixelRatio, wide = Math.max(Math.round(w * k), 1), high = Math.max(Math.round(h * k), 1)
+  if (c.width !== wide || c.height !== high) { c.width = wide; c.height = high }
+  const pen = c.getContext('2d')
+  pen.setTransform(k, 0, 0, k, 0, 0)
+  pen.clearRect(0, 0, w, h)
+  return { pen, w, h }
+}
+
+// ---- light and dark
+
+/// The colours of the style sheet as they are just now, for drawing.
+const paint = {}
+const system = matchMedia('(prefers-color-scheme: dark)')
+
+/// `look` is light, dark or nothing: then it is the one of the system. Whoever draws with `paint` does it again after a `look` event.
+function wear(look) {
+  const { style } = document.documentElement
+  style.colorScheme = look
+  for (const n of ['raised', 'line', 'mark', 'quiet', 'red', 'sand', 'scene', 'scene-low']) { style.color = `var(--${n})`; paint[n] = getComputedStyle(document.documentElement).color }
+  style.color = ''
+  document.dispatchEvent(new Event('look'))
+}
+system.addEventListener('change', () => wear(memory.get('look', '')))
+wear(memory.get('look', ''))
+
+/// The other look first, then the one that the system has anyway, and back to whatever that is.
+function nextLook() {
+  const turns = system.matches ? ['', 'light', 'dark'] : ['', 'dark', 'light']
+  const look = turns[(turns.indexOf(memory.get('look', '')) + 1) % 3]
+  memory.set('look', look)
+  wear(look)
+  toast(look ? `Always ${look}` : 'Light or dark, as the system has it')
+}
+"#
+
+priv const PAGE_DOCK_JS: str = r#"// The parts around the picture: which are open, on which side, and how large. The browser remembers it.
+'use strict'
+
+const PARTS = ['text', 'media', 'comments', 'pick', 'render']
+/// Sizes in pixels. 0 is what fits.
+const SIZES_AT_FIRST = { left: 460, right: 340, time: 0, stage: 0 }
+
+/// `parts` has { side, open, share } for each part, `share` being its height among those above and below it. A small window has room
+/// for one part only, `alone`.
+const dock = {
+  shape: 'wide', alone: null, small: false,
+  sizes: { ...SIZES_AT_FIRST, ...memory.get('sizes', {}) },
+  time: memory.get('time', true),
+  // Picking is something one is doing, so it does not start by itself.
+  parts: Object.fromEntries(PARTS.map((name) => [name, { side: name === 'text' ? 'left' : 'right', share: 1, ...memory.get('parts', {})[name], open: name !== 'pick' && (memory.get('parts', {})[name]?.open ?? false) }])),
+
+  isOpen(name) { return name === 'time' ? this.time : this.small ? this.alone === name : this.parts[name].open },
+
+  open(name) { if (!this.isOpen(name)) this.toggle(name) },
+  close(name) { if (this.isOpen(name)) this.toggle(name) },
+
+  toggle(name) {
+    if (name === 'time') this.time = !this.time
+    else if (this.small) this.alone = this.alone === name ? null : name
+    else this.parts[name].open = !this.parts[name].open
+    this.keep()
+    this.lay()
+  },
+
+  move(name) {
+    this.parts[name].side = this.parts[name].side === 'left' ? 'right' : 'left'
+    this.keep()
+    this.lay()
+  },
+
+  keep() {
+    memory.set('sizes', this.sizes)
+    memory.set('time', this.time)
+    memory.set('parts', this.parts)
+  },
+
+  /// Puts every open part where it belongs, with an edge to pull between two of them.
+  lay() {
+    this.small = innerWidth < 760 || innerHeight < 420
+    const shown = PARTS.filter((n) => this.isOpen(n))
+    // A film that is higher than wide stands beside everything else when that needs room anyway.
+    const upright = scene && scene.height > scene.width && shown.length > 0 && innerWidth >= 900
+    this.shape = this.small ? 'small' : upright ? 'upright' : 'wide'
+    document.body.dataset.shape = this.shape
+    for (const side of ['left', 'right']) {
+      const box = $(side), parts = shown.filter((n) => (this.small ? 'right' : this.parts[n].side) === side)
+      const inside = parts.flatMap((name, i) => (i ? [this.between(parts[i - 1], name), $(`part-${name}`)] : [$(`part-${name}`)]))
+      // Only what is new is put in, because moving an element loses its place and its scroll.
+      if (inside.length !== box.children.length || inside.some((e, i) => !e.dataset.between && box.children[i] !== e)) { for (const e of [...box.children]) if (e.dataset.between) e.remove(); else if (!inside.includes(e)) $('shelf').append(e); box.append(...inside.filter((e, i) => box.children[i] !== e)) }
+      for (const name of parts) $(`part-${name}`).style.flexGrow = this.parts[name].share
+      box.hidden = !parts.length
+    }
+    $('edge-left').hidden = $('left').hidden || this.small || (upright && $('right').hidden)
+    $('edge-right').hidden = this.small || (!upright && $('right').hidden)
+    $('timeline').hidden = !this.time
+    $('edge-time').hidden = !this.time || this.small
+    for (const b of $('parts').children) b.setAttribute('aria-pressed', this.isOpen(b.dataset.part))
+    document.body.classList.toggle('writing', this.isOpen('text'))
+    document.body.classList.toggle('divided', shown.some((n) => n !== 'time'))
+    document.body.classList.toggle('tall', !!scene && scene.height > scene.width)
+    this.measure()
+    pick.set(this.isOpen('pick'))
+    if (this.isOpen('text')) { if (files.now) colours.show(true); else if (files.list.length) openText() }
+    if (this.isOpen('media')) showMedia()
+    redraw()
+  },
+
+  /// Gives the style sheet the sizes, as far as the window has room for them.
+  measure() {
+    const s = document.body.style, w = innerWidth, h = innerHeight
+    const [left, right] = [$('left').hidden ? 0 : this.sizes.left, $('right').hidden ? 0 : this.sizes.right]
+    // The picture keeps at least a third of the window.
+    const fits = Math.min(1, (w * 0.68) / Math.max(left + right, 1))
+    if (this.shape === 'wide') s.setProperty('--columns', `${left * fits}px auto minmax(0, 1fr) auto ${right * fits}px`)
+    else if (this.shape === 'upright') {
+      const best = ((h - $('top').offsetHeight - 24) * scene.width) / scene.height + 24
+      s.setProperty('--columns', `minmax(0, ${left}fr) auto minmax(0, ${right}fr) auto ${clamp(this.sizes.stage || best, 200, w * 0.62)}px`)
+    }
+    const time = this.sizes.time && !this.small ? `${clamp(this.sizes.time, 90, h * 0.6)}px` : 'auto'
+    s.setProperty('--time', time)
+    $('timeline').classList.toggle('sized', time !== 'auto')
+  },
+
+  /// The edge between two parts above each other.
+  between(above, below) {
+    const e = el('div', { className: 'edge', tabIndex: 0 })
+    e.dataset.between = `${above} ${below}`
+    e.setAttribute('role', 'separator')
+    e.setAttribute('aria-orientation', 'horizontal')
+    e.setAttribute('aria-label', `Height of ${above}`)
+    const shift = (by) => {
+      const [a, b] = [above, below].map((n) => $(`part-${n}`).offsetHeight), all = this.parts[above].share + this.parts[below].share
+      this.parts[above].share = clamp((a + by) / (a + b), 0.12, 0.88) * all
+      this.parts[below].share = all - this.parts[above].share
+      for (const n of [above, below]) $(`part-${n}`).style.flexGrow = this.parts[n].share
+    }
+    pullable(e, 'y', shift, () => { this.parts[above].share = this.parts[below].share = 1; this.lay() })
+    return e
+  },
+}
+
+/// Lets an edge be pulled, or moved with the arrow keys. A double click undoes that.
+function pullable(edge, axis, shift, undo) {
+  edge.addEventListener('pointerdown', (e) => {
+    if (e.button) return
+    e.preventDefault()
+    let last = axis === 'x' ? e.clientX : e.clientY
+    document.body.classList.add('pulling')
+    follow(e, (at) => { const p = axis === 'x' ? at.clientX : at.clientY; shift(p - last); last = p }, () => { document.body.classList.remove('pulling'); dock.keep() })
+  })
+  edge.addEventListener('dblclick', () => { undo(); dock.keep() })
+  edge.addEventListener('keydown', (e) => {
+    const by = { ArrowLeft: axis === 'x' && -16, ArrowRight: axis === 'x' && 16, ArrowUp: axis === 'y' && -16, ArrowDown: axis === 'y' && 16 }[e.key]
+    if (!by) return
+    e.preventDefault()
+    e.stopPropagation()
+    shift(by)
+    dock.keep()
+  })
+}
+
+/// Changes a size from what it is on the page now, whatever was remembered.
+const resize = (name, now, by) => { dock.sizes[name] = Math.max(now + by, 160); dock.measure(); redraw() }
+const forgetSize = (name) => () => { dock.sizes[name] = SIZES_AT_FIRST[name]; dock.measure(); redraw() }
+
+pullable($('edge-left'), 'x', (by) => {
+  // Beside an upright film the two sides share the room.
+  if (dock.shape === 'upright') { const [a, b] = [$('left').offsetWidth, $('right').offsetWidth]; dock.sizes.left = Math.max(a + by, 160); dock.sizes.right = Math.max(b - by, 160); dock.measure() } else resize('left', $('left').offsetWidth, by)
+}, forgetSize('left'))
+pullable($('edge-right'), 'x', (by) => { if (dock.shape === 'upright') resize('stage', stage.offsetWidth, -by); else resize('right', $('right').offsetWidth, -by) }, () => forgetSize(dock.shape === 'upright' ? 'stage' : 'right')())
+pullable($('edge-time'), 'y', (by) => { dock.sizes.time = Math.max($('timeline').offsetHeight - by, 90); dock.measure(); redraw() }, forgetSize('time'))
+
+for (const b of $('parts').children) b.addEventListener('click', (e) => { dock.toggle(b.dataset.part); if (e.detail) b.blur() })
+for (const name of PARTS) {
+  $(`part-${name}`).querySelector('header').append(
+    el('button', { className: 'side', title: 'To the other side', textContent: '<>', onclick: () => dock.move(name) }),
+    el('button', { title: 'Close', textContent: 'close', onclick: () => dock.close(name) }),
+  )
+}
+addEventListener('resize', () => dock.lay())
+"#
+
+priv const PAGE_MEDIA_JS: str = r#"// The files in media/: what they are, how they look and sound, where the scene names them, and what it names that is not there.
+'use strict'
+
+/// `version` goes up with every change in the folder.
+const shelf = { version: 0, stale: true, known: new Map(), playing: null }
+
+const KINDS = [['picture', 'pictures'], ['clip', 'clips'], ['sound', 'sounds'], ['captions', 'captions'], ['animation', 'animations'], ['font', 'fonts'], ['model', '3D models'], ['shader', 'shaders'], ['text', 'texts'], ['other', 'other files']]
+
+function takeMedia(version) {
+  if (version === shelf.version) return
+  shelf.version = version
+  shelf.stale = true
+  waves.again()
+  if (dock.isOpen('media')) showMedia()
+}
+
+/// The folder or the texts have changed.
+function mediaChanged() { shelf.stale = true; if (dock.isOpen('media')) showMedia() }
+
+async function showMedia() {
+  if (!shelf.stale) return
+  shelf.stale = false
+  const reply = await call('/media')
+  if (!reply || !reply.ok) { $('files').replaceChildren(el('p', { className: 'quiet' }, await reason(reply))); return }
+  const { files: list, missing } = await reply.json()
+  const known = new Map()
+  for (const f of list) {
+    const before = shelf.known.get(f.name)
+    // What has not changed keeps its place on the page, with all that was found out about it.
+    const entry = before?.mark === f.mark ? before : { name: f.name, mark: f.mark, kind: f.kind, size: f.size, row: null }
+    entry.uses = f.uses
+    known.set(f.name, entry)
+  }
+  shelf.known = known
+  shelf.missing = missing
+  layMedia()
+}
+
+function layMedia() {
+  const parts = []
+  if (shelf.missing.length) parts.push(el('h3', { className: 'bad' }, 'not there'), el('ul', { className: 'missing' }, ...shelf.missing.map((m) => el('li', {}, el('b', {}, m.name), usesOf(m.uses)))))
+  for (const [kind, title] of KINDS) {
+    const some = [...shelf.known.values()].filter((f) => (f.facts?.kind ?? f.kind) === kind).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+    if (some.length) parts.push(el('h3', {}, title), el('ul', {}, ...some.map((f) => rowOf(f))))
+  }
+  if (!parts.length) parts.push(el('p', { className: 'quiet' }, 'Nothing is in media/ yet. Put fonts, pictures, clips and sounds there.'))
+  $('files').replaceChildren(...parts)
+}
+
+/// Where a file is named. A click shows the line.
+function usesOf(uses, none = '') {
+  const box = el('p', { className: 'uses' })
+  for (const [file, line] of uses.slice(0, 6)) box.append(el('button', { onclick: () => { dock.open('text'); showFile(file, line) } }, `${file.replace('media/', '')}:${line}`))
+  if (uses.length > 6) box.append(`and ${uses.length - 6} more`)
+  if (!uses.length && none) box.append(none)
+  return box
+}
+
+function sizeText(n) { return n < 1000 ? `${n} bytes` : n < 1e6 ? `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)} KB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` }
+const secondsText = (s) => (s < 60 ? `${s.toFixed(s < 10 ? 2 : 1)} s` : `${Math.floor(s / 60)}:${two(Math.floor(s % 60))}`)
+
+function factsText(f) {
+  const x = f.facts ?? {}, out = []
+  if (x.family) out.push(x.family, `${x.light}${x.heavy !== x.light ? ` to ${x.heavy}` : ''}${x.italic ? ' italic' : ''}`)
+  if (x.width) out.push(`${Math.round(x.width)} x ${Math.round(x.height)}`)
+  if (x.count !== undefined) out.push(`${x.count} ${x.count === 1 ? 'caption' : 'captions'}`)
+  if (x.seconds) out.push(secondsText(x.seconds))
+  if (x.fps) out.push(`${+x.fps.toFixed(2)} fps`)
+  if (x.rate) out.push(`${+(x.rate / 1000).toFixed(1)} kHz ${x.channels === 1 ? 'mono' : 'stereo'}`)
+  else if (f.kind === 'clip' && x.width) out.push('no sound')
+  return [...out, sizeText(f.size)].join(', ')
+}
+
+const inView = new IntersectionObserver((list) => {
+  for (const { target, isIntersecting } of list) if (isIntersecting) { inView.unobserve(target); examine(target.entry) }
+}, { root: $('files'), rootMargin: '200px' })
+
+function rowOf(f) {
+  if (!f.row) {
+    const look = el('button', { className: `look ${f.kind}` }, f.kind === 'sound' || f.kind === 'clip' ? el('canvas') : '', el('span', {}, f.name.slice(f.name.lastIndexOf('.') + 1)))
+    const open = ['captions', 'text', 'shader'].includes(f.kind)
+    f.row = el('li', { className: 'file', draggable: true, entry: f }, look, el('div', {}, el('b', { title: `${f.name}. Drag it into the text to write its name` }, f.name), el('p', { className: 'facts' }), el('p', { className: 'uses' })))
+    f.row.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', f.name))
+    if (open) { look.title = 'Open as text'; look.onclick = () => { dock.open('text'); showFile(`media/${f.name}`) } }
+    if (f.kind === 'sound') { look.title = 'Listen from here'; look.onclick = (e) => listenTo(f, e) }
+    if (f.kind === 'clip') { look.title = 'Move over it to look through it'; look.onpointermove = (e) => { const b = look.getBoundingClientRect(); lookAt(f, clamp((e.clientX - b.left) / b.width, 0, 1)) } }
+    inView.observe(f.row)
+  }
+  f.row.querySelector('.facts').textContent = f.facts?.problem ?? factsText(f)
+  f.row.querySelector('.facts').classList.toggle('bad', !!f.facts?.problem)
+  const deep = f.kind === 'font' && f.name.includes('/')
+  f.row.querySelector('.uses').replaceWith(usesOf(f.uses, deep ? 'Fonts are only found directly in media/' : 'not named in the scene'))
+  return f.row
+}
+
+/// Finds out what is not known yet of a file that has come into view.
+function examine(f) {
+  const query = `name=${encodeURIComponent(f.name)}`
+  errands.add(async () => {
+    const reply = await call(`/about?${query}`)
+    if (!reply || !reply.ok) return
+    f.facts = await reply.json()
+    // A JSON file can turn out to be captions or an animation.
+    if (f.facts.kind && f.facts.kind !== f.kind && shelf.known.get(f.name) === f) layMedia(); else rowOf(f)
+    if (f.facts.first) f.row.querySelector('.look span').replaceWith(el('q', {}, f.facts.first))
+    if (f.facts.problem) return
+    if (f.kind === 'sound') { const wave = await call(`/wave?${query}`); if (wave && wave.ok) { f.wave = new Uint8Array(await wave.arrayBuffer()); drawSound(f) } }
+    else if (f.kind === 'clip') await lookAt(f, 0.5)
+    else if (f.kind === 'picture' || f.kind === 'font' || f.facts.kind === 'animation') {
+      const picture = await call(`/look?${query}&w=480`)
+      if (!picture || !picture.ok) return
+      const src = URL.createObjectURL(await picture.blob())
+      f.row.querySelector('.look').replaceChildren(el('img', { src, alt: '', draggable: false, onload: () => URL.revokeObjectURL(src) }))
+    }
+  })
+}
+
+/// A clip at a part of its length. Only the last place asked for is drawn.
+async function lookAt(f, part) {
+  f.want = part
+  if (f.looking || !f.facts?.seconds) return
+  f.looking = true
+  while (f.want !== null) {
+    const at = f.want
+    f.want = null
+    const reply = await call(`/look?name=${encodeURIComponent(f.name)}&w=480&at=${Math.round(clamp(at * f.facts.seconds, 0, f.facts.seconds - 0.06) * 1000)}`)
+    const picture = reply && reply.ok ? await createImageBitmap(await reply.blob()).catch(() => null) : null
+    if (!picture) break
+    const c = f.row.querySelector('canvas')
+    c.width = picture.width
+    c.height = picture.height
+    c.getContext('2d').drawImage(picture, 0, 0)
+    f.row.querySelector('.look span')?.remove()
+    f.row.querySelector('.look').style.setProperty('--at', `${at * 100}%`)
+  }
+  f.looking = false
+}
+
+function drawSound(f) {
+  const c = f.row.querySelector('canvas')
+  if (!f.wave || !c.clientWidth) return
+  f.row.querySelector('.look span')?.remove()
+  const { pen, w, h } = fitCanvas(c), all = f.wave.length / waves.RATE
+  pen.fillStyle = paint.quiet
+  for (let x = 0; x < w; x += 2) { const high = Math.max(loudest(f.wave, (x / w) * all, ((x + 2) / w) * all) * h, 1); pen.fillRect(x, (h - high) / 2, 1, high) }
+}
+const drawSounds = () => { for (const f of shelf.known.values()) if (f.wave && f.row?.isConnected) drawSound(f) }
+new ResizeObserver(drawSounds).observe($('files'))
+document.addEventListener('look', drawSounds)
+
+/// Plays a sound file from where it was clicked. Another click stops it.
+async function listenTo(f, e) {
+  const same = shelf.playing?.f === f
+  hush()
+  if (same || !f.facts?.seconds) return
+  pause()
+  const look = f.row.querySelector('.look'), b = look.getBoundingClientRect()
+  const from = e.detail ? clamp((e.clientX - b.left) / b.width, 0, 0.99) * f.facts.seconds : 0
+  const mine = shelf.playing = { f }
+  look.classList.add('playing')
+  const reply = await call(`/listen?name=${encodeURIComponent(f.name)}&from=${Math.round(from * 1000)}`)
+  const context = sound.ready()
+  await context.resume()
+  const buffer = reply && reply.ok ? await context.decodeAudioData(await reply.arrayBuffer()).catch(() => null) : null
+  if (shelf.playing !== mine) return
+  if (!buffer) { hush(); toast(`${f.name} cannot be played`); return }
+  const node = mine.node = context.createBufferSource()
+  node.buffer = buffer
+  node.connect(sound.gain)
+  node.onended = () => { if (shelf.playing === mine) hush() }
+  node.start()
+  const began = context.currentTime
+  const show = () => { if (shelf.playing !== mine) return; look.style.setProperty('--at', `${((from + context.currentTime - began) / f.facts.seconds) * 100}%`); requestAnimationFrame(show) }
+  show()
+}
+
+function hush() {
+  const p = shelf.playing
+  shelf.playing = null
+  if (!p) return
+  p.node?.stop()
+  p.f.row.querySelector('.look').classList.remove('playing')
+}
+
+$('tiles').addEventListener('click', () => {
+  const on = $('files').classList.toggle('large')
+  $('tiles').setAttribute('aria-pressed', on)
+  memory.set('large', on)
+  drawSounds()
+})
+$('files').classList.toggle('large', memory.get('large', false))
+$('tiles').setAttribute('aria-pressed', memory.get('large', false))
+"#
+
+priv const PAGE_NOTES_JS: str = r#"// Comments on the picture: a field to type in, marks drawn on it, and cards for those already sent. The program tells each one to
+// whoever started the preview. Places are kept in pixels of the film, so they stay right at any size.
+'use strict'
+
+/// `sent` is in the order of sending, each { note, line, marks, at, seen: [from, to] }. `at` is the frame that shows it: its own, or the
+/// last one when the film has become shorter since. `draft` is what is being written, `open` the number of the one being read, or -1.
+const notes = { sent: [], count: 0, draft: null, open: -1, frame: -1, stale: true }
+const field = $('note-text')
+const MOST_POINTS = 1000
+
+// ---- places
+
+function filmPoint(e) {
+  const b = $('paper').getBoundingClientRect()
+  return [clamp((e.clientX - b.left) / view.scale, 0, scene.width), clamp((e.clientY - b.top) / view.scale, 0, scene.height)]
+}
+const stagePoint = ([x, y]) => [view.x + x * view.scale, view.y + y * view.scale]
+
+/// Marks as the program reads them: `box X Y X Y` and `line X Y X Y ...`.
+const marksText = (marks) => marks.map((m) => `${m.boxed ? 'box' : 'line'} ${m.points.flat().map((n) => Math.round(n)).join(' ')}`).join('\n')
+const marksOf = (text) => text.split('\n').filter(Boolean).map((l) => {
+  const [kind, ...n] = l.split(' ')
+  return { boxed: kind === 'box', points: Array.from({ length: n.length >> 1 }, (_, i) => [+n[i * 2], +n[i * 2 + 1]]) }
+})
+
+/// The same red with a dark edge as in the picture that is saved.
+function drawMarks(marks, seen = 1) {
+  const wide = Math.max(Math.max(scene.width, scene.height) / 320, 2)
+  const g = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+  g.setAttribute('opacity', seen)
+  for (const { boxed, points } of marks) {
+    const [[x, y], [a, b]] = [points[0], points.at(-1)]
+    const way = boxed ? `M${x} ${y}H${a}V${b}H${x}z` : `M${points.map((p) => p.join(' ')).join('L')}`
+    for (const [colour, width] of [['#1a0004', wide * 2], ['#ff2a3c', wide]]) {
+      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      for (const [name, value] of Object.entries({ d: way, fill: 'none', stroke: colour, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) p.setAttribute(name, value)
+      g.append(p)
+    }
+  }
+  return g
+}
+
+// ---- writing one
+
+/// Opens the field at a place of the film. One that is still empty moves there.
+function writeNote([x, y]) {
+  if (!scene) return
+  pause()
+  readNote(-1)
+  if (!notes.draft) {
+    notes.draft = { frame: now(), x, y, marks: [], steps: [], at: -1 }
+    field.value = ''
+    remember()
+  } else if (!field.value.trim() && !notes.draft.marks.length) Object.assign(notes.draft, { x, y })
+  $('note').hidden = false
+  sizeField()
+  redrawNotes()
+  field.focus({ preventScroll: true })
+}
+
+function dropNote() {
+  notes.draft = null
+  $('note').hidden = true
+  field.blur()
+  redrawNotes()
+}
+
+/// Keeps text and marks as they are now, to come back to. Letters typed one after another are one step.
+function remember(typed = false) {
+  const d = notes.draft, when = performance.now()
+  const step = { text: field.value, from: field.selectionStart, to: field.selectionEnd, marks: [...d.marks] }
+  const joins = typed && d.typed && when - d.when < 900 && Math.abs(step.text.length - d.steps[d.at].text.length) === 1
+  if (!joins) d.at++
+  d.steps.length = d.at
+  d.steps.push(step)
+  Object.assign(d, { typed, when })
+}
+
+function replay(way) {
+  const d = notes.draft, step = d.steps[d.at + way]
+  if (!step) return
+  d.at += way
+  d.typed = false
+  d.marks = [...step.marks]
+  field.value = step.text
+  field.setSelectionRange(step.from, step.to)
+  sizeField()
+  redrawNotes()
+}
+
+async function sendNote() {
+  const d = notes.draft
+  if (!d || d.sending) return
+  if (!field.value.trim() && !d.marks.length) { hint('Write something or draw a mark'); return }
+  d.sending = true
+  const reply = await post('/note', JSON.stringify({ frame: d.frame, x: d.x, y: d.y, marks: marksText(d.marks), text: field.value }))
+  d.sending = false
+  if (reply && reply.ok) {
+    const { missed, heard } = await reply.json()
+    if (!heard) toast('Nobody has read this comment yet. Copy all has it too')
+    else if (missed) toast('The picture of this comment could not be saved, the comment itself is sent')
+    if (notes.draft === d) dropNote()
+    await loadNotes()
+  } else if (reply && reply.status === 403) { await renewKey(); hint('The preview was started again. Send it once more') }
+  else if (reply && reply.headers.get('Content-Type')?.includes('json')) hint(`Not sent. ${(await reply.json()).what}`)
+  else hint(`Not sent. ${await reason(reply)}`)
+}
+
+function hint(words = 'Enter sends, drag to draw') { $('note-hint').textContent = words }
+
+function sizeField() {
+  field.style.height = 'auto'
+  field.style.height = `${Math.min(field.scrollHeight, 220)}px`
+  hint()
+  placeNotes()
+}
+
+field.addEventListener('input', () => { if (notes.draft) { remember(true); sizeField() } })
+field.addEventListener('keydown', (e) => {
+  if (e.isComposing) return
+  const ctrl = e.ctrlKey || e.metaKey, letter = e.key.toLowerCase()
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendNote() }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dropNote() }
+  else if (ctrl && letter === 'z') { e.preventDefault(); replay(e.shiftKey ? 1 : -1) }
+  else if (ctrl && letter === 'y') { e.preventDefault(); replay(1) }
+})
+$('note').addEventListener('submit', (e) => { e.preventDefault(); sendNote() })
+
+/// Draws with the right button, or with a finger while a comment is written. Without moving it only says where the comment belongs.
+function startMark(e) {
+  pause()
+  const points = [filmPoint(e)], from = [e.clientX, e.clientY]
+  let last = from, real = false, boxed = e.shiftKey
+  const mark = () => ({ boxed, points: boxed ? [points[0], points.at(-1)] : points })
+  follow({ currentTarget: stage, pointerId: e.pointerId }, (at) => {
+    const by = Math.hypot(at.clientX - last[0], at.clientY - last[1])
+    real ||= Math.hypot(at.clientX - from[0], at.clientY - from[1]) > 4
+    if (!real || by < 1.5) return
+    last = [at.clientX, at.clientY]
+    boxed = at.shiftKey
+    points.push(filmPoint(at))
+    // A very long line loses every second point of the way so far.
+    if (points.length > MOST_POINTS) points.splice(0, points.length, ...points.filter((_, i) => i % 2 === 0))
+    notes.drawing = mark()
+    redrawNotes()
+  }, (at) => {
+    notes.drawing = null
+    if (at.type === 'pointercancel') { redrawNotes(); return }
+    if (!real) { writeNote(points[0]); return }
+    // The field opens beside what was drawn, and the comment belongs to where that began.
+    writeNote(points[0])
+    notes.draft.marks.push(mark())
+    remember()
+    redrawNotes()
+  })
+}
+stage.addEventListener('pointerdown', (e) => { if (e.button === 2 && scene && !onTop(e)) { e.preventDefault(); startMark(e) } })
+stage.addEventListener('contextmenu', (e) => { if (!e.target.closest('#mistake, #note')) e.preventDefault() })
+
+// ---- those already sent
+
+/// The frames around a comment in which it is seen: five seconds each way, but not past the edge of its scene. Where scenes overlap,
+/// only while all of them are there.
+function seenIn(frame) {
+  const reach = scene.fps * 5
+  let from = Math.max(frame - reach, 0), to = Math.min(frame + reach + 1, scene.frames), inScene = false
+  for (const s of scene.scenes) if (frame >= s.start && frame < s.end) { inScene = true; from = Math.max(from, s.start); to = Math.min(to, s.end) }
+  if (!inScene) for (const s of scene.scenes) { if (s.end <= frame) from = Math.max(from, s.end); else if (s.start > frame) to = Math.min(to, s.start) }
+  return [from, to]
+}
+
+/// How clearly a comment is seen at frame `f`: wholly at its own, fading over the last 1.2 seconds.
+function clarity({ at, seen: [from, to] }, f) {
+  if (f < from || f >= to) return 0
+  if (f === at) return 1
+  const edge = f < at ? from : to - 1
+  const t = Math.min(Math.abs(f - edge) / Math.min(Math.abs(at - edge), scene.fps * 1.2), 1)
+  return t * t * (3 - 2 * t)
+}
+
+async function loadNotes() {
+  const reply = await call('/notes'), list = reply?.ok ? await reply.json().catch(() => null) : null
+  if (!list) return
+  notes.sent = list.map(({ note, marks }) => ({ note, line: JSON.stringify(note), marks: marksOf(marks) }))
+  notes.count = list.length
+  // The program was started again and knows none of them.
+  if (notes.open >= list.length) notes.open = -1
+  listNotes()
+}
+
+/// Numbers of the comments in the order of the film.
+const inOrder = () => notes.sent.map((_, i) => i).sort((a, b) => notes.sent[a].note.frame - notes.sent[b].note.frame || a - b)
+const wordsOf = ({ note }) => note.text || 'Drawing'
+
+function listNotes() {
+  if (!scene) return
+  for (const n of notes.sent) { n.at = Math.min(n.note.frame, scene.frames - 1); n.seen = seenIn(n.at) }
+  const order = inOrder()
+  $('no-notes').hidden = order.length > 0
+  $('copy').disabled = !order.length
+  $('copy').textContent = order.length ? `Copy all (${order.length})` : 'Copy all'
+  $('notes').replaceChildren(...order.map((i) => {
+    const { note } = notes.sent[i]
+    return el('li', { value: note.id }, el('button', { onclick: () => readNote(i) }, el('b', {}, wordsOf(notes.sent[i])), el('span', {}, `${time(note.seconds)}, frame ${note.frame}${note.scenes.length ? `, ${note.scenes.map((s) => s.name).join(', ')}` : ''}`)))
+  }))
+  $('flags').replaceChildren(...order.map((i) => {
+    const { note } = notes.sent[i]
+    return el('button', { className: 'flag', title: `${wordsOf(notes.sent[i])} (frame ${note.frame})`, onclick: () => readNote(i), frame: notes.sent[i].at }, `${note.id}`)
+  }))
+  redraw()
+  redrawNotes()
+}
+
+function placeFlags() {
+  for (const e of $('flags').children) {
+    const x = xOf(e.frame / scene.fps)
+    e.hidden = x < -1 || x > across()
+    e.style.left = `${x}px`
+  }
+}
+
+/// Opens a comment that was sent, at its frame, or none for -1.
+function readNote(i) {
+  if (i === notes.open) return
+  notes.open = i
+  if (i >= 0) {
+    if (notes.draft && !field.value.trim() && !notes.draft.marks.length) dropNote()
+    if (clock.playing) halt()
+    goTo(notes.sent[i].at)
+    reach(notes.sent[i])
+  }
+  for (const li of $('notes').children) li.classList.toggle('open', i >= 0 && li.value === notes.sent[i].note.id)
+  redrawNotes()
+}
+
+/// Moves a picture that is larger than the stage until the comment can be seen.
+function reach({ note }) {
+  if (!view.zoom) return
+  const [x, y] = stagePoint(note.anchor), w = stage.clientWidth, h = stage.clientHeight
+  if (x > 20 && x < w - 20 && y > 20 && y < h - 20) return
+  view.x += w / 2 - x
+  view.y += h / 2 - y
+  placePicture()
+}
+
+function readNext(way) {
+  const order = inOrder(), at = order.indexOf(notes.open)
+  const to = order[at + way]
+  if (to !== undefined) readNote(to)
+}
+
+const copyNotes = async () => {
+  if (!notes.sent.length) { toast('There are no comments yet'); return }
+  // One line of JSON for each, in the order of sending, as an agent reads them.
+  const done = await copyText(notes.sent.map((n) => n.line).join('\n'))
+  toast(done ? (notes.sent.length === 1 ? 'Copied the comment' : `Copied ${notes.sent.length} comments`) : 'The browser did not allow copying')
+}
+$('copy').addEventListener('click', copyNotes)
+
+// ---- on the picture
+
+const redrawNotes = () => { notes.stale = true }
+
+/// At every tick: `f` is the frame on screen.
+function showNotes(f) {
+  if (f === notes.frame && !notes.stale) return
+  // An open comment closes when its frame is left.
+  if (notes.open >= 0 && f !== notes.sent[notes.open].at) notes.open = -1
+  if (notes.draft && f !== notes.draft.frame) { if (field.value.trim() || notes.draft.marks.length) { if (clock.playing) pause(); goTo(notes.draft.frame); toast('Enter sends the comment, Esc drops it'); return } dropNote() }
+  notes.frame = f
+  notes.stale = false
+  const near = notes.sent.map((n, i) => ({ n, i, seen: notes.draft ? 0 : notes.open < 0 ? clarity(n, f) : notes.open === i ? 1 : 0 })).filter((x) => x.seen > 0.01)
+  const drawn = near.map(({ n, seen }) => drawMarks(n.marks, seen))
+  if (notes.draft) drawn.push(drawMarks(notes.draft.marks))
+  if (notes.drawing) drawn.push(drawMarks([notes.drawing]))
+  $('marks').setAttribute('viewBox', `0 0 ${scene.width} ${scene.height}`)
+  $('marks').replaceChildren(...drawn)
+  const dots = [...near.map(({ n, seen }) => dotAt(n.note.anchor, seen)), ...(notes.draft ? [dotAt([notes.draft.x, notes.draft.y])] : [])]
+  $('cards').replaceChildren(...dots, ...near.map(({ n, i, seen }) => {
+    const open = i === notes.open
+    const card = el('div', { className: `card${open ? ' open' : ''}`, of: n }, el('button', { onclick: () => (open ? readNote(-1) : readNote(i)) }, el('i', {}, `${n.note.id}`), el('b', {}, wordsOf(n))))
+    card.style.opacity = seen
+    if (open) {
+      const order = inOrder(), at = order.indexOf(i)
+      card.append(el('p', {}, el('button', { title: 'The one before (Left)', disabled: at === 0, onclick: () => readNext(-1) }, '<'), `Comment ${at + 1} of ${order.length}, frame ${n.note.frame}`, el('button', { title: 'The next one (Right)', disabled: at === order.length - 1, onclick: () => readNext(1) }, '>')))
+    }
+    return card
+  }))
+  placeNotes()
+}
+
+/// The exact place that a comment is about.
+function dotAt(place, seen = 1) {
+  const dot = el('i', { className: 'dot', place })
+  dot.style.opacity = seen
+  return dot
+}
+
+/// How much two boxes, each [left, top, width, height], lie over each other.
+const overlap = (a, b) => Math.max(Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]), 0) * Math.max(Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]), 0)
+
+/// Puts the field and the cards beside their places: inside the stage, not over each other, and off what is marked where there is
+/// room for that.
+function placeNotes() {
+  const w = stage.clientWidth, h = stage.clientHeight, taken = []
+  const put = (e, of, place, marks) => {
+    const wide = e.offsetWidth, high = e.offsetHeight, [x, y] = stagePoint(place)
+    const points = [[x, y], ...marks.flatMap((m) => m.points.map(stagePoint))], [xs, ys] = [0, 1].map((n) => points.map((p) => p[n]))
+    const [left, top, right, bottom] = [Math.min(...xs) - 6, Math.min(...ys) - 6, Math.max(...xs) + 6, Math.max(...ys) + 6]
+    const beside = [[x + 14, y + 14], [right + 10, y - 14], [left - wide - 10, y - 14], [x - 14, bottom + 10], [x - 14, top - high - 10]]
+    const stacked = taken.flatMap((t) => [[t[0], t[1] + t[3] + 6], [t[0], t[1] - high - 6]])
+    // On a small stage the field stays at the bottom, so that there is room to draw.
+    const choices = e === $('note') && w < 540 ? [[8, h]] : [...beside, ...stacked]
+    let best = null, least = Infinity, side = 0
+    choices.forEach(([l, t], i) => {
+      const box = [clamp(l, 8, Math.max(w - wide - 8, 8)), clamp(t, 8, Math.max(h - high - 8, 8)), wide, high]
+      const far = Math.hypot(Math.max(box[0] - x, x - box[0] - wide, 0), Math.max(box[1] - y, y - box[1] - high, 0))
+      // The side from last time is a little better than others, so that nothing jumps about.
+      const cost = taken.reduce((sum, t) => sum + overlap(box, t), 0) * 10 + overlap(box, [left, top, right - left, bottom - top]) + far + (of.side === i ? 0 : 60)
+      if (cost < least) { least = cost; best = box; side = i }
+    })
+    of.side = side
+    taken.push(best)
+    e.style.transform = `translate(${Math.round(best[0])}px, ${Math.round(best[1])}px)`
+  }
+  if (notes.draft) put($('note'), notes.draft, [notes.draft.x, notes.draft.y], notes.draft.marks)
+  for (const c of $('cards').children) {
+    if (c.of) put(c, c.of, c.of.note.anchor, c.of.marks)
+    else { const [x, y] = stagePoint(c.place); c.style.transform = `translate(${x}px, ${y}px)` }
+  }
+}
+"#
+
+priv const PAGE_PLAYER_JS: str = r#"// The film: its time, its sound, and its pictures, which are asked for ahead and shown when they are due.
+'use strict'
+
+/// { width, height, fps, frames, scenes: [{ name, start, end }] } once the scene has worked for the first time.
 let scene = null
+/// Which load of the scene that is.
 let film = 0
+/// How many pictures the program draws at once.
 let hands = 2
-let version = 0
 
 // ---- time
 
-const clock = { playing: false, at: 0, since: 0, loop: true }
+/// `at` is where playing began, in seconds of the film, and `since` when, or null while the first frames are waited for. `piece` are
+/// the frames that play when only a part should, the last one not included.
+const clock = { playing: false, at: 0, since: 0, loop: true, piece: null }
 
 const length = () => (scene ? scene.frames / scene.fps : 0)
+/// The first frame that plays and the one after the last.
+const bounds = () => (clock.piece ? [clock.piece.from, clock.piece.to] : [0, scene.frames])
 
 /// Seconds into the film.
 function position() {
   if (!clock.playing || clock.since === null) return clock.at
-  let t = clock.at + (sound.node ? sound.context.currentTime - sound.began - (sound.context.outputLatency || 0) : (performance.now() - clock.since) / 1000)
-  t = Math.max(t, 0)
-  return clock.loop ? t % length() : Math.min(t, length())
+  const gone = sound.node ? sound.context.currentTime - sound.began - (sound.context.outputLatency || 0) : (performance.now() - clock.since) / 1000
+  // Until the first sound is heard the first picture stays.
+  const t = clock.at + Math.max(gone, 0)
+  const [from, to] = bounds().map((f) => f / scene.fps)
+  if (t < to) return t
+  return clock.loop ? from + ((t - from) % (to - from)) : to
 }
 
 const frameAt = (t) => clamp(Math.floor(t * scene.fps + 1e-4), 0, scene.frames - 1)
+const now = () => frameAt(position())
 
 function start() {
+  const [from, to] = bounds()
+  const f = frameAt(clock.at)
+  if (f < from || f >= to) clock.at = from / scene.fps
   clock.playing = true
   // The first frames have a moment to arrive, so that picture and sound set off together.
   clock.since = null
@@ -285,10 +1631,14 @@ function halt() {
   sound.stop()
 }
 
+/// Stops on the frame that is on screen.
+function pause() { if (clock.playing) { halt(); goTo(frameAt(clock.at)) } }
+
 function play() {
   if (!scene) return
-  if (clock.playing) { halt(); goTo(frameAt(clock.at)); return }
-  if (frameAt(clock.at) === scene.frames - 1) clock.at = 0
+  if (clock.playing) { pause(); return }
+  const [from, to] = bounds()
+  if (frameAt(clock.at) === to - 1) clock.at = from / scene.fps
   start()
 }
 
@@ -300,17 +1650,27 @@ function goTo(frame) {
 
 function step(by) {
   if (!scene) return
-  const from = frameAt(position())
+  const from = now()
   if (clock.playing) halt()
   goTo(from + by)
 }
 
 function jumpScene(way) {
   if (!scene) return
-  const f = frameAt(position())
+  const f = now()
   const starts = scene.scenes.map((s) => s.start)
   const to = way > 0 ? starts.find((s) => s > f) : starts.filter((s) => s < f).pop() ?? 0
   if (to !== undefined) goTo(to)
+}
+
+/// Plays only the frames `from` to `to`, or everything again without them.
+function setPiece(from, to) {
+  if (!scene) return
+  sound.swap(() => { clock.piece = to > from && (from > 0 || to < scene.frames) ? { from: clamp(from, 0, scene.frames - 1), to: clamp(to, 1, scene.frames) } : null })
+  const [first, end] = bounds()
+  if (clock.playing && (now() < first || now() >= end)) goTo(first)
+  place.set({ piece: clock.piece })
+  showPiece()
 }
 
 // ---- sound
@@ -318,19 +1678,23 @@ function jumpScene(way) {
 const sound = {
   context: null, gain: null, buffer: null, node: null, began: 0, version: 0, muted: false, level: 0.8,
 
+  ready() {
+    this.context ??= new AudioContext({ sampleRate: 48000, latencyHint: 'playback' })
+    if (!this.gain) { this.gain = this.context.createGain(); this.gain.connect(this.context.destination); this.turn() }
+    return this.context
+  },
+
   async load(v) {
     this.version = v
-    const reply = v ? await fetch('/sound').catch(() => null) : null
+    const reply = v ? await call('/sound') : null
     if (this.version !== v) return
     let buffer = null
     if (reply && reply.ok) {
-      this.context ??= new AudioContext({ sampleRate: 48000, latencyHint: 'playback' })
-      if (!this.gain) { this.gain = this.context.createGain(); this.gain.connect(this.context.destination); this.turn() }
-      buffer = await this.context.decodeAudioData(await reply.arrayBuffer()).catch(() => null)
+      buffer = await this.ready().decodeAudioData(await reply.arrayBuffer()).catch(() => null)
       if (this.version !== v) return
     } else if (reply && reply.status === 422) toast(`No sound: ${await reply.text()}`)
     this.swap(() => { this.buffer = buffer })
-    drawWave()
+    heardMix(buffer)
   },
 
   /// Changes something about the sound while it plays.
@@ -346,13 +1710,15 @@ const sound = {
     this.stop()
     // Browsers keep a page silent until it is touched; until then the time runs by itself.
     if (!this.buffer || this.context.state !== 'running' || at >= this.buffer.duration) return
+    const [from, to] = bounds().map((f) => f / scene.fps)
     this.node = this.context.createBufferSource()
     this.node.buffer = this.buffer
     this.node.loop = clock.loop
-    this.node.loopEnd = length()
+    this.node.loopStart = from
+    this.node.loopEnd = to
     this.node.connect(this.gain)
     this.began = this.context.currentTime
-    this.node.start(0, at)
+    if (clock.loop) this.node.start(0, at); else this.node.start(0, at, Math.max(to - at, 0))
   },
 
   stop() {
@@ -369,65 +1735,85 @@ const sound = {
     use('mute', this.muted || this.level === 0 ? 'mute' : 'sound')
     $('volume').value = this.muted ? 0 : Math.round(this.level * 100)
   },
+
+  set(level, muted) {
+    this.level = clamp(level, 0, 1)
+    this.muted = muted
+    memory.set('level', this.level)
+    memory.set('muted', muted)
+    this.turn()
+  },
 }
 
 // ---- frames
 
 /// Frame number to { blob, wide, sharp, picture, opening }. Pictures are kept unpacked only around the present.
-let store = new Map()
+const store = new Map()
 let asking = new Map()
 let kept = 0
 const KEEP_BYTES = 200e6
 const SIZES = [1, 0.75, 0.5, 0.375, 0.25, 0.125]
-// While playing: how far down SIZES to go, and how many frames to leave out, to keep time.
+/// While playing: how far down SIZES to go, and how many frames to leave out, to keep time.
 const pace = { down: 0, stride: 1, took: 0, easy: 0, hard: 0, seen: 0 }
+/// Frames that could not be drawn, and why. They are not asked for again until the scene changes.
+const broken = new Map()
+
+/// Whether the picture changes quickly, so that a smaller one of less quality will do.
+const moving = () => clock.playing || line.scrubbing
 
 function wantedWidth() {
-  const needed = (view.scale * scene.width * devicePixelRatio) / scene.width
+  const needed = view.scale * devicePixelRatio
   let at = 0
   while (at + 1 < SIZES.length && SIZES[at + 1] >= needed) at++
-  if (clock.playing) at = Math.min(at + pace.down, SIZES.length - 1)
+  if (moving()) at = Math.min(at + pace.down, SIZES.length - 1)
   return Math.max(Math.round(scene.width * SIZES[at]), Math.min(16, scene.width))
 }
 
 /// Whether `f` is as good as it needs to be.
 function good(f, wide) {
   const s = store.get(f)
-  return s && s.wide >= wide && (s.sharp || clock.playing)
+  return s && s.wide >= wide && (s.sharp || moving())
 }
 
 /// Frames wanted, the most urgent first.
 function wishes() {
-  const now = frameAt(position())
-  if (!clock.playing) return [now, now + 1, now - 1, now + 2].filter((f) => f >= 0 && f < scene.frames)
+  const f = now()
+  if (!clock.playing) return (line.scrubbing ? [f] : [f, f + 1, f - 1, f + 2]).filter((n) => n >= 0 && n < scene.frames)
+  const [begin, end] = bounds()
   const ahead = Math.ceil(Math.min(scene.fps, 40) / pace.stride)
   const late = clock.since === null ? 0 : Math.ceil((pace.took / 1000) * scene.fps)
-  const first = Math.ceil((now + late) / pace.stride) * pace.stride
-  const list = []
+  const first = Math.ceil((f + late) / pace.stride) * pace.stride
+  const list = new Set()
   for (let i = 0; i < ahead; i++) {
-    let f = first + i * pace.stride
-    if (f >= scene.frames) { if (!clock.loop) break; f = (f - scene.frames) % scene.frames; f -= f % pace.stride }
-    list.push(f)
+    let n = first + i * pace.stride
+    if (n >= end) { if (!clock.loop) break; n = begin + ((n - end) % (end - begin)); n -= n % pace.stride }
+    if (n >= begin) list.add(n)
   }
-  return list
+  return [...list]
 }
 
 function pump() {
   if (!scene) return
   const wide = wantedWidth()
   for (const f of wishes()) {
-    if (asking.size >= hands) break
-    if (!asking.has(f) && !good(f, wide) && !broken.has(f)) ask(f, wide)
+    if (asking.size >= hands) return
+    if (!asking.has(f) && !good(f, wide) && !broken.has(f)) fetchFrame(f, wide)
   }
+  if (!atEase()) return
+  thumbs.next()
+  errands.next()
 }
 
-async function ask(f, wide) {
+/// Whether there is time for something else than the pictures of the film.
+const atEase = () => line.scrubbing ? !asking.size : !clock.playing || (clock.since !== null && asking.size < Math.max(hands / 2, 1) && !pace.down && pace.stride === 1)
+
+async function fetchFrame(f, wide) {
   const mine = film
-  const sharp = !clock.playing
+  const sharp = !moving()
   const token = {}
   asking.set(f, token)
   const began = performance.now()
-  const reply = await fetch(`/frame?film=${mine}&n=${f}&w=${wide}&sharp=${sharp ? 1 : 0}`).catch(() => null)
+  const reply = await call(`/frame?film=${mine}&n=${f}&w=${wide}&sharp=${sharp ? 1 : 0}`)
   const blob = reply && reply.ok ? await reply.blob().catch(() => null) : null
   const trouble = reply && reply.status === 422 ? await reply.json().catch(() => null) : null
   if (asking.get(f) === token) asking.delete(f)
@@ -439,8 +1825,8 @@ async function ask(f, wide) {
     kept += blob.size
     // Oldest first, but never those that are about to be shown.
     for (const old of store.keys()) { if (kept <= KEEP_BYTES) break; if (!near(old)) forget(old) }
-    if (near(f)) open(f)
-    if (!sharp) adjust(performance.now() - began)
+    if (near(f) || line.scrubbing) unpack(f)
+    if (!sharp && clock.playing) adjust(performance.now() - began)
   }
   if (blob || trouble) pump(); else setTimeout(pump, 300)
 }
@@ -456,12 +1842,13 @@ function forget(f) {
 
 /// Frames from now to `f`, round the end when looping.
 function distance(f) {
-  const d = f - frameAt(position())
-  return clock.loop && d < -scene.frames / 2 ? d + scene.frames : d
+  const [begin, end] = bounds()
+  const d = f - now()
+  return clock.loop && d < (begin - end) / 2 ? d + end - begin : d
 }
 const near = (f) => { const d = distance(f); return d >= -2 && d <= (clock.playing ? 24 : 2) }
 
-async function open(f) {
+async function unpack(f) {
   const s = store.get(f)
   if (!s || s.picture || s.opening) return
   s.opening = true
@@ -469,6 +1856,7 @@ async function open(f) {
   s.opening = false
   if (s.gone) { if (picture) picture.close(); return }
   s.picture = picture
+  if (picture) thumbs.take(f, picture)
 }
 
 /// Lowers the size, then leaves out frames, when drawing cannot keep up; raises them again when it can with ease.
@@ -492,6 +1880,17 @@ function adjust(took) {
   }
 }
 
+/// Another state of the scene: nothing drawn so far is right any more.
+function newFilm(number, facts) {
+  film = number
+  scene = facts
+  for (const f of [...store.keys()]) forget(f)
+  asking = new Map()
+  broken.clear()
+  Object.assign(pace, { down: 0, stride: 1, took: 0, easy: 0, hard: 0, seen: 0 })
+  if (clock.piece && (clock.piece.from >= scene.frames || clock.piece.to > scene.frames)) clock.piece = null
+}
+
 const canvas = $('picture')
 const pen = canvas.getContext('2d', { alpha: false })
 let shown = null
@@ -503,12 +1902,14 @@ function tick() {
     const first = wishes().slice(0, 6)
     if (performance.now() > clock.patience || first.every((f) => store.get(f)?.picture)) setOff()
   }
-  if (clock.playing && !clock.loop && position() >= length()) { halt(); goTo(scene.frames - 1) }
-  const f = frameAt(position())
-  for (const [n, s] of store) { if (near(n)) open(n); else if (s.picture && n !== f) { s.picture.close(); s.picture = null } }
-  // Late: the newest picture that is due. Standing still, only the right one will do.
+  const end = bounds()[1]
+  if (clock.playing && !clock.loop && position() >= end / scene.fps) { halt(); goTo(end - 1) }
+  const f = now()
+  // Late: the newest picture that is due, or the nearest one while scrubbing. Standing still, only the right one will do.
   let best = store.get(f)?.picture ? f : -1
   if (best < 0 && clock.playing) for (let n = f - 1; n >= 0 && n > f - scene.fps; n--) if (store.get(n)?.picture) { best = n; break }
+  if (best < 0 && line.scrubbing) for (const [n, s] of store) if (s.picture && (best < 0 || Math.abs(n - f) < Math.abs(best - f))) best = n
+  for (const [n, s] of store) { if (near(n)) unpack(n); else if (s.picture && n !== best) { s.picture.close(); s.picture = null } }
   const s = store.get(best)
   if (s && shown !== s) {
     if (canvas.width !== s.picture.width || canvas.height !== s.picture.height) { canvas.width = s.picture.width; canvas.height = s.picture.height }
@@ -517,188 +1918,14 @@ function tick() {
   }
   if (clock.playing) pump()
   showTime(f)
+  showLine(f)
+  showNotes(f)
   if (pick.on && !clock.playing && (pick.frame !== f || pick.film !== film)) pick.load(f)
 }
+"#
 
-// ---- news of the scene
-
-/// Frames that could not be drawn, and why. They are not asked for again until the scene changes.
-const broken = new Map()
-let problem = null
-
-async function listen() {
-  for (;;) {
-    const news = await fetch(`/events?since=${version}`).then((reply) => (reply.ok ? reply.json() : null)).catch(() => null)
-    $('link').hidden = !!news
-    if (news) take(news)
-    else {
-      // The program was stopped. If it comes back at this address the page goes on.
-      version = 0
-      await new Promise((done) => setTimeout(done, 1000))
-    }
-  }
-}
-
-function take(news) {
-  const first = version === 0 && !scene
-  version = news.version
-  hands = news.hands
-  if (first) {
-    document.title = `${news.name}, bloodyframes`
-    $('name').textContent = news.name
-    clock.loop = news.loop
-    sound.muted = news.mute || localStorage.getItem('muted') === '1'
-    sound.level = clamp(Number(localStorage.getItem('level') ?? 0.8), 0, 1)
-    sound.turn()
-    showLoop()
-  }
-  problem = news.problem
-  if (news.film !== film && news.scene) {
-    const fresh = !scene
-    const was = fresh ? 0 : frameAt(position())
-    film = news.film
-    scene = news.scene
-    for (const f of [...store.keys()]) forget(f)
-    asking = new Map()
-    broken.clear()
-    Object.assign(pace, { down: 0, stride: 1, took: 0, easy: 0, hard: 0, seen: 0 })
-    layTimeline()
-    if (!view.zoom) fit(); else place()
-    if (fresh) { clock.at = news.start / scene.fps; if (!news.paused) start() } else if (!clock.playing) clock.at = clamp(was, 0, scene.frames - 1) / scene.fps
-    fillParts()
-  }
-  $('facts').textContent = news.compiling ? 'Compiling the scene' : scene ? `${scene.width} x ${scene.height}, ${scene.fps} fps, ${time(length())}` : ''
-  if (news.sound !== sound.version) sound.load(news.sound)
-  layTracks(news.tracks)
-  showMistake()
-  showMaking(news.render)
-  pump()
-}
-
-let told = null
-function showMistake() {
-  const m = problem || (scene && broken.get(frameAt(position())))
-  if (m === told) return
-  told = m
-  const box = $('mistake')
-  box.hidden = !m
-  if (!m) return
-  box.querySelector('.what').textContent = m.what
-  box.querySelector('.where').textContent = m.line ? `${m.file}, line ${m.line}` : m.file
-  box.querySelector('pre').replaceChildren(...m.source.map((l) => {
-    const e = document.createElement(l.startsWith('>') ? 'b' : 'span')
-    e.textContent = `${l}\n`
-    return e
-  }))
-}
-
-let toasting = 0
-function toast(text) {
-  $('toast').textContent = text
-  $('toast').classList.add('on')
-  clearTimeout(toasting)
-  toasting = setTimeout(() => $('toast').classList.remove('on'), 3500)
-}
-
-// ---- controls
-
-const use = (button, icon) => { const u = $(button).querySelector('use'); const to = `${'#'}i-${icon}`; if (u.getAttribute('href') !== to) u.setAttribute('href', to) }
-
-function time(t) {
-  const c = Math.round(t * 100)
-  const two = (n) => String(n).padStart(2, '0')
-  return `${Math.floor(c / 6000)}:${two(Math.floor(c / 100) % 60)}.${two(c % 100)}`
-}
-
-let timed = ''
-function showTime(f) {
-  const key = `${f} ${film} ${clock.playing} ${stretch}`
-  if (key === timed) return
-  timed = key
-  showMistake()
-  $('clock').querySelector('b').textContent = time(f / scene.fps)
-  $('clock').querySelector('span').textContent = `frame ${f} of ${scene.frames}`
-  use('play', clock.playing ? 'pause' : 'play')
-  const part = scene.frames > 1 ? f / (scene.frames - 1) : 0
-  const tracks = $('tracks')
-  $('head').style.left = `calc(${part * 100}% - ${part * 2}px)`
-  tracks.setAttribute('aria-valuemax', scene.frames - 1)
-  tracks.setAttribute('aria-valuenow', f)
-  tracks.setAttribute('aria-valuetext', time(f / scene.fps))
-  for (const b of $('scenes').querySelectorAll('.bar')) b.classList.toggle('now', f >= b.from && f < b.to)
-  if (stretch > 1 && !scrubbing) {
-    const box = $('timeline'), x = part * tracks.offsetWidth
-    if (x < box.scrollLeft || x > box.scrollLeft + box.clientWidth - 40) box.scrollLeft = x - box.clientWidth * 0.1
-  }
-}
-
-const showLoop = () => $('loop').setAttribute('aria-pressed', clock.loop)
-function loop() { sound.swap(() => { clock.loop = !clock.loop }); showLoop() }
-function mute() {
-  sound.muted = !sound.muted
-  if (!sound.muted && sound.level === 0) sound.level = 0.8
-  localStorage.setItem('muted', sound.muted ? 1 : 0)
-  localStorage.setItem('level', sound.level)
-  sound.turn()
-}
-
-async function still() {
-  if (!scene) return
-  const reply = await post(`/still?film=${film}&n=${frameAt(position())}`).catch(() => null)
-  const said = reply && reply.ok ? await reply.json() : null
-  toast(said ? `Saved ${said.saved}` : 'The still was not saved')
-}
-
-function fullScreen() {
-  if (document.fullscreenElement) document.exitFullscreen()
-  else document.documentElement.requestFullscreen?.().catch(() => toast('This browser does not allow full screen'))
-}
-let idling = 0
-function awake() {
-  document.body.classList.remove('idle')
-  clearTimeout(idling)
-  idling = setTimeout(() => document.body.classList.add('idle'), 2500)
-}
-document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('full', !!document.fullscreenElement); awake() })
-document.addEventListener('pointermove', awake)
-
-const help = () => { const d = $('help'); if (d.open) d.close(); else d.showModal() }
-
-function side(which) {
-  pick.set(which === 'picked')
-  $('side').hidden = !which
-  $('picked').hidden = which !== 'picked'
-  $('making').hidden = which !== 'making'
-  $('render').setAttribute('aria-pressed', which === 'making')
-}
-
-for (const [id, act] of Object.entries({
-  play, loop, mute, still, back: () => step(-1), next: () => step(1), full: fullScreen, 'help-open': help, 'help-close': help,
-  zoom: () => { zoomTo(view.zoom ? 0 : 1) }, pick: () => side(pick.on ? '' : 'picked'), 'side-close': () => side(''),
-  render: () => side($('making').hidden || $('side').hidden ? 'making' : ''), make, cancel: () => post('/cancel'),
-})) $(id).addEventListener('click', (e) => { act(); if (e.detail) e.currentTarget.blur() })
-
-$('volume').addEventListener('input', (e) => { sound.level = e.target.value / 100; sound.muted = false; localStorage.setItem('level', sound.level); localStorage.setItem('muted', 0); sound.turn() })
-$('volume').addEventListener('pointerup', (e) => e.target.blur())
-for (const kind of ['pointerdown', 'keydown']) document.addEventListener(kind, () => sound.wake(), true)
-
-document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey) return
-  const on = e.target
-  if (on.matches('select, input')) return
-  if (e.key === ' ' && on.matches('button')) return
-  if ($('help').open && !'hH?'.includes(e.key)) return
-  const act = {
-    ' ': play, ArrowLeft: () => step(e.shiftKey ? -scene?.fps : -1), ArrowRight: () => step(e.shiftKey ? scene?.fps : 1),
-    ArrowDown: () => jumpScene(1), ArrowUp: () => jumpScene(-1), Home: () => goTo(0), End: () => { if (clock.playing) halt(); goTo(Infinity) },
-    l: loop, m: mute, f: fullScreen, s: still, r: () => post('/reload'), p: () => side(pick.on ? '' : 'picked'),
-    0: () => zoomTo(0), 1: () => zoomTo(1), '+': () => zoomTo(view.scale * 1.25), '=': () => zoomTo(view.scale * 1.25), '-': () => zoomTo(view.scale / 1.25),
-    h: help, '?': help, F1: help, Escape: () => side(''),
-  }[e.key.length === 1 ? e.key.toLowerCase() : e.key]
-  if (act) { e.preventDefault(); act() }
-})
-
-// ---- the picture: zoom, move, pick
+priv const PAGE_STAGE_JS: str = r#"// The picture: zooming it, moving it, and finding out what an element in it is.
+'use strict'
 
 /// `scale` is page pixels for one pixel of the film. `zoom` 0 follows the size of the stage.
 const view = { zoom: 0, scale: 1, x: 0, y: 0 }
@@ -710,10 +1937,10 @@ function fit() {
   view.scale = Math.max(Math.min((w - gap * 2) / scene.width, (h - gap * 2) / scene.height), 0.01)
   view.x = (w - scene.width * view.scale) / 2
   view.y = (h - scene.height * view.scale) / 2
-  place()
+  placePicture()
 }
 
-function place() {
+function placePicture() {
   const p = $('paper')
   p.style.width = `${scene.width * view.scale}px`
   p.style.height = `${scene.height * view.scale}px`
@@ -721,6 +1948,7 @@ function place() {
   canvas.style.imageRendering = view.scale * devicePixelRatio >= 3 ? 'pixelated' : ''
   $('zoom').textContent = view.zoom ? `${Math.round(view.scale * 100)}%` : 'fit'
   pick.place()
+  placeNotes()
   pump()
 }
 
@@ -732,13 +1960,16 @@ function zoomTo(k, x = stage.clientWidth / 2, y = stage.clientHeight / 2) {
   view.x = x - ((x - view.x) * k) / view.scale
   view.y = y - ((y - view.y) * k) / view.scale
   view.zoom = view.scale = k
-  place()
+  placePicture()
 }
 
-new ResizeObserver(() => { if (scene && !view.zoom) fit(); drawWave() }).observe(stage)
+new ResizeObserver(() => { if (scene) { if (view.zoom) placePicture(); else fit() } }).observe(stage)
+
+/// What lies on the picture and is not part of it.
+const onTop = (e) => e.target.closest('#mistake, #note, .card')
 
 stage.addEventListener('wheel', (e) => {
-  if (e.target.closest('#mistake')) return
+  if (onTop(e)) return
   e.preventDefault()
   const box = stage.getBoundingClientRect()
   zoomTo(view.scale * Math.exp(-clamp(e.deltaY, -100, 100) * 0.0022), e.clientX - box.left, e.clientY - box.top)
@@ -747,7 +1978,9 @@ stage.addEventListener('wheel', (e) => {
 const fingers = new Map()
 let moved = 0
 stage.addEventListener('pointerdown', (e) => {
-  if (e.button || !scene || e.target.closest('#mistake')) return
+  if (e.button || !scene || onTop(e)) return
+  // A finger has no right button: while a comment is written, it draws.
+  if (e.pointerType === 'touch' && notes.draft && !fingers.size) { startMark(e); return }
   fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
   moved = fingers.size > 1 ? 100 : 0
   stage.setPointerCapture(e.pointerId)
@@ -764,13 +1997,14 @@ stage.addEventListener('pointermove', (e) => {
     const box = stage.getBoundingClientRect()
     const k = Math.hypot(e.clientX - other.x, e.clientY - other.y) / Math.max(Math.hypot(was.x - other.x, was.y - other.y), 1)
     zoomTo(view.scale * k, (e.clientX + other.x) / 2 - box.left, (e.clientY + other.y) / 2 - box.top)
-  } else { view.zoom = view.scale; view.x += dx; view.y += dy; place() }
+  } else { view.zoom = view.scale; view.x += dx; view.y += dy; placePicture() }
   fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
 })
 for (const kind of ['pointerup', 'pointercancel']) stage.addEventListener(kind, (e) => {
   if (!fingers.delete(e.pointerId)) return
   stage.classList.remove('dragging')
-  if (kind === 'pointerup' && moved < 5 && pick.on) pick.click(e.clientX, e.clientY)
+  if (kind !== 'pointerup' || moved >= 5) return
+  if (pick.on) pick.click(e.clientX, e.clientY); else readNote(-1)
 })
 
 /// Finds elements by laying the frame's markup, unseen, over the picture and asking the browser what is at a point.
@@ -780,8 +2014,7 @@ const pick = {
   set(on) {
     if (on === this.on) return
     this.on = on
-    if (on && clock.playing) { halt(); goTo(frameAt(clock.at)) }
-    $('pick').setAttribute('aria-pressed', on)
+    if (on) pause()
     stage.classList.toggle('picking', on)
     if (!on) { this.frame = -1; this.choose(null); this.host?.remove(); this.host = null }
   },
@@ -790,7 +2023,7 @@ const pick = {
     this.frame = f
     this.film = film
     this.loading = true
-    const text = await fetch(`/svg?film=${film}&n=${f}`).then((reply) => (reply.ok ? reply.text() : '')).catch(() => '')
+    const reply = await call(`/svg?film=${film}&n=${f}`), text = reply?.ok ? await reply.text().catch(() => '') : ''
     if (this.frame !== f) return
     this.loading = false
     if (!text || !this.on) return
@@ -872,14 +2105,10 @@ const pick = {
     const line = []
     for (let up = e; up && this.real.has(up); up = up === this.top ? null : up.parentNode) line.unshift(up)
     $('crumbs').replaceChildren(...line.map((x) => {
-      const b = document.createElement('button')
       const id = this.real.get(x).id
-      b.textContent = this.real.get(x).nodeName + (id ? `${'#'}${id}` : '')
-      b.addEventListener('click', () => this.choose(x))
-      return b
+      return el('button', { textContent: this.real.get(x).nodeName + (id ? `${'#'}${id}` : ''), onclick: () => this.choose(x) })
     }))
-    const words = real && !real.children.length ? real.textContent.trim() : ''
-    $('words').textContent = words
+    $('words').textContent = real && !real.children.length ? real.textContent.trim() : ''
     $('attributes').replaceChildren(...(real ? [...real.attributes] : []).map((a) => {
       const row = document.createElement('tr'), name = row.insertCell(), value = row.insertCell()
       name.textContent = a.name
@@ -889,146 +2118,823 @@ const pick = {
     }))
   },
 }
+"#
 
-// ---- timeline
+priv const PAGE_TEXT_JS: str = r#"// The text of the scene: its files, with numbers, colours and the mistake at its line. The browser's own text field does the
+// writing, with letters that cannot be seen, and the same text lies behind it in colours.
+'use strict'
 
-let stretch = 1
-let scrubbing = false
+const code = $('code')
+const LINE = 20
 
-const bar = (from, to, total, text) => {
-  const b = document.createElement('div')
-  b.className = 'bar'
-  b.style.left = `${(from / total) * 100}%`
-  b.style.width = `${((to - from) / total) * 100}%`
-  const s = document.createElement('span')
-  s.textContent = b.title = text
-  b.append(s)
-  return b
+/// `list` is what there is, as { name, version }. An open file is { name, text, saved, base, seen, scroll, from, to }: what is in the
+/// field, what is in the file, which version of the file that is, and the version that another program has made of it since.
+const files = { list: [], open: new Map(), now: null, wanted: null }
+
+const unsaved = (f) => f.text !== f.saved
+const anyUnsaved = () => [...files.open.values()].some(unsaved)
+
+async function loadText(name) {
+  const reply = await call(`/text?name=${encodeURIComponent(name)}`)
+  if (!reply || !reply.ok) { toast(`${name}: ${await reason(reply)}`); return null }
+  const { text, version } = await reply.json()
+  // The field only knows line ends of one kind. The file gets back the ones it had.
+  return { text: text.replaceAll('\r\n', '\n'), windows: text.includes('\r\n'), base: version }
 }
 
-/// Puts bars in as few rows as they need without covering each other.
-function rows(list) {
-  const out = []
-  for (const { from, to, el } of list) {
-    let r = out.find((x) => x.end <= from)
-    if (!r) { r = { end: 0, row: document.createElement('div') }; r.row.className = 'row'; out.push(r) }
-    r.end = to
-    r.row.append(el)
+/// Shows a file, at `line` when there is one.
+async function showFile(name, line = 0) {
+  files.wanted = name
+  if (!files.open.has(name)) {
+    const got = await loadText(name)
+    if (!got) return
+    files.open.set(name, { name, ...got, saved: got.text, scroll: 0, from: 0, to: 0 })
   }
-  return out.map((r) => r.row)
+  if (files.wanted !== name) return
+  leaveFile()
+  const f = files.now = files.open.get(name)
+  code.value = f.text
+  code.setSelectionRange(f.from, f.to)
+  code.scrollTop = f.scroll
+  $('file').value = name
+  place.set({ file: name })
+  colours.read()
+  showSaved()
+  if (line) goToLine(line)
 }
 
-function layTimeline() {
-  $('scenes').replaceChildren(...rows(scene.scenes.map((s) => {
-    const el = bar(s.start, s.end, scene.frames, s.name)
-    el.from = s.start
-    el.to = s.end
-    return { from: s.start, to: s.end, el }
-  })))
-  layRuler()
-  timed = ''
+function leaveFile() {
+  const f = files.now
+  if (f) Object.assign(f, { scroll: code.scrollTop, from: code.selectionStart, to: code.selectionEnd })
 }
 
-function layRuler() {
-  if (!scene) return
-  const wide = $('timeline').clientWidth * stretch
-  const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800].find((s) => (s / length()) * wide > 64) ?? 3600
-  const marks = []
-  for (let i = 0; i * step < length() - step * 0.3; i++) {
-    const m = document.createElement('span'), t = i * step
-    m.style.left = `${(t / length()) * 100}%`
-    m.textContent = step < 1 ? `${t.toFixed(1)}s` : `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
-    marks.push(m)
+function goToLine(n) {
+  const at = files.now.text.split('\n').slice(0, n - 1).reduce((sum, l) => sum + l.length + 1, 0)
+  code.focus()
+  code.setSelectionRange(at, at)
+  code.scrollTop = Math.max((n - 1) * LINE - code.clientHeight / 2, 0)
+  code.scrollLeft = 0
+  colours.show()
+}
+
+/// News: the texts there are now, and their versions.
+function takeTexts(list) {
+  const names = (l) => l.map((t) => t.name).join('\n')
+  const other = names(list) !== names(files.list)
+  files.list = list
+  if (other) {
+    const group = (label, some) => { const g = el('optgroup', { label }); g.append(...some.map((t) => new Option(t.name.replace('media/', ''), t.name))); return some.length ? [g] : [] }
+    $('file').replaceChildren(...group('scene', list.filter((t) => !t.name.startsWith('media/'))), ...group('media', list.filter((t) => t.name.startsWith('media/'))))
+    if (files.now) $('file').value = files.now.name
   }
-  $('ruler').replaceChildren(...marks)
+  for (const f of files.open.values()) checkVersion(f)
+  if (!files.now && dock.isOpen('text')) openText()
 }
 
-let tracksKey = ''
-function layTracks(list) {
-  const key = JSON.stringify([list, length()])
-  if (key === tracksKey || !scene) return
-  tracksKey = key
-  $('sounds').replaceChildren(...rows(list.map((t) => {
-    const el = bar(t.start, t.end, length(), t.file)
-    el.classList.toggle('voice', t.voice)
-    return { from: t.start, to: t.end, el }
-  })))
+const openText = () => { const last = place.get().file; showFile(files.list.some((t) => t.name === last) ? last : files.list[0]?.name ?? 'scene.blood') }
+
+/// Another program may have written the file. Nothing is lost by taking its text, unless something here was not saved yet.
+async function checkVersion(f) {
+  const version = files.list.find((t) => t.name === f.name)?.version
+  if (!version || f.saving || version === f.base) { if (f.seen) { f.seen = null; showSaved() } return }
+  if (unsaved(f)) { f.seen = version; showSaved(); return }
+  const got = await loadText(f.name)
+  if (!got || unsaved(f) || f.saving) return
+  takeTheirs(f, got)
 }
 
-function drawWave() {
-  const c = $('wave')
-  c.hidden = !sound.buffer
-  if (c.hidden || !scene) return
-  const w = (c.width = Math.min(Math.round(c.clientWidth * devicePixelRatio), 8000)), h = (c.height = Math.round(c.clientHeight * devicePixelRatio))
-  const g = c.getContext('2d'), d = sound.buffer.getChannelData(0), per = d.length / w
-  g.fillStyle = getComputedStyle(c).getPropertyValue('--red')
-  for (let x = 0; x < w; x++) {
-    let top = 0
-    const to = Math.floor((x + 1) * per), hop = Math.max(Math.floor(per / 60), 1)
-    for (let i = Math.floor(x * per); i < to; i += hop) top = Math.max(top, Math.abs(d[i]))
-    const tall = Math.max(top * h, 1)
-    g.fillRect(x, (h - tall) / 2, 1, tall)
+function takeTheirs(f, got) {
+  Object.assign(f, got, { saved: got.text, seen: null })
+  if (f === files.now) {
+    const { scrollTop, selectionStart } = code
+    code.value = f.text
+    code.setSelectionRange(selectionStart, selectionStart)
+    code.scrollTop = scrollTop
+    colours.read()
+  }
+  showSaved()
+}
+
+async function save(over = false) {
+  const f = files.now
+  if (!f || f.saving) return
+  const text = f.text
+  f.saving = true
+  const reply = await post(`/text?name=${encodeURIComponent(f.name)}&base=${over ? f.seen : f.base}`, f.windows ? text.replaceAll('\n', '\r\n') : text)
+  f.saving = false
+  if (reply && reply.ok) {
+    f.base = (await reply.json()).version
+    f.saved = text
+    f.seen = null
+  } else if (reply && reply.status === 409) f.seen = (await reply.json()).version
+  else if (reply && reply.status === 403) { await renewKey(); toast('The preview was started again. Save once more') }
+  else toast(`Not saved. ${await reason(reply)}`)
+  showSaved()
+}
+
+function showSaved() {
+  const f = files.now
+  $('save').disabled = !f || !unsaved(f)
+  $('clash').hidden = !f?.seen
+  document.querySelector('[data-part=text]').classList.toggle('unsaved', anyUnsaved())
+  for (const o of $('file').querySelectorAll('option')) {
+    const open = files.open.get(o.value), name = o.value.replace('media/', '')
+    o.textContent = open && unsaved(open) ? `${name} *` : name
   }
 }
+
+$('file').addEventListener('change', (e) => showFile(e.target.value))
+$('save').addEventListener('click', () => save())
+$('theirs').addEventListener('click', async () => { const f = files.now, got = await loadText(f.name); if (got) takeTheirs(f, got) })
+$('mine').addEventListener('click', () => save(true))
+addEventListener('beforeunload', (e) => { if (anyUnsaved()) e.preventDefault() })
+
+// ---- colours
+
+const WORDS = {
+  blood: 'as assert break by catch const continue defer derive else enum extern fail fails false fn for from if impl in is let linear loop match move mut namespace needs priv provide pub return self service shareable static struct test trait true try type use view where while with',
+  glsl: 'attribute bool break case const continue default discard do else false float for highp if in inout int ivec2 ivec3 ivec4 layout lowp mat2 mat3 mat4 mediump out precision return sampler2D struct switch true uint uniform varying vec2 vec3 vec4 void while',
+}
+const IS_WORD = Object.fromEntries(Object.entries(WORDS).map(([kind, words]) => [kind, new Set(words.split(' '))]))
+const PLAIN = { blood: /\/\/.*|r#"|"""|"|@\w+|[A-Za-z_]\w*|\d[\w.]*|[{}]/g, glsl: /\/\/.*|\/\*|^\s*#.*|[A-Za-z_]\w*|\d[\w.]*|[{}]/g, json: /"(?:[^"\\]|\\.)*"?|-?\d[\w.+-]*|\b(?:true|false|null)\b/g, captions: /^\d+$|[\d:.,]+ --> .*|^(?:WEBVTT|NOTE|STYLE).*/g }
+
+function kindOf(name) {
+  const end = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+  return { blood: 'blood', glsl: 'glsl', frag: 'glsl', vert: 'glsl', json: 'json', vtt: 'captions', srt: 'captions' }[end] ?? ''
+}
+
+/// Reads one line. `open` says what it begins inside of, the innermost last: `"` a text, `b` one between three quotes, `r` a raw one,
+/// `{` an expression in a text, `*` a comment. `put` gets each piece with its colour, if there is one. Gives what is open afterwards.
+function readLine(text, kind, open, put) {
+  if (!kind) { put?.(text, ''); return open }
+  let at = 0
+  const take = (to, colour) => { if (to > at) put?.(text.slice(at, to), colour); at = to }
+  while (at < text.length) {
+    const inside = open.at(-1)
+    if (inside === '*') {
+      const end = text.indexOf('*/', at)
+      take(end < 0 ? text.length : end + 2, 'c')
+      if (end < 0) return open
+      open = open.slice(0, -1)
+    } else if (inside === '"' || inside === 'b' || inside === 'r') {
+      const stop = inside === 'r' ? /"\x23/g : inside === 'b' ? /"""|\\.|\$\w+|\$\{|\$\$/g : /"|\\.|\$\w+|\$\{|\$\$/g
+      stop.lastIndex = at
+      const m = stop.exec(text)
+      take(m ? m.index : text.length, 's')
+      if (!m) break
+      const end = m.index + m[0].length
+      if (m[0] === '${') { take(end, 'h'); open += '{' }
+      else if (m[0][0] === '$' && m[0] !== '$$') take(end, 'h')
+      else { take(end, 's'); if (m[0][0] === '"') open = open.slice(0, -1) }
+    } else {
+      const next = PLAIN[kind]
+      next.lastIndex = at
+      const m = next.exec(text)
+      take(m ? m.index : text.length, '')
+      if (!m) break
+      const word = m[0], end = m.index + word.length
+      if (word.startsWith('//') || (kind === 'glsl' && word.trim().startsWith('#'))) take(end, 'c')
+      else if (word === '/*') { take(end, 'c'); open += '*' }
+      else if (kind === 'captions') take(end, 'n')
+      else if (kind === 'json') take(end, word[0] === '"' ? (/^\s*:/.test(text.slice(end)) ? 't' : 's') : 'n')
+      else if (word === '"' || word === '"""' || word === 'r#"') { take(end, 's'); open += { '"': '"', '"""': 'b', 'r#"': 'r' }[word] }
+      else if (word === '{') { take(end, ''); if (open) open += '{' }
+      else if (word === '}') { const hole = open.at(-1) === '{'; if (hole) open = open.slice(0, -1); take(end, hole && open.at(-1) !== '{' && open ? 'h' : '') }
+      else if (/\d/.test(word[0])) take(end, 'n')
+      else take(end, word[0] === '@' ? 't' : IS_WORD[kind].has(word) ? 'k' : /[A-Z]/.test(word[0]) ? 't' : '')
+    }
+  }
+  // A text between single quotes ends with its line, whatever is still open in it.
+  const cut = open.indexOf('"')
+  return cut < 0 ? open : open.slice(0, cut)
+}
+
+/// The colours behind the field. Only the lines in view are there, so that long files stay quick.
+const colours = {
+  lines: [''], open: [''], kind: '', first: -1, wrong: 0,
+
+  /// After every change: from the first line that is another one, what each line begins inside of.
+  read() {
+    const f = files.now, kind = kindOf(f.name), before = kind === this.kind && f === this.file ? this.lines : []
+    const lines = f.text.split('\n')
+    let same = 0
+    while (same < lines.length && same < before.length && lines[same] === before[same]) same++
+    // A mistake moves with its line.
+    if (this.wrong && before.length) { let end = 0; while (end < lines.length - same && end < before.length - same && lines.at(-1 - end) === before.at(-1 - end)) end++; if (this.wrong > before.length - end) this.wrong += lines.length - before.length }
+    Object.assign(this, { file: f, kind, lines })
+    this.open.length = Math.min(same + 1, this.open.length)
+    if (!before.length) this.open = ['']
+    for (let i = this.open.length - 1; i < lines.length; i++) this.open[i + 1] = readLine(lines[i], kind, this.open[i], null)
+    this.open.length = lines.length + 1
+    this.show(true)
+  },
+
+  show(all = false) {
+    if (!files.now) return
+    const first = Math.max(Math.floor(code.scrollTop / LINE) - 2, 0), count = Math.ceil(code.clientHeight / LINE) + 5
+    const layer = $('paint'), last = Math.min(first + count, this.lines.length)
+    if (all || first !== this.first || count !== this.count) {
+      Object.assign(this, { first, count })
+      const rows = [], numbers = []
+      for (let i = first; i < last; i++) {
+        const row = el('div', i + 1 === this.wrong ? { className: 'bad' } : {})
+        readLine(this.lines[i], this.kind, this.open[i], (text, colour) => row.append(colour ? el('span', { className: colour }, text) : text))
+        if (i + 1 === this.wrong) row.append(el('em', {}, this.what))
+        if (!this.lines[i] && i + 1 !== this.wrong) row.append('\n')
+        rows.push(row)
+        numbers.push(el('div', i + 1 === this.wrong ? { className: 'bad' } : {}, `${i + 1}`))
+      }
+      layer.replaceChildren(...rows)
+      $('gutter').replaceChildren(...numbers)
+      $('gutter').style.width = `${String(this.lines.length).length + 2.5}ch`
+    }
+    const y = first * LINE - code.scrollTop
+    layer.style.transform = `translate(${-code.scrollLeft}px, ${y}px)`
+    $('gutter').style.transform = `translateY(${y}px)`
+  },
+
+  /// Marks the line of a mistake, if it is in the file that is shown.
+  mark(m) {
+    const here = m && m.line && m.name === files.now?.name
+    const line = here ? m.line : 0, what = here ? m.what : ''
+    if (line === this.wrong && what === this.what) return
+    Object.assign(this, { wrong: line, what })
+    this.show(true)
+  },
+}
+code.addEventListener('scroll', () => colours.show())
+new ResizeObserver(() => colours.show()).observe(code)
+
+// ---- writing
+
+code.addEventListener('input', () => {
+  const f = files.now
+  if (!f) return
+  f.text = code.value
+  colours.read()
+  showSaved()
+})
+
+/// Writes over what is selected, so that the browser can undo it.
+function write(text) {
+  if (!document.execCommand('insertText', false, text)) { code.setRangeText(text, code.selectionStart, code.selectionEnd, 'end'); code.dispatchEvent(new Event('input')) }
+}
+
+/// Changes every line that is touched by the selection.
+function writeLines(change) {
+  const { value, selectionStart: a, selectionEnd: b } = code
+  const from = value.lastIndexOf('\n', a - 1) + 1, end = value.indexOf('\n', Math.max(b - (b > a && value[b - 1] === '\n' ? 1 : 0), a)), to = end < 0 ? value.length : end
+  const old = value.slice(from, to).split('\n'), fresh = change(old)
+  code.setSelectionRange(from, to)
+  write(fresh.join('\n'))
+  if (a === b) { const at = Math.max(a + fresh[0].length - old[0].length, from); code.setSelectionRange(at, at) } else code.setSelectionRange(from, from + fresh.join('\n').length)
+}
+
+const indented = (l) => (l ? `    ${l}` : l)
+const outdented = (l) => l.replace(/^ {1,4}|^\t/, '')
+
+code.addEventListener('keydown', (e) => {
+  if (e.isComposing) return
+  const { value, selectionStart: a, selectionEnd: b } = code
+  const ctrl = e.ctrlKey || e.metaKey
+  if (e.key === 'Escape') code.blur()
+  else if (e.key === 'Tab' && !ctrl && !e.altKey) {
+    e.preventDefault()
+    if (e.shiftKey) writeLines((l) => l.map(outdented)); else if (a !== b && value.slice(a, b).includes('\n')) writeLines((l) => l.map(indented)); else write(' '.repeat(4 - ((a - value.lastIndexOf('\n', a - 1) - 1) % 4)))
+  } else if (e.key === 'Enter' && !ctrl && !e.altKey) {
+    e.preventDefault()
+    // The next line begins below this one, and further in after an opening bracket.
+    const space = value.slice(value.lastIndexOf('\n', a - 1) + 1, a).match(/^[ \t]*/)[0], opened = '{[('.includes(value[a - 1] || ' ')
+    write(`\n${space}${opened ? '    ' : ''}`)
+    if (opened && '}])'.includes(value[b] || ' ')) { const at = code.selectionStart; write(`\n${space}`); code.setSelectionRange(at, at) }
+  } else if (ctrl && e.key === '/') {
+    e.preventDefault()
+    if (['blood', 'glsl'].includes(colours.kind)) writeLines((l) => { const off = l.every((x) => !x.trim() || /^\s*\/\//.test(x)); return l.map((x) => (!x.trim() ? x : off ? x.replace(/^(\s*)\/\/ ?/, '$1') : x.replace(/^(\s*)/, '$1// '))) })
+  }
+})
+
+/// The mistake below the text, when it is in one of these files.
+function showWrong(m) {
+  const box = $('wrong'), here = m?.name && m.line
+  box.hidden = !here
+  if (here) {
+    box.textContent = `${m.name}, line ${m.line}: ${m.what}`
+    box.onclick = () => showFile(m.name, m.line)
+  }
+  colours.mark(here ? m : null)
+}
+"#
+
+priv const PAGE_TIMELINE_JS: str = r#"// The time line: a ruler, small pictures of the film, its scenes and its sounds.
+'use strict'
 
 const tracks = $('tracks')
-function scrub(e) {
-  const b = tracks.getBoundingClientRect()
-  goTo(Math.round(clamp((e.clientX - b.left) / b.width, 0, 1) * (scene.frames - 1)))
+
+/// The part of the film in view, in seconds. `span` 0 is all of it.
+const lens = { from: 0, span: 0 }
+const spanOf = () => lens.span || length()
+const across = () => tracks.clientWidth
+const xOf = (t) => ((t - lens.from) / spanOf()) * across()
+const tAt = (x) => lens.from + (x / across()) * spanOf()
+
+/// What has to be drawn again at the next tick, and whether the pointer moves the time.
+const line = { stale: true, scrubbing: false, scenes: [], sounds: [], tracks: '', frame: -1 }
+const redraw = () => { line.stale = true }
+document.addEventListener('look', redraw)
+
+// ---- zoom
+
+/// Shows so many times less of the film, with second `t` staying where it is.
+function zoomLine(by, x = null) {
+  if (!scene) return
+  const all = length()
+  if (x === null) { x = xOf(position()); if (x < 0 || x > across()) x = across() / 2 }
+  const t = tAt(x)
+  const span = clamp(spanOf() / by, Math.min(all, 12 / scene.fps), all)
+  lens.span = span > all * 0.999 ? 0 : span
+  moveLine(t - (x / across()) * spanOf())
 }
-let resume = false
+
+function moveLine(from) {
+  lens.from = lens.span ? clamp(from, 0, length() - lens.span) : 0
+  place.set({ lens })
+  redraw()
+}
+
+function wholeLine() { lens.span = 0; moveLine(0) }
+
+/// Turns the page when the time has left the view.
+function keepInView(f) {
+  if (!lens.span || line.scrubbing) return
+  const t = f / scene.fps
+  if (t < lens.from || t > lens.from + lens.span * 0.97) moveLine(t - lens.span * 0.08)
+}
+
+// ---- small pictures
+
+/// Small pictures by frame. Those from before a change stay until there are new ones, so that nothing flickers.
+const thumbs = {
+  all: new Map(), wanted: [], busy: 0,
+  MOST: 700,
+
+  /// In pixels of the picture: as large as the largest place needs them, on an ordinary screen and a fine one.
+  size() { return scene.width >= scene.height ? 192 : Math.max(Math.round((192 * scene.width) / scene.height), 16) },
+
+  fresh(f) { return this.all.get(f)?.film === film },
+
+  /// Frames to have, the most urgent first.
+  want(list) { this.wanted = list.filter((f) => !this.fresh(f)); pump() },
+
+  next() {
+    if (!this.wanted.length || document.hidden) return
+    const most = clock.playing ? 1 : Math.max(hands - 1, 1)
+    while (this.busy < most && this.wanted.length) this.fetch(this.wanted.shift())
+  },
+
+  async fetch(f) {
+    if (this.fresh(f) || broken.has(f)) return
+    const mine = film
+    this.busy++
+    const reply = await call(`/frame?film=${mine}&n=${f}&w=${this.size()}&small=1`)
+    const picture = reply && reply.ok ? await reply.blob().then((b) => createImageBitmap(b)).catch(() => null) : null
+    this.busy--
+    if (picture && mine === film) this.keep(f, picture)
+    pump()
+  },
+
+  /// Frames that are drawn anyway give their small pictures for nothing.
+  async take(f, picture) {
+    const at = this.wanted.indexOf(f)
+    if (at < 0) return
+    this.wanted.splice(at, 1)
+    const mine = film, wide = this.size()
+    const small = await createImageBitmap(picture, { resizeWidth: wide, resizeHeight: Math.max(Math.round((wide * scene.height) / scene.width), 1), resizeQuality: 'medium' }).catch(() => null)
+    if (small && mine === film) this.keep(f, small)
+  },
+
+  keep(f, picture) {
+    this.all.get(f)?.picture.close()
+    this.all.delete(f)
+    this.all.set(f, { film, picture })
+    for (const [old, t] of this.all) { if (this.all.size <= this.MOST) break; t.picture.close(); this.all.delete(old) }
+    redraw()
+    if (peek.frame === f) peek.draw()
+  },
+
+  /// The picture nearest to `f` that is less than `reach` frames away.
+  nearest(f, reach) {
+    let best = this.all.get(f), off = reach
+    if (!best) for (const [n, t] of this.all) if (Math.abs(n - f) < off) { best = t; off = Math.abs(n - f) }
+    return best?.picture
+  },
+}
+
+const STEPS = [1, 2, 3, 4, 6, 8, 12]
+/// Frames from one small picture to the next: as many as fit without a gap.
+function stripStep(per) {
+  let step = 1
+  for (let k = 1; k < 1e7; k *= 16) for (const s of STEPS) { if (s * k > per) return step; step = s * k }
+  return step
+}
+
+function drawStrip() {
+  const { pen, w, h } = fitCanvas($('strip'))
+  const tall = h, wide = (tall * scene.width) / scene.height
+  const perFrame = w / (spanOf() * scene.fps)
+  const step = stripStep(wide / perFrame)
+  const first = Math.floor((lens.from * scene.fps) / step), last = Math.ceil(((lens.from + spanOf()) * scene.fps) / step)
+  const head = now(), want = []
+  for (let k = first; k < last; k++) {
+    if (k * step >= scene.frames) break
+    const f = Math.min(k * step + (step >> 1), scene.frames - 1)
+    const x = xOf((k * step) / scene.fps), room = Math.min(step * perFrame, wide)
+    want.push(f)
+    const picture = thumbs.nearest(f, step)
+    if (!picture) { pen.fillStyle = paint.raised; pen.fillRect(x, 0, room - 1, tall); continue }
+    // Cut at the sides to what there is room for.
+    const cut = (picture.width * room) / wide
+    pen.drawImage(picture, (picture.width - cut) / 2, 0, cut, picture.height, x, 0, room - 1, tall)
+  }
+  thumbs.want(want.sort((a, b) => Math.abs(a - head) - Math.abs(b - head)))
+}
+
+// ---- ruler
+
+/// Seconds between two marks with a number, for marks at least `room` pixels apart, and into how many parts that is divided.
+function rulerStep(room) {
+  const fps = scene.fps, per = across() / spanOf()
+  const frames = [[1, 1], [2, 2], [5, 5], [10, 10]].filter(([n]) => n < fps).map(([n, parts]) => [n / fps, parts])
+  const seconds = [[0.5, 5], [1, 5], [2, 4], [5, 5], [10, 5], [15, 3], [30, 6], [60, 6], [120, 4], [300, 5], [600, 5], [1800, 6], [3600, 6]]
+  return [...frames, ...seconds].find(([s]) => s * per >= room) ?? [7200, 4]
+}
+
+function drawRuler() {
+  const { pen, w, h } = fitCanvas($('ruler'))
+  const [every, parts] = rulerStep(62)
+  pen.font = `11px ${getComputedStyle(document.body).fontFamily}`
+  pen.textBaseline = 'top'
+  const small = every / parts
+  for (let i = Math.floor(lens.from / small); i * small <= lens.from + spanOf(); i++) {
+    if (i < 0) continue
+    const t = i * small, x = Math.round(xOf(t)) + 0.5, named = i % parts === 0
+    if (x > w) break
+    pen.strokeStyle = named ? paint.mark : paint.line
+    pen.beginPath()
+    pen.moveTo(x, named ? 0 : h - 6)
+    pen.lineTo(x, h)
+    pen.stroke()
+    if (!named || w - x < 26) continue
+    const f = Math.round(t * scene.fps), rest = f % scene.fps, s = Math.floor(f / scene.fps)
+    pen.fillStyle = rest ? paint.mark : paint.quiet
+    pen.fillText(every < 1 && rest ? `+${rest}` : `${Math.floor(s / 60)}:${two(s % 60)}`, x + 4, 2)
+  }
+}
+
+// ---- scenes and sounds
+
+/// Puts bars in as few rows as they need without covering each other.
+function rowsOf(list) {
+  const ends = []
+  for (const b of list) {
+    let row = ends.findIndex((end) => end <= b.from + 1e-6)
+    if (row < 0) row = ends.push(0) - 1
+    ends[row] = b.to
+    b.row = row
+  }
+  return ends.length
+}
+
+const barOf = (name, title) => el('div', { className: 'bar', title }, el('span', {}, name))
+
+/// Bars for the scenes. Where two overlap, both show it.
+function layScenes() {
+  const at = (f) => f / scene.fps
+  line.scenes = scene.scenes.map((s, n) => {
+    const b = { from: at(s.start), to: at(s.end), el: barOf(s.name, `${s.name}: ${time(at(s.start))} to ${time(at(s.end))}, ${s.end - s.start} frames. A double click plays only this scene`), scene: s }
+    b.overs = scene.scenes.filter((o, k) => k !== n && o.start < s.end && o.end > s.start).map((o) => ({ from: at(Math.max(o.start, s.start)), to: at(Math.min(o.end, s.end)), el: el('i', { className: 'over' }) }))
+    b.el.append(...b.overs.map((o) => o.el))
+    return b
+  })
+  const n = rowsOf(line.scenes)
+  $('scenes').style.height = `${n * 26}px`
+  $('scenes').replaceChildren(...line.scenes.map((b) => { b.el.style.top = `${b.row * 26}px`; return b.el }))
+  line.frame = -1
+  redraw()
+}
+
+const SOUND_ROW = 32
+function laySounds(list) {
+  const key = JSON.stringify([list, length()])
+  if (key === line.tracks || !scene) return
+  line.tracks = key
+  line.sounds = list.map((t) => ({ from: t.start, to: t.end, track: t, el: barOf(t.file, `${t.file}: ${time(t.start)} to ${time(t.end)}${t.gain ? `, ${t.gain > 0 ? '+' : ''}${t.gain} dB` : ''}`) }))
+  const n = rowsOf(line.sounds)
+  for (const b of line.sounds) { b.el.style.top = `${b.row * SOUND_ROW}px`; b.el.classList.toggle('voice', b.track.voice); waves.want(b.track.file) }
+  $('sounds').style.height = `${n * SOUND_ROW}px`
+  $('sounds').replaceChildren($('waves'), ...line.sounds.map((b) => b.el))
+  $('mix').hidden = line.sounds.length < 2 || !mix
+  redraw()
+}
+
+/// The loudest sample of each hundredth of a second, from 0 to 255, by file.
+const waves = {
+  RATE: 100, all: new Map(), asked: new Map(),
+
+  /// Asks again after every change in the media folder. The program only looks at a file again when that has changed.
+  want(file) {
+    if (this.asked.get(file) === shelf.version) return
+    this.asked.set(file, shelf.version)
+    errands.add(async () => {
+      const reply = await call(`/wave?name=${encodeURIComponent(file)}`)
+      if (!reply || !reply.ok) return
+      this.all.set(file, new Uint8Array(await reply.arrayBuffer()))
+      redraw()
+    })
+  },
+
+  again() { for (const b of line.sounds) this.want(b.track.file) },
+}
+
+/// The loudest of `wave` from second `a` to second `b`, from 0 to 1.
+function loudest(wave, a, b) {
+  let top = 0
+  const from = Math.max(Math.floor(a * waves.RATE), 0), to = Math.min(Math.max(Math.ceil(b * waves.RATE), from + 1), wave.length)
+  for (let i = from; i < to; i++) if (wave[i] > top) top = wave[i]
+  return top / 255
+}
+
+function drawWaves() {
+  if (!line.sounds.length) return
+  const { pen, w } = fitCanvas($('waves'))
+  const per = spanOf() / w
+  for (const { from, to, row, track: t } of line.sounds) {
+    const wave = waves.all.get(t.file)
+    if (!wave) continue
+    const end = wave.length / waves.RATE, gain = 10 ** (t.gain / 20), middle = row * SOUND_ROW + SOUND_ROW / 2, half = SOUND_ROW / 2 - 3
+    pen.fillStyle = t.voice ? paint.sand : paint.quiet
+    for (let x = Math.max(Math.floor(xOf(from)), 0), last = Math.min(xOf(to), w); x < last; x++) {
+      const s = Math.max(tAt(x), from)
+      let at = t.offset + (s - from) * t.rate
+      if (t.loop && end > t.offset) at = t.offset + ((at - t.offset) % (end - t.offset))
+      if (at >= end) break
+      const fade = Math.min(t.fadeIn ? (s - from) / t.fadeIn : 1, t.fadeOut ? (to - s) / t.fadeOut : 1, 1)
+      const high = Math.max(Math.min(loudest(wave, at, at + per * t.rate) * gain * fade, 1) * half, 0.5)
+      pen.fillRect(x, middle - high, 1, high * 2)
+    }
+  }
+}
+
+/// The wave of everything together, once it is mixed.
+let mix = null
+function heardMix(buffer) {
+  mix = null
+  if (buffer) {
+    const each = buffer.sampleRate / waves.RATE, sides = [...Array(buffer.numberOfChannels).keys()].map((n) => buffer.getChannelData(n))
+    mix = new Uint8Array(Math.ceil(buffer.length / each))
+    for (let i = 0; i < mix.length; i++) {
+      let top = 0
+      for (const d of sides) for (let k = Math.floor(i * each), to = Math.min(Math.floor((i + 1) * each), d.length); k < to; k += 2) { const v = Math.abs(d[k]); if (v > top) top = v }
+      mix[i] = Math.min(top, 1) * 255
+    }
+  }
+  $('mix').hidden = line.sounds.length < 2 || !mix
+  redraw()
+}
+
+function drawMix() {
+  const c = $('mix')
+  if (c.hidden) return
+  const { pen, w, h } = fitCanvas(c)
+  pen.fillStyle = paint.red
+  for (let x = 0; x < w; x++) {
+    const high = Math.max(loudest(mix, tAt(x), tAt(x + 1)) * h, 1)
+    pen.fillRect(x, (h - high) / 2, 1, high)
+  }
+}
+
+// ---- drawing it all
+
+/// Puts a bar where it belongs. What is out of view is cut off, so that its name stays readable. The name needs `room` pixels.
+function placeBar({ el: e, from, to }, room) {
+  const w = across(), a = Math.max(xOf(from), -6), b = Math.min(xOf(to), w + 6)
+  e.hidden = b <= 0 || a >= w || b - a < 0.5
+  if (e.hidden) return a
+  e.style.left = `${a}px`
+  e.style.width = `${Math.max(b - a - 1, 2)}px`
+  e.classList.toggle('thin', b - a < room)
+  return a
+}
+
+function layLine() {
+  line.stale = false
+  if (!scene || !across()) return
+  drawRuler()
+  drawStrip()
+  for (const b of line.scenes) {
+    const from = placeBar(b, 36)
+    for (const o of b.overs) { o.el.style.left = `${xOf(o.from) - from}px`; o.el.style.width = `${xOf(o.to) - xOf(o.from)}px` }
+  }
+  // Its wave is worth more than half a name on top of it.
+  for (const b of line.sounds) placeBar(b, 110)
+  drawWaves()
+  drawMix()
+  placeFlags()
+  showPiece()
+  drawMap()
+  placeHead(now())
+}
+
+function placeHead(f) {
+  const per = across() / (spanOf() * scene.fps), x = xOf(f / scene.fps)
+  const head = $('head')
+  head.hidden = x < -per || x > across()
+  head.style.transform = `translateX(${x}px)`
+  // Close up, the head is as wide as its frame.
+  head.style.setProperty('--wide', `${Math.max(per, 2)}px`)
+  $('overview').style.setProperty('--at', `${(f / scene.frames) * 100}%`)
+}
+
+/// At every tick: `f` is the frame on screen.
+function showLine(f) {
+  if (f !== line.frame) {
+    line.frame = f
+    keepInView(f)
+    tracks.setAttribute('aria-valuemax', scene.frames - 1)
+    tracks.setAttribute('aria-valuenow', f)
+    tracks.setAttribute('aria-valuetext', time(f / scene.fps))
+    for (const b of line.scenes) b.el.classList.toggle('now', f >= b.scene.start && f < b.scene.end)
+    if (!line.stale) placeHead(f)
+  }
+  if (line.stale) layLine()
+}
+
+new ResizeObserver(redraw).observe(tracks)
+new ResizeObserver(redraw).observe($('strip'))
+
+// ---- the part that plays
+
+function showPiece() {
+  const p = clock.piece, band = $('piece-band')
+  band.hidden = !p
+  $('piece').hidden = !p
+  $('part').querySelector('[value=piece]')?.toggleAttribute('hidden', !p)
+  if (!p && $('part').value === 'piece') $('part').value = '0-0'
+  if (!p) return
+  const from = xOf(p.from / scene.fps), to = xOf(p.to / scene.fps)
+  band.style.left = `${from}px`
+  band.style.width = `${to - from}px`
+  $('piece').textContent = `${time(p.from / scene.fps)} to ${time(p.to / scene.fps)}`
+}
+
+const markFrom = () => { const f = now(); setPiece(f, Math.max(clock.piece?.to ?? scene.frames, f + 1)) }
+const markTo = () => { const f = now(); setPiece(Math.min(clock.piece?.from ?? 0, f), f + 1) }
+function pieceOfScene(f = now()) {
+  const s = scene.scenes.findLast((x) => f >= x.start && f < x.end)
+  if (s) setPiece(s.start, s.end)
+}
+
+// ---- the pointer
+
+/// The frame under the pointer, and the edge between two frames that is nearest to it.
+const pointed = (e) => tAt(e.clientX - tracks.getBoundingClientRect().left) * scene.fps
+const frameUnder = (e) => clamp(Math.floor(pointed(e)), 0, scene.frames - 1)
+const edgeUnder = (e) => clamp(Math.round(pointed(e)), 0, scene.frames)
+
+/// Moves the view along when the pointer pulls at its end.
+function pullLine(e) {
+  const b = tracks.getBoundingClientRect(), over = e.clientX < b.left ? e.clientX - b.left : e.clientX > b.right ? e.clientX - b.right : 0
+  if (over && lens.span) moveLine(lens.from + (clamp(over, -60, 60) / 60) * spanOf() * 0.05)
+}
+
+const touches = new Map()
 tracks.addEventListener('pointerdown', (e) => {
-  if (e.button || !scene) return
-  resume = clock.playing
+  if (e.button || !scene || e.target.closest('.flag')) return
+  const end = e.target.dataset.end
+  if (end) {
+    e.stopPropagation()
+    follow(e, (at) => { pullLine(at); const f = edgeUnder(at), p = clock.piece; if (p) setPiece(end === 'from' ? Math.min(f, p.to - 1) : p.from, end === 'to' ? Math.max(f, p.from + 1) : p.to) })
+    return
+  }
+  if (e.pointerType === 'touch') { touches.set(e.pointerId, e.clientX); if (touches.size === 2) return }
+  if (e.shiftKey) {
+    const from = edgeUnder(e)
+    follow(e, (at) => { pullLine(at); const f = edgeUnder(at); if (f !== from) setPiece(Math.min(f, from), Math.max(f, from)) })
+    return
+  }
+  const resume = clock.playing
   if (resume) halt()
-  scrubbing = true
-  tracks.setPointerCapture(e.pointerId)
-  scrub(e)
+  line.scrubbing = true
+  peek.hide()
+  goTo(frameUnder(e))
+  follow(e, (at) => {
+    if (touches.size === 2) { pinchLine(at); return }
+    pullLine(at)
+    goTo(frameUnder(at))
+  }, () => {
+    touches.delete(e.pointerId)
+    line.scrubbing = false
+    if (resume) start(); else pump()
+  })
 })
-tracks.addEventListener('pointermove', (e) => { if (scrubbing) scrub(e) })
-for (const kind of ['pointerup', 'pointercancel']) tracks.addEventListener(kind, () => { if (scrubbing) { scrubbing = false; if (resume) start() } })
+for (const kind of ['pointerup', 'pointercancel']) tracks.addEventListener(kind, (e) => touches.delete(e.pointerId))
+
+function pinchLine(e) {
+  const before = [...touches.values()]
+  touches.set(e.pointerId, e.clientX)
+  const after = [...touches.values()], left = tracks.getBoundingClientRect().left
+  const wide = (x) => Math.max(Math.abs(x[0] - x[1]), 20)
+  zoomLine(wide(after) / wide(before), (after[0] + after[1]) / 2 - left)
+}
+
+tracks.addEventListener('dblclick', (e) => { if (scene && e.target.closest('#scenes')) { pieceOfScene(frameUnder(e)); if (!clock.playing) play() } })
 
 $('timeline').addEventListener('wheel', (e) => {
-  if (!e.ctrlKey) return
+  if (!scene) return
+  const rows = $('rows'), scrolls = rows.scrollHeight > rows.clientHeight + 1 && e.target.closest('#rows')
+  if (!(e.ctrlKey || e.metaKey) && !e.shiftKey && !e.deltaX && (scrolls || !lens.span)) return
   e.preventDefault()
-  const box = $('timeline'), x = e.clientX - box.getBoundingClientRect().left
-  const at = (box.scrollLeft + x) / tracks.offsetWidth
-  stretch = clamp(stretch * Math.exp(-clamp(e.deltaY, -100, 100) * 0.004), 1, 40)
-  tracks.style.width = `${stretch * 100}%`
-  layRuler()
-  drawWave()
-  box.scrollLeft = at * tracks.offsetWidth - x
+  if (e.ctrlKey || e.metaKey) zoomLine(Math.exp(-clamp(e.deltaY, -100, 100) * 0.004), clamp(e.clientX - tracks.getBoundingClientRect().left, 0, across()))
+  else moveLine(lens.from + ((e.deltaX || e.deltaY) / across()) * spanOf())
 }, { passive: false })
-addEventListener('resize', layRuler)
 
-// ---- render
+/// What is at the pointer: a picture, the time and the scene, while the head stays where it is.
+const peek = {
+  frame: -1,
 
-function fillParts() {
-  const was = $('part').value
-  const options = [['0-0', 'the whole film'], ...scene.scenes.map((s) => [`${s.start}-${s.end}`, s.name])]
-  $('part').replaceChildren(...options.map(([value, text]) => new Option(text, value)))
-  if (options.some(([v]) => v === was)) $('part').value = was
+  show(e) {
+    if (line.scrubbing || e.buttons || e.pointerType === 'touch') { this.hide(); return }
+    const f = frameUnder(e), box = $('peek'), b = tracks.getBoundingClientRect()
+    $('ghost').hidden = false
+    $('ghost').style.transform = `translateX(${xOf(f / scene.fps)}px)`
+    box.hidden = false
+    if (f !== this.frame) {
+      this.frame = f
+      const names = scene.scenes.filter((s) => f >= s.start && f < s.end).map((s) => s.name)
+      box.lastChild.replaceChildren(el('b', {}, time(f / scene.fps)), ` ${f}`, el('br'), names.join(', '))
+      this.draw()
+      clearTimeout(this.soon)
+      // While it plays, what is there has to do.
+      if (!clock.playing && !thumbs.fresh(f)) this.soon = setTimeout(() => { thumbs.wanted = [f, ...thumbs.wanted.filter((n) => n !== f)]; pump() }, 60)
+    }
+    const wide = box.offsetWidth
+    box.style.left = `${clamp(e.clientX - wide / 2, 6, innerWidth - wide - 6)}px`
+    box.style.top = `${b.top - box.offsetHeight - 8}px`
+  },
+
+  draw() {
+    const c = $('peek').firstChild, wide = scene.width >= scene.height ? 192 : (150 * scene.width) / scene.height
+    c.style.width = `${wide}px`
+    c.style.height = `${(wide * scene.height) / scene.width}px`
+    const { pen, w, h } = fitCanvas(c)
+    const picture = thumbs.nearest(this.frame, scene.fps * 2)
+    if (picture) pen.drawImage(picture, 0, 0, w, h)
+  },
+
+  hide() { this.frame = -1; $('peek').hidden = $('ghost').hidden = true },
+}
+tracks.addEventListener('pointermove', (e) => { if (scene) peek.show(e) })
+tracks.addEventListener('pointerleave', () => peek.hide())
+
+// ---- the whole film, small, with the part in view
+
+function drawMap() {
+  const { pen, w, h } = fitCanvas($('overview').firstElementChild)
+  const all = length()
+  for (const b of line.scenes) { pen.fillStyle = paint[b.row % 2 ? 'scene-low' : 'scene']; pen.fillRect((b.from / all) * w, 4, Math.max(((b.to - b.from) / all) * w - 1, 1), h - 8) }
+  $('pane').style.left = `${(lens.from / all) * 100}%`
+  $('pane').style.width = `${(spanOf() / all) * 100}%`
 }
 
-async function make() {
-  const [from, to] = $('part').value.split('-')
-  const reply = await post(`/render?from=${from}&to=${to}&draft=${$('size').value}`).catch(() => null)
-  if (!reply || !reply.ok) toast('The render did not start')
-}
-
-let making = 'idle'
-function showMaking(r) {
-  const running = r.state === 'running'
-  $('make').hidden = running
-  $('progress').hidden = !running
-  $('progress').querySelector('i').style.width = `${r.percent}%`
-  $('progress').querySelector('p').textContent = r.percent ? `${r.percent}% done` : 'starting'
-  $('made').textContent = { done: `Saved ${r.text}`, failed: r.text, cancelled: 'Cancelled.' }[r.state] ?? ''
-  if (making === 'running' && !running) toast(r.state === 'done' ? `Saved ${r.text}` : r.state === 'failed' ? 'The render failed' : 'Cancelled')
-  if (running) $('render').textContent = `${r.percent}%`; else $('render').textContent = 'render'
-  making = r.state
-}
-
-listen()
-tick()
+$('overview').addEventListener('pointerdown', (e) => {
+  if (e.button || !scene) return
+  const b = $('overview').getBoundingClientRect(), all = length()
+  const at = (x) => clamp((x.clientX - b.left) / b.width, 0, 1) * all
+  const end = e.target.dataset.end, [from, to] = [lens.from, lens.from + spanOf()], least = Math.min(all, 12 / scene.fps)
+  const began = at(e)
+  if (!end && (began < from || began > to)) moveLine(began - spanOf() / 2)
+  const origin = lens.from
+  follow(e, (x) => {
+    if (!end) { moveLine(origin + at(x) - began); return }
+    const [a, z] = end === 'from' ? [Math.min(at(x), to - least), to] : [from, Math.max(at(x), from + least)]
+    lens.span = z - a > all * 0.999 ? 0 : z - a
+    moveLine(a)
+  })
+})
+$('overview').addEventListener('dblclick', wholeLine)
 "#
+
+/// The script of the page at `path`, or nothing.
+priv fn page_script(path: str) -> str {
+    match path {
+        "/app.js" => PAGE_APP_JS.clone()
+        "/base.js" => PAGE_BASE_JS.clone()
+        "/dock.js" => PAGE_DOCK_JS.clone()
+        "/media.js" => PAGE_MEDIA_JS.clone()
+        "/notes.js" => PAGE_NOTES_JS.clone()
+        "/player.js" => PAGE_PLAYER_JS.clone()
+        "/stage.js" => PAGE_STAGE_JS.clone()
+        "/text.js" => PAGE_TEXT_JS.clone()
+        "/timeline.js" => PAGE_TIMELINE_JS.clone()
+        _ => ""
+    }
+}

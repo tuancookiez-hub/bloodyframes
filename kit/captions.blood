@@ -193,7 +193,7 @@ pub fn Captions.words(c: Captions, f: Frame) -> Vec<CaptionWord> needs { Rendere
     for (what, n) in [("time", now), ("x", c.x), ("y", c.y), ("width", width), ("height", height), ("font size", c.font.size), ("letter spacing", c.font.spacing), ("line height", c.line_height), ("outline, background or underline", edge)] {
         if !n.is_finite() { stop("Captions: the $what is $n, it must be a number") }
     }
-    let look = "{\"width\":${width - edge * 2.0},\"height\":${height - edge * 2.0},\"family\":${std.json.encode(c.font.family)},\"size\":${c.font.size},\"weight\":${c.font.weight},\"italic\":${c.font.italic},\"spacing\":${c.font.spacing},\"line_height\":${c.line_height},\"single\":${c.mode is .Word}}"
+    let look = "{\"width\":${width - edge * 2.0},\"height\":${height - edge * 2.0},${font_asked(c.font)},\"line_height\":${c.line_height},\"single\":${c.mode is .Word}}"
     let question = "captions {\"want\":\"words\",${caption_source(c.file, c.source, c.cues, c.grouping)},\"at\":$now,\"x\":${c.x + edge},\"y\":${c.y + edge},\"look\":$look}"
     let words = std.json.decode<Vec<CaptionWord>>(Renderer.answer(question)) ?? []
     if words.len() == 0 { return words }

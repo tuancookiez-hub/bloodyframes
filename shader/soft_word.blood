@@ -1,0 +1,347 @@
+/// GLSL as a list of words. Comments, `#define`, `#if` and `#line` are dealt with here, so that soft_tree.blood sees the program only.
+namespace bloodyframes
+
+/// What is wrong with a shader, and the line it is in.
+priv struct GlslWrong { line: u64, what: str }
+
+@derive(Copy, Eq)
+priv enum GlslKind { Name, Number, Sign, End }
+
+/// `first`: it begins a line. `gap`: there is a blank before it. `hide`: the macros it came out of, which it cannot call again, as a
+/// place in `GlslReader.hides`.
+priv struct GlslWord { kind: GlslKind, text: str, line: u64, first: bool = false, gap: bool = false, hide: u64 = 0 }
+
+/// `call`: it is written with brackets, as `#define twice(x) ((x) * 2.0)`.
+priv struct GlslMacro { name: str, call: bool, args: Vec<str>, body: Vec<GlslWord> }
+
+/// An `#if` that is still open. `on`: the lines count that are read now. `done`: one of its parts counted already. `outer`: the
+/// lines around it count.
+@derive(Copy)
+priv struct GlslIf { on: bool, done: bool, outer: bool, line: u64 }
+
+/// `waiting` are words that come before those of `raw`, the next one last. `shift` is what `#line` adds to the number of a line, and `made`
+/// how many words came out of macros so far.
+priv struct GlslReader { raw: Vec<GlslWord>, at: u64, waiting: Vec<GlslWord>, macros: Vec<GlslMacro>, hides: Vec<(str, u64)>, ifs: Vec<GlslIf>, shift: i64, made: u64 = 0 }
+
+/// So many words may come out of macros. A few that name each other twice would go on for ever.
+priv const GLSL_MADE: u64 = 500000
+/// What stands in brackets, blocks or signs may be this deep, because reading it takes room on the stack.
+priv const GLSL_DEEP: u64 = 1000
+
+/// All words of a program, and one of the kind `End` behind them.
+priv fn glsl_words(source: str) -> Vec<GlslWord> fails { GlslWrong } {
+    let r = GlslReader { raw: glsl_scan(source)?, at: 0, waiting: [], macros: [], hides: [], ifs: [], shift: 0 }
+    for (name, value) in [("__VERSION__", "330"), ("__FILE__", "0"), ("GL_core_profile", "1")] {
+        r.macros.push(GlslMacro { name: name.clone(), call: false, args: [], body: [GlslWord { kind: .Number, text: value.clone(), line: 0 }] })
+    }
+    let out: Vec<GlslWord> = []
+    while true {
+        let w = glsl_next(mut r)?
+        let over = w.kind is .End
+        out.push(move w)
+        if over { break }
+    }
+    if r.ifs.len() > 0 { fail GlslWrong { line: r.ifs[r.ifs.len() - 1].line, what: "an #if is never closed with #endif" } }
+    out
+}
+
+/// The words as they are written.
+priv fn glsl_scan(source: str) -> Vec<GlslWord> fails { GlslWrong } {
+    let s: [u8] = source
+    let out: Vec<GlslWord> = []
+    let (i, line): (u64, u64) = (0, 1)
+    let (first, gap) = (true, true)
+    while i < s.len {
+        let c = s[i]
+        let next = if i + 1 < s.len { s[i + 1] } else { 0u8 }
+        if c == '\n' { line += 1; i += 1; first = true; gap = true; continue }
+        if c <= ' ' { i += 1; gap = true; continue }
+        // With a `\` at its end a line goes on in the next one, and so does a comment.
+        if c == '\\' && glsl_ends(s, i + 1) { line += 1; i = (source.find_from("\n", i) ?? s.len) + 1; gap = true; continue }
+        if c == '/' && next == '/' {
+            while i < s.len && s[i] != '\n' { if s[i] == '\\' && glsl_ends(s, i + 1) { line += 1; i = source.find_from("\n", i) ?? s.len }; i += 1 }
+            continue
+        }
+        if c == '/' && next == '*' {
+            let end = source.find_from("*/", i + 2) ?? { fail GlslWrong { line, what: "a comment is never closed" } }
+            for k in i..end { if s[k] == '\n' { line += 1 } }
+            i = end + 2
+            gap = true
+            continue
+        }
+        let from = i
+        let kind = GlslKind.Sign
+        if is_digit(c) || (c == '.' && is_digit(next)) {
+            kind = .Number
+            let hex = c == '0' && (next == 'x' || next == 'X')
+            i += 1
+            while i < s.len && (glsl_letter(s[i]) || s[i] == '.' || (!hex && (s[i] == '+' || s[i] == '-') && (s[i - 1] == 'e' || s[i - 1] == 'E'))) { i += 1 }
+        } else if glsl_letter(c) {
+            kind = .Name
+            while i < s.len && glsl_letter(s[i]) { i += 1 }
+        } else { i += glsl_sign(c, next, if i + 2 < s.len { s[i + 2] } else { 0u8 }) }
+        out.push(GlslWord { kind, text: source[from..i].clone(), line, first, gap })
+        first = false
+        gap = false
+    }
+    out.push(GlslWord { kind: .End, text: "", line, first: true, gap: true })
+    out
+}
+
+/// Whether a line ends at `i`.
+priv fn glsl_ends(s: [u8], i: u64) -> bool { i < s.len && (s[i] == '\n' || (s[i] == '\r' && i + 1 < s.len && s[i + 1] == '\n')) }
+
+priv fn glsl_letter(c: u8) -> bool { is_letter(c) || is_digit(c) || c == '_' }
+
+/// How many characters the sign that begins with these has.
+priv fn glsl_sign(a: u8, b: u8, c: u8) -> u64 {
+    if a == b && (a == '<' || a == '>') { return if c == '=' { 3 } else { 2 } }
+    if a == b && (a == '+' || a == '-' || a == '&' || a == '|' || a == '^' || a == '=' || a == '#') { return 2 }
+    let pairs: Vec<u8> = ['+', '-', '*', '/', '%', '<', '>', '!', '&', '|', '^']
+    if b == '=' && pairs.contains(a) { 2 } else { 1 }
+}
+
+/// The next word, with macros replaced by what they stand for.
+priv fn glsl_next(mut r: GlslReader) -> GlslWord fails { GlslWrong } {
+    while true {
+        let w = glsl_pull(mut r)?
+        if !(w.kind is .Name) { return w }
+        if w.text == "__LINE__" { return GlslWord { kind: .Number, text: "${w.line}", line: w.line } }
+        let n = glsl_macro(r, w.text)
+        if n == r.macros.len() || glsl_hidden(r, w) { return w }
+        let given: Vec<Vec<GlslWord>> = []
+        if r.macros[n].call {
+            let open = glsl_pull(mut r)?
+            if open.text != "(" { r.waiting.push(move open); return w }
+            given = glsl_given(mut r, w)?
+            let wanted = r.macros[n].args.len()
+            if wanted == 0 && given.len() == 1 && given[0].len() == 0 { given.clear() }
+            if given.len() != wanted { fail GlslWrong { line: w.line, what: "the macro ${w.text} takes $wanted values, not ${given.len()}" } }
+        }
+        r.hides.push((w.text.clone(), w.hide))
+        let made = glsl_replaced(r.macros[n], given, w.line, r.hides.len())?
+        r.made += made.len()
+        if r.made > GLSL_MADE { fail GlslWrong { line: w.line, what: "the macro ${w.text} becomes more and more words" } }
+        while made.len() > 0 { r.waiting.push(made.try_pop() ?? break) }
+    }
+    GlslWord { kind: .End, text: "", line: 0 }
+}
+
+/// Whether the word came out of the macro it names.
+priv fn glsl_hidden(r: GlslReader, w: GlslWord) -> bool {
+    let at = w.hide
+    while at > 0 {
+        if r.hides[at - 1].0 == w.text { return true }
+        at = r.hides[at - 1].1
+    }
+    false
+}
+
+/// The place of a macro, or how many there are when there is none of that name.
+priv fn glsl_macro(r: GlslReader, name: str) -> u64 {
+    for i in 0..r.macros.len() { if r.macros[i].name == name { return i } }
+    r.macros.len()
+}
+
+/// The values of a macro up to its closing bracket.
+priv fn glsl_given(mut r: GlslReader, name: GlslWord) -> Vec<Vec<GlslWord>> fails { GlslWrong } {
+    let out: Vec<Vec<GlslWord>> = []
+    let one: Vec<GlslWord> = []
+    let depth: u64 = 0
+    while true {
+        let w = glsl_pull(mut r)?
+        if w.kind is .End { fail GlslWrong { line: name.line, what: "the bracket behind ${name.text} is never closed" } }
+        if depth == 0 && (w.text == "," || w.text == ")") {
+            let over = w.text == ")"
+            out.push(std.mem.replace(mut one, []))
+            if over { break }
+            continue
+        }
+        if w.text == "(" { depth += 1 } else if w.text == ")" { depth -= 1 }
+        one.push(move w)
+    }
+    out
+}
+
+/// The words of a macro with its values in their places.
+priv fn glsl_replaced(m: GlslMacro, given: Vec<Vec<GlslWord>>, line: u64, hide: u64) -> Vec<GlslWord> fails { GlslWrong } {
+    let out: Vec<GlslWord> = []
+    let paste = false
+    for b in m.body {
+        if b.text == "##" { paste = true; continue }
+        let part: Vec<GlslWord> = []
+        for i in 0..m.args.len() { if b.kind is .Name && m.args[i] == b.text { part = given[i].clone(); break } } else { part.push(GlslWord { hide, ..b.clone() }) }
+        for w in mut part { w.line = line }
+        for i in 0..part.len() {
+            if i == 0 && paste && out.len() > 0 {
+                let last = out.len() - 1
+                out[last] = glsl_joined_word(out[last], part[0])?
+            } else { out.push(part[i].clone()) }
+        }
+        paste = false
+    }
+    out
+}
+
+/// `a ## b`. It has to be one word again: names and numbers go on into C, and must bring nothing else there.
+priv fn glsl_joined_word(a: GlslWord, b: GlslWord) -> GlslWord fails { GlslWrong } {
+    let text = "${a.text}${b.text}"
+    let words: Vec<GlslWord> = try { glsl_scan(text)? } catch { GlslWrong { .. } => [] }
+    if words.len() != 2 || words[0].text != text { fail GlslWrong { line: a.line, what: "`##` cannot make one word of `${a.text}` and `${b.text}`" } }
+    GlslWord { kind: words[0].kind, text, ..a.clone() }
+}
+
+/// The next word before macros are replaced.
+priv fn glsl_pull(mut r: GlslReader) -> GlslWord fails { GlslWrong } {
+    if r.waiting.len() > 0 { return r.waiting.try_pop() ?? GlslWord { kind: .End, text: "", line: 0 } }
+    while r.at < r.raw.len() {
+        let w = r.raw[r.at].clone()
+        r.at += 1
+        if w.first && w.text == "#" { glsl_directive(mut r, w.line)?; continue }
+        if !glsl_on(r) && !(w.kind is .End) { continue }
+        w.line = (w.line.to_i64() + r.shift).to_u64()
+        return w
+    }
+    GlslWord { kind: .End, text: "", line: (r.raw[r.raw.len() - 1].line.to_i64() + r.shift).to_u64() }
+}
+
+/// Whether the lines count that are read now.
+priv fn glsl_on(r: GlslReader) -> bool { r.ifs.len() == 0 || r.ifs[r.ifs.len() - 1].on }
+
+/// Does what the line behind a number sign says.
+priv fn glsl_directive(mut r: GlslReader, at: u64) fails { GlslWrong } {
+    let words: Vec<GlslWord> = []
+    while r.at < r.raw.len() && !r.raw[r.at].first { words.push(r.raw[r.at].clone()); r.at += 1 }
+    if words.len() == 0 { return }
+    let line = (at.to_i64() + r.shift).to_u64()
+    let on = glsl_on(r)
+    let name = if words.len() > 1 { words[1].text.clone() } else { "" }
+    let what = words[0].text.clone()
+    match what {
+        "ifdef" | "ifndef" => { let yes = on && (glsl_macro(r, name) < r.macros.len()) == (what == "ifdef"); r.ifs.push(GlslIf { on: yes, done: yes, outer: on, line }) }
+        "if" => { let yes = on && glsl_condition(mut r, words, line)?; r.ifs.push(GlslIf { on: yes, done: yes, outer: on, line }) }
+        "elif" | "else" | "endif" => {
+            let last = r.ifs.try_pop() ?? { fail GlslWrong { line, what: "#$what without an #if" } }
+            if what == "endif" { return }
+            let yes = last.outer && !last.done && (what == "else" || glsl_condition(mut r, words, line)?)
+            r.ifs.push(GlslIf { on: yes, done: last.done || yes, outer: last.outer, line: last.line })
+        }
+        _ if !on => {}
+        "define" => glsl_define(mut r, words, line)?,
+        "undef" => { r.macros.retain { m => m.name != name } }
+        "line" => { r.shift = std.num.clamp<i64>(std.num.parse_i64(name) ?? 1, 0, 1_000_000_000) - at.to_i64() - 1 }
+        "error" => { fail GlslWrong { line, what: std.text.join([w.text.clone() for w in words], " ") } }
+        "version" | "extension" | "pragma" => {}
+        _ => { fail GlslWrong { line, what: "there is no #$what in GLSL" } }
+    }
+}
+
+priv fn glsl_define(mut r: GlslReader, words: Vec<GlslWord>, line: u64) fails { GlslWrong } {
+    if words.len() < 2 || !(words[1].kind is .Name) { fail GlslWrong { line, what: "#define needs a name" } }
+    let m = GlslMacro { name: words[1].text.clone(), call: false, args: [], body: [] }
+    let from: u64 = 2
+    if words.len() > 2 && words[2].text == "(" && !words[2].gap {
+        m.call = true
+        from = 3
+        while from < words.len() && words[from].text != ")" { if words[from].kind is .Name { m.args.push(words[from].text.clone()) }; from += 1 }
+        if from == words.len() { fail GlslWrong { line, what: "the bracket behind ${m.name} is never closed" } }
+        from += 1
+    }
+    for i in from..words.len() { m.body.push(words[i].clone()) }
+    let name = m.name.clone()
+    r.macros.retain { o => o.name != name }
+    r.macros.push(move m)
+}
+
+/// Whether the condition behind `#if` holds.
+priv fn glsl_condition(mut r: GlslReader, words: Vec<GlslWord>, line: u64) -> bool fails { GlslWrong } {
+    // What `defined` asks for is not replaced.
+    let asked: Vec<GlslWord> = []
+    let i: u64 = 1
+    while i < words.len() {
+        if words[i].text != "defined" { asked.push(words[i].clone()); i += 1; continue }
+        let open = i + 1 < words.len() && words[i + 1].text == "("
+        let at = if open { i + 2 } else { i + 1 }
+        if at >= words.len() { fail GlslWrong { line, what: "`defined` needs a name" } }
+        let there = glsl_macro(r, words[at].text) < r.macros.len()
+        asked.push(GlslWord { kind: .Number, text: if there { "1" } else { "0" }, line })
+        i = if open { at + 2 } else { at + 1 }
+    }
+    r.waiting.push(GlslWord { kind: .End, text: "", line })
+    while asked.len() > 0 { r.waiting.push(asked.try_pop() ?? break) }
+    let list: Vec<GlslWord> = []
+    while true {
+        let w = glsl_next(mut r)?
+        let over = w.kind is .End
+        list.push(move w)
+        if over { break }
+    }
+    if list.len() > GLSL_DEEP { fail GlslWrong { line, what: "the condition of an #if is too long" } }
+    let place: u64 = 0
+    let value = glsl_sum(list, mut place, 0, line)?
+    if !(list[place].kind is .End) { fail GlslWrong { line, what: "the condition of an #if is not understood at `${list[place].text}`" } }
+    value != 0
+}
+
+/// How strongly a sign binds in an expression, or 0 when it does not join two values.
+priv fn glsl_binds(sign: str) -> u64 {
+    match sign {
+        "||" => 1, "^^" => 2, "&&" => 3, "|" => 4, "^" => 5, "&" => 6, "==" | "!=" => 7, "<" | ">" | "<=" | ">=" => 8, "<<" | ">>" => 9, "+" | "-" => 10, "*" | "/" | "%" => 11, _ => 0,
+    }
+}
+
+/// The value of whole numbers from `at` on, as far as signs bind more strongly than `least`.
+@overflow(wrap)
+priv fn glsl_sum(list: Vec<GlslWord>, mut at: u64, least: u64, line: u64) -> i64 fails { GlslWrong } {
+    let w = list[at].clone()
+    if w.kind is .End { fail GlslWrong { line, what: "the condition of an #if ends too early" } }
+    at += 1
+    let a: i64 = 0
+    match w.text {
+        "(" => {
+            a = glsl_sum(list, mut at, 0, line)?
+            if list[at].text != ")" { fail GlslWrong { line, what: "a bracket is never closed in the condition of an #if" } }
+            at += 1
+        }
+        "!" => { a = if glsl_sum(list, mut at, 11, line)? == 0 { 1 } else { 0 } }
+        "-" => { a = -glsl_sum(list, mut at, 11, line)? }
+        "~" => { a = ~glsl_sum(list, mut at, 11, line)? }
+        "+" => { a = glsl_sum(list, mut at, 11, line)? }
+        // A name that is no macro counts as 0.
+        _ => { if w.kind is .Number { a = glsl_whole(w.text) ?? { fail GlslWrong { line, what: "`${w.text}` is not a whole number" } } } }
+    }
+    while true {
+        let sign = list[at].text.clone()
+        let binds = glsl_binds(sign)
+        if binds <= least { return a }
+        at += 1
+        let b = glsl_sum(list, mut at, binds, line)?
+        if b == 0 && (sign == "/" || sign == "%") { fail GlslWrong { line, what: "the condition of an #if divides by 0" } }
+        a = glsl_calculated_whole(sign, a, b)
+    }
+    a
+}
+
+/// `a sign b`, where b is not 0 for `/` and `%`.
+@overflow(wrap)
+priv fn glsl_calculated_whole(sign: str, a: i64, b: i64) -> i64 {
+    let yes = match sign { "||" => a != 0 || b != 0, "&&" => a != 0 && b != 0, "^^" => (a != 0) != (b != 0), "==" => a == b, "!=" => a != b, "<" => a < b, ">" => a > b, "<=" => a <= b, ">=" => a >= b, _ => false }
+    match sign { "|" => a | b, "^" => a ^ b, "&" => a & b, "<<" => a << (b & 63), ">>" => a >> (b & 63), "+" => a + b, "-" => a - b, "*" => a * b, "/" => if b == -1 { -a } else { a / b }, "%" => if b == -1 { 0 } else { a % b }, _ => if yes { 1 } else { 0 } }
+}
+
+/// A whole number as GLSL writes it: `12`, `0x1F`, `017` or `7u`.
+@overflow(wrap)
+priv fn glsl_whole(text: str) -> Option<i64> {
+    let s: [u8] = text
+    let end = if s.len > 1 && (s[s.len - 1] == 'u' || s[s.len - 1] == 'U') { s.len - 1 } else { s.len }
+    let hex = end > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')
+    let base: i64 = if hex { 16 } else if end > 1 && s[0] == '0' { 8 } else { 10 }
+    let out: i64 = 0
+    for i in (if hex { 2u64 } else { 0u64 })..end {
+        let c = s[i]
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else if c >= 'A' && c <= 'F' { c - 'A' + 10u8 } else { 99u8 }
+        if digit.to_i64() >= base { return .None }
+        out = out * base + digit.to_i64()
+    }
+    .Some(out)
+}

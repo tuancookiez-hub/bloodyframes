@@ -11,6 +11,8 @@ priv struct FaceFacts {
     wide: f64 = 100.0,
     italic: bool = false,
     fixed: bool = false,
+    /// Known of fonts on the disk only: it has glyphs in colour, so it is one for emoji.
+    colored: bool = false,
 }
 
 priv fn table_view(d: [u8], start: u64, tag: str) -> [u8] {

@@ -7,6 +7,17 @@ priv const TIMES: str = """
 
     """
 
+priv const TOLD: str = """
+    With --json the answer is a line of JSON on standard output. So is a mistake, {"error", "file", "line"}, and the exit
+    status is then not 0. Everything else goes to standard error.
+
+    """
+
+priv const OWN_OPTIONS: str = """
+    Options of the film itself: --with NAME=VALUE for each that it asks for with bf.option
+
+    """
+
 priv fn help_text(command: str) -> str {
     let own = match command {
         "preview" => """
@@ -16,38 +27,70 @@ priv fn help_text(command: str) -> str {
               --no-loop     stop at the end
               --mute        no sound
               --no-focus    open behind the other windows
+              --fps 12      at another frame rate, such as a lower one for a film that is heavy to draw;
+                            films made from the page keep their own
+              --json        comments as lines of JSON, as always when the output is not a terminal
               --ffmpeg PATH the one that reads sound and video files
-              --web         in the browser instead, with an address of this computer only
+              --web         in the browser instead, with an editor; an address of this computer only
               --port N      for --web; otherwise a free one
 
             Space plays and pauses. Left and Right step a frame, with Shift a second. Up and Down
-            change scene, Home and End jump. L loop, M sound, F full screen, S save a still, R load
-            again. The wheel zooms, dragging moves, 0 fits, 1 is actual size. H lists the keys.
+            change scene, Home and End jump, 0 to 9 go to that tenth of the film. L loop, M sound,
+            F full screen, S save a still, R load again. The wheel zooms, dragging moves, Ctrl+0 fits,
+            Ctrl+1 is actual size. H lists the keys.
+
+            The time line below has small pictures, the scenes and the sounds. Dragging in it goes
+            through the film, pointing at it shows a frame without going there. Z and Shift+Z, or
+            Ctrl and the wheel, bring it closer, A shows all of it. Its upper edge sizes it, T hides it.
+
+            A right click on the picture writes a comment there; dragging draws first, with Shift a box.
+            Enter sends it to the standard output at once, and with a drawing the path of a marked PNG.
 
             """,
         "render" => """
             render SCENE [OUT]    make the film (NAME.mp4 when OUT is not given)
 
+              --out FILE              the same as OUT
               --range RANGE           only this part
               --scale 0.5             smaller or larger than the scene
-              --draft                 half size
-              --codec auto            or h264, h265, av1, vp9, prores, ffv1
-              --alpha                 keep a transparent background (.webm, .mov, .mkv, .gif, .webp, .png)
-              --bitrate 8M
-              --crf 18                quality instead of a bitrate, with --preset slow and the like
+              --fps 60                another frame rate; the film stays as long as it is
+              --draft                 half size, quick and coarse
               --silent                without the scene's sound
-              --encoder auto          or nvenc (NVIDIA), x264
-              --draw auto             or card (NVIDIA), processor. auto draws on the card when it encodes there
-              --jobs N                frames drawn at once
-              --ffmpeg PATH           otherwise FFMPEG, then the one on PATH
+              --alpha                 keep a transparent background (.webm, .mov, .mkv, .gif, .webp, .png)
 
-            The ending of OUT chooses the kind of file: .mp4, .mov, .mkv, .webm, .gif, .webp, or .png
-            pictures. auto draws and encodes on the graphics card when there is one with room, and on the processor otherwise.
+              --codec auto            or h264, h265, av1, vp9, prores, ffv1
+              --encoder auto          or processor, nvenc (NVIDIA), amf (AMD), qsv (Intel), mf (Windows), vaapi (Linux),
+                                      videotoolbox (Mac), or any encoder of FFmpeg by its name, such as libaom-av1
+              --crf 18                the quality on the scale of the encoder, smaller is better. Without it, one that is
+                                      hard to tell from the original
+              --bitrate 8M            a size instead
+              --preset slow           of x264, or of the --encoder
+              --set KEY=VALUE         any other setting that FFmpeg has for the encoder, as often as needed: tune=grain
+              --format yuv420p        or yuv444p, yuv422p10le, yuv420p10le and so on
+              --gop 60                frames from one keyframe to the next
+              --colors auto           bt709 for 720 lines and more, bt601 below
+              --audio-codec aac       or opus, mp3, flac, pcm, or any encoder of FFmpeg by its name
+              --audio-bitrate 192k
+              --audio-rate 44100
+
+              --draw auto             or card, processor. auto draws on the card when it encodes there
+              --jobs N                frames drawn at once
+              --temp DIR              where unfinished files lie; otherwise beside OUT
+              --ffmpeg PATH           otherwise FFMPEG, then the one on PATH
+              --json                  progress and result as lines of JSON
+              -v, --verbose           what FFmpeg is told, and what it says
+
+            The ending of OUT chooses the kind of file: .mp4, .mov, .mkv, .webm, .gif, .webp, numbered .png or .jpg
+            pictures, or any other that FFmpeg can write. auto draws and encodes on the graphics card when there is one
+            with room, and on the processor otherwise. A film can have these settings of its own, see bf.Export.
 
             """,
         "still" => """
-            still SCENE [TIME] [OUT.png]    one frame as a picture
+            still SCENE [TIME] [OUT.png]    one frame as a picture, and what is wrong in it
 
+              TIME can be several, 1s,2s,Intro@0.5s: then each picture has the number of its frame in its name.
+
+              --out FILE      the same as OUT.png
               --scale 2
               --draw processor        or card
               --crop X,Y,W,H  only this part, in pixels of the film or as in 25%,25%,50%,50%
@@ -58,17 +101,21 @@ priv fn help_text(command: str) -> str {
 
             """,
         "strip" => """
-            strip SCENE [RANGE]    many frames on one labelled sheet
+            strip SCENE [RANGE] [OUT.png]    many frames on one labelled sheet, and what is wrong in them
 
-              --count 12      how many
+              RANGE can be moments instead: 1s,2s,Intro@0.5s
+
+              --count 12      how many frames, spread evenly
               --columns 4
               --width 480     of one frame
-              --out FILE
+              --crop X,Y,W,H  only this part of each, in pixels of the film or as in 25%,25%,50%,50%
+              --out FILE      the same as OUT.png
+              --json
 
             """,
         "onion" => """
-            onion SCENE RANGE    a movement in one picture: moments over each other, earlier ones fainter,
-                                 with the way of each element. Where dots are close, it is slow.
+            onion SCENE RANGE [OUT.png]    a movement in one picture: moments over each other, earlier ones fainter,
+                                           with the way of each element. Where dots are close, it is slow.
 
               --count 6       how many moments
               --scale 1
@@ -77,23 +124,25 @@ priv fn help_text(command: str) -> str {
 
             """,
         "svg" => """
-            svg SCENE [TIME]    one frame as SVG text
+            svg SCENE [TIME] [OUT.svg]    one frame as SVG text
 
-              --out FILE
+              --out FILE      the same as OUT.svg
+              --json
 
             """,
         "timeline" => """
-            timeline SCENE    size, length and scenes
+            timeline SCENE    size, length, scenes, and each sound: when, how loud, and which scene it belongs to
 
               --json
 
             """,
         "audio" => """
-            audio SCENE [RANGE]    how loud the sound is, in whole and in each scene, and what to do about it
+            audio SCENE [RANGE] [OUT.wav]    how loud the sound is, in whole and in each scene, and what to do about it
 
               --waveform FILE.png   a picture: the wave, its loudness, the scenes, and where tracks start
               --width 1600          of that picture
-              --out FILE            the sound itself, as .wav, .mp3, .m4a or .flac
+              --out FILE            the same as OUT: the sound itself, as .wav, .mp3, .m4a or .flac
+              --float               a .wav with numbers of 32 bits, which lose nothing, for editing it further
               --bitrate 192k        for .mp3 and .m4a
               --json
               --ffmpeg PATH         the one that reads and writes sound files
@@ -102,23 +151,38 @@ priv fn help_text(command: str) -> str {
             tells which tracks play there, how loud, and where in their files.
 
             """,
+        "captions" => """
+            captions SCENE [OUT.json]    the words of the film and when they are said
+
+              SCENE can be a caption file instead, .srt, .vtt or .json.
+              OUT.json is for media: the captions in a form that is easy to change.
+
+              --json
+
+            """,
         "inspect" => """
-            inspect SCENE [RANGE]    look for mistakes without drawing: crashes, missing pictures,
-                                     numbers that are not numbers, unknown colours, tags and attributes,
-                                     missing fonts, wrong shaders, text cut by the edge
+            inspect SCENE [RANGE]    look for mistakes without drawing: crashes, missing files and fonts, characters
+                                     that no font has, wrong shaders, unknown tags, attributes and colours, text that
+                                     an edge cuts or that never comes into the picture, times when nothing is seen
 
               --every 250ms     how far apart the checked frames are
               --every-frame
               --pops            also what appears, vanishes or jumps from one frame to the next
+              --fail-on error   or warning, never: from what on the exit status is 2
               --json
 
             The exit status is 2 when it found errors, and 1 when the scene does not compile or run at all.
 
             """,
         "new" => """
-            new NAME    a folder with a small scene to change
+            new NAME    a folder with a small film to change
 
-              --force     replace a scene that is already there
+              --template simple    or story: three scenes, captions and music
+              --size 1920x1080     1080x1920 for phones; the starters fit every size
+              --fps 30
+              --title "Hello, video"
+              --force              replace a film that is already there
+              --json
 
             """,
         "bench" => """
@@ -129,22 +193,36 @@ priv fn help_text(command: str) -> str {
             """,
         _ => { return MAIN_HELP.clone() }
     }
+    if command != "bench" && command != "preview" && own.contains("--json") { own.push("\n$TOLD") }
     match command { "preview" | "still" | "strip" | "onion" | "svg" | "render" | "audio" | "inspect" => { own.push("\n$TIMES") }, _ => {} }
+    match command { "new" | "bench" => {}, _ => own.push(OWN_OPTIONS) }
     own
+}
+
+/// Options that work without being in the help: other ways to say TIME and RANGE, and some that hardly anybody needs.
+priv const UNTOLD: str = " at range ffmpeg segment verbose "
+
+/// Refuses an option that is not in the help of `command`: ignoring it would mislead whoever wrote it.
+priv fn only_known(command: str, a: Args) fails { SceneError } {
+    let words = help_text(command).replace("\n", " ").replace(",", " ").split(" ")
+    for o in a.options {
+        if !words.contains("--${o.name}") && !UNTOLD.contains(" ${o.name} ") { fail SceneError { message: "$command has no option --${o.name}. `help $command` lists them." } }
+    }
 }
 
 priv const MAIN_HELP: str = """
     bloodyframes makes videos from scenes written in Blood.
 
-      new NAME                start a project
+      new NAME                start a film
       preview SCENE [TIME]    watch it live while you change it
       render SCENE [OUT]      make the film
-      still SCENE [TIME]      one frame as a picture
+      still SCENE [TIME]      one frame as a picture, or several
       strip SCENE [RANGE]     many frames on one sheet
       onion SCENE RANGE       a movement in one picture
       svg SCENE [TIME]        one frame as SVG text
-      timeline SCENE          size, length and scenes
+      timeline SCENE          size, length, scenes and sounds
       audio SCENE [RANGE]     how loud it is, a picture of the sound, or the sound as a file
+      captions SCENE          the words and when they are said
       inspect SCENE           look for mistakes
       bench                   the speed tests
       help COMMAND            the options of a command

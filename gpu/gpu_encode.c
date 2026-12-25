@@ -54,10 +54,10 @@ static int load(void) {
 
 static uint32_t common(uint32_t a, uint32_t b) { return b ? common(b, a % b) : a; }
 
-// The settings FFmpeg gives h264_nvenc, hevc_nvenc and av1_nvenc when it is told no more than bitrate and key frame distance:
-// preset P4 for high quality, variable bitrate with a buffer of two seconds, and the preset's own B-frames. H.264 is in the
-// Main profile as in FFmpeg up to version 8.
-static int start(Encoder *e, uint32_t fps, uint32_t bitrate, uint32_t gop) {
+// The settings FFmpeg gives h264_nvenc, hevc_nvenc and av1_nvenc when it is told no more than bitrate or quality and key frame
+// distance: preset P4 for high quality, variable bitrate, and the preset's own B-frames. H.264 is in the Main profile as in FFmpeg up
+// to version 8.
+static int start(Encoder *e, uint32_t fps, uint32_t bitrate, uint32_t quality, uint32_t gop) {
     const GUID codecs[] = {NV_ENC_CODEC_H264_GUID, NV_ENC_CODEC_HEVC_GUID, NV_ENC_CODEC_AV1_GUID};
     const GUID profiles[] = {NV_ENC_H264_PROFILE_MAIN_GUID, NV_ENC_HEVC_PROFILE_MAIN_GUID, NV_ENC_AV1_PROFILE_MAIN_GUID};
     NV_ENC_PRESET_CONFIG preset = {.version = NV_ENC_PRESET_CONFIG_VER, .presetCfg = {.version = NV_ENC_CONFIG_VER}};
@@ -66,12 +66,23 @@ static int start(Encoder *e, uint32_t fps, uint32_t bitrate, uint32_t gop) {
     c->version = NV_ENC_CONFIG_VER;
     c->profileGUID = profiles[e->codec];
     c->gopLength = gop;
+    // Keyframes alone, or too close together for frames that lean on both.
+    if (gop <= (uint32_t)c->frameIntervalP) c->frameIntervalP = gop == 1 ? 0 : 1;
     c->frameFieldMode = NV_ENC_PARAMS_FRAME_FIELD_MODE_FRAME;
     NV_ENC_RC_PARAMS *rc = &c->rcParams;
     rc->rateControlMode = NV_ENC_PARAMS_RC_VBR;
     rc->multiPass = NV_ENC_MULTI_PASS_DISABLED;
-    rc->averageBitRate = bitrate;
-    rc->vbvBufferSize = bitrate * 2;
+    if (quality) {
+        // Every picture as good as the next, whatever that takes, up to a limit.
+        rc->averageBitRate = rc->vbvBufferSize = 0;
+        rc->maxBitRate = bitrate;
+        rc->targetQuality = (uint8_t)(quality >> 8);
+        rc->targetQualityLSB = (uint8_t)quality;
+    } else {
+        rc->averageBitRate = bitrate;
+        // Two seconds.
+        rc->vbvBufferSize = bitrate * 2;
+    }
     rc->enableInitialRCQP = 1;
     rc->initialRCQP = (NV_ENC_QP){.qpInterP = 26, .qpInterB = 34, .qpIntra = 21};
     rc->cbQPIndexOffset = rc->crQPIndexOffset = 0;
@@ -142,8 +153,9 @@ void bf_gpu_encoder_close(uint64_t id) {
     free(e);
 }
 
-// `codec` is 0 for H.264, 1 for H.265 and 2 for AV1, and `hands` how many workers draw. 0 when it cannot be opened.
-uint64_t bf_gpu_encoder_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t gop, uint32_t hd, uint32_t hands) {
+// `codec` is 0 for H.264, 1 for H.265 and 2 for AV1, and `hands` how many workers draw. `bitrate` is the average. With a `quality`, in
+// steps of 1/256 and smaller for better, it is the most that may be used. 0 when it cannot be opened.
+uint64_t bf_gpu_encoder_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t quality, uint32_t gop, uint32_t hd, uint32_t hands) {
     void *ctx = gpu_context();
     if (!ctx || codec > AV1 || !w || !h || w % 2 || h % 2 || !fps || !gop || !bitrate || bitrate >= 1u << 31) return 0;
     gpu_lock();
@@ -156,7 +168,7 @@ uint64_t bf_gpu_encoder_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t fp
     e->pitch = (w + 63) & ~63u;
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open = {.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, .deviceType = NV_ENC_DEVICE_TYPE_CUDA, .device = ctx, .apiVersion = NVENCAPI_VERSION};
     if (api.nvEncOpenEncodeSessionEx(&open, &e->session)) e->session = NULL;
-    int bad = !e->session || start(e, fps, bitrate, gop);
+    int bad = !e->session || start(e, fps, bitrate, quality, gop);
     uint32_t want = hands + e->delay + SPARE;
     if (want > MOST) want = MOST;
     for (; !bad && e->places < want; e->places++) {

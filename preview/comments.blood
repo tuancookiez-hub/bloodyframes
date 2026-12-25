@@ -1,0 +1,51 @@
+/// Comments on their way from the window (notes.c) to the standard output, where an agent or a person reads along.
+namespace bloodyframes
+
+/// Reads a comment as the window gives it. The first line has the width, height, rate and frames of the film, the frame and the place
+/// of the comment, and how many lines of scenes and of marks follow. All after those is its text.
+priv fn comment_read(id: u64, given: str) -> (Review, SceneInfo, SceneTimeline) {
+    let lines = given.replace("\r\n", "\n").split("\n")
+    let n = [std.num.parse_u64(w) ?? 0 for w in lines[0].split(" ")]
+    while n.len() < 9 { n.push(0) }
+    let marks_from = std.num.min(1 + n[7], lines.len())
+    let text_from = std.num.min(marks_from + n[8], lines.len())
+    let info = SceneInfo { width: n[0], height: n[1], fps: std.num.max(n[2], 1), frames: n[3], background: "" }
+    let scenes: Vec<SceneRange> = []
+    for l in lines.slice(1, marks_from) {
+        let words = l.split(" ")
+        if words.len() < 3 { continue }
+        scenes.push(SceneRange { name: std.text.join(words.slice(2, words.len()), " "), start: std.num.parse_u64(words[0]) ?? 0, end: std.num.parse_u64(words[1]) ?? 0 })
+    }
+    let marks = review_marks(std.text.join(lines.slice(marks_from, text_from), "\n"), info)
+    let text = std.text.join(lines.slice(text_from, lines.len()), "\n")
+    let times = SceneTimeline { fps: info.fps, frames: info.frames, scenes }
+    (Review { id, text, frame: n[4], anchor: (n[5], n[6]), marks, image: "" }, info, times)
+}
+
+/// The words the window has for a comment.
+priv fn comment_given(id: u32) -> str needs { PreviewSys } {
+    let probe = Vec.filled<u8>(1, 0u8)
+    let n = PreviewSys.comment(id, mut probe.slice_mut(0, 0))
+    let out = Vec.filled<u8>(n + 1, 0u8)
+    let _ = PreviewSys.comment(id, mut out.slice_mut(0, n))
+    std.text.from_utf8_slice(out.view_of()[0..n]) ?? ""
+}
+
+/// Tells the comment that `job` names, after saving its picture when something is drawn on it. It is told in any case.
+priv fn tell_comment(job: Vec<u32>, h: Home, mut desk: Vec<Desk>, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, SceneSys, GpuSys, PreviewSys } {
+    let film = name_of(h.path)
+    let (c, info, times) = comment_read(job[5].to_u64(), comment_given(job[5]))
+    if c.marks.len() > 0 {
+        try {
+            let out = review_new_file(h.voice.folder, film)?
+            set_desk(mut desk, h, job, mut k, m)?
+            review_picture(desk[0].reel.id, desk[0].reel.info, c, mut k.fonts, mut k.clips, m, out)?
+            c.image = out
+        } catch { SceneError { .. } => say("The picture of this comment could not be saved, the comment itself is sent") }
+    }
+    let line = review_json(c, film, info, times)
+    let told = if h.voice.json { line.clone() } else { review_told(c, film, info, times, h.voice.color) }
+    try { std.sys.Stdio.write_out("$told\n")? } catch { std.sys.IoError { .. } => say("Nobody reads the comments any more. Copy all still has them.") }
+    let b = std.bytes.of_str(line)
+    PreviewSys.told(job[5], b.view_of())
+}

@@ -1,0 +1,245 @@
+/// What stands before a bracket in a shader: types that make a value, the shader's own functions, and those of GLSL.
+namespace bloodyframes
+
+/// `ty(a, b, ...)`
+priv fn glsl_make(mut p: GlslParser, of: u32, given: Vec<u64>, line: u64) -> u64 fails { GlslWrong } {
+    let (ty, list) = (of, given.clone())
+    if glsl_is_list(ty) {
+        let (one, many) = p.t.lists[(ty - GLSL_LIST).to_u64()]
+        if many == 0 { ty = glsl_list_of(mut p.t, one, std.num.max(list.len(), 1), line)? } else if many != list.len() { fail GlslWrong { line, what: "this list has $many things, and ${list.len()} are given" } }
+        for i in 0..list.len() { list[i] = glsl_fit(mut p, list[i], one, line)? }
+        return glsl_add(mut p.t, GlslNode { op: .Make, ty, line, list })
+    }
+    if glsl_is_struct(ty) {
+        let fields = p.t.structs[(ty - GLSL_STRUCT).to_u64()].fields.clone()
+        if fields.len() != list.len() { fail GlslWrong { line, what: "${glsl_a(p.t, ty)} has ${fields.len()} parts, and ${list.len()} are given" } }
+        for i in 0..list.len() { list[i] = glsl_fit(mut p, list[i], fields[i].1, line)? }
+        return glsl_add(mut p.t, GlslNode { op: .Make, ty, line, list })
+    }
+    let name = glsl_type_name(p.t, ty)
+    let wanted = glsl_leaves(p.t, ty).len()
+    let there: u64 = 0
+    for i in 0..list.len() {
+        let from = p.t.nodes[list[i]].ty
+        if glsl_base(from) == 0 { fail GlslWrong { line, what: "a $name cannot be made of ${glsl_a(p.t, from)}" } }
+        if there >= wanted { fail GlslWrong { line, what: "$name(...) is given more than it takes" } }
+        there += glsl_leaves(p.t, from).len()
+    }
+    // One number fills a vector, or the diagonal of a matrix, and a matrix can be cut from another.
+    let one = list.len() == 1 && (there == 1 || (glsl_is_matrix(ty) && glsl_is_matrix(p.t.nodes[list[0]].ty)))
+    if glsl_base(ty) == 0 || (there < wanted && !one) || (there > wanted && glsl_is_matrix(ty) && !one) { fail GlslWrong { line, what: "$name(...) is given $there numbers and needs $wanted" } }
+    if one && glsl_size(ty) == 1 { return glsl_turn(mut p, list[0], ty, line) }
+    if list.len() == 1 && p.t.nodes[list[0]].ty == ty { return list[0] }
+    glsl_add(mut p.t, GlslNode { op: .Make, ty, line, list })
+}
+
+/// `name(a, b, ...)`
+priv fn glsl_call(mut p: GlslParser, name: str, list: Vec<u64>, line: u64) -> u64 fails { GlslWrong } {
+    // A function of the shader takes the place of GLSL's own with that name.
+    if p.own {
+        let f = glsl_match(p, name, list, true)
+        if f != NOWHERE { return glsl_call_of(mut p, f, list, line)? }
+    }
+    let rule = glsl_rule(name, list.len())
+    if rule != "" && rule.len() == list.len() + 1 { return glsl_built(mut p, name, rule, list, line)? }
+    glsl_bring(mut p, name)?
+    let f = glsl_match(p, name, list, false)
+    if f != NOWHERE { return glsl_call_of(mut p, f, list, line)? }
+    let known = rule != ""
+    for f in p.t.funcs { if f.name == name { known = true } }
+    if !known { fail GlslWrong { line, what: "undefined function \"$name\"" } }
+    fail GlslWrong { line, what: "there is no $name that takes (${std.text.join([glsl_type_name(p.t, p.t.nodes[a].ty) for a in list], ", ")})" }
+}
+
+/// The function called `name` that fits these values with the fewest changes, or NOWHERE.
+priv fn glsl_match(p: GlslParser, name: str, list: Vec<u64>, own: bool) -> u64 {
+    let (best, least): (u64, u64) = (NOWHERE, NOWHERE)
+    for i in 0..p.t.funcs.len() {
+        let f = p.t.funcs[i]
+        if f.name != name || f.own != own || f.params.len() != list.len() { continue }
+        let turned: u64 = 0
+        for k in 0..list.len() {
+            let from = p.t.nodes[list[k]].ty
+            let v = p.t.vars[f.params[k]]
+            if from == v.ty { continue }
+            turned += if v.store is .In && glsl_becomes(from, v.ty) { 1 } else { 1000 }
+        }
+        if turned < 1000 && turned < least { best = i; least = turned }
+    }
+    best
+}
+
+priv fn glsl_call_of(mut p: GlslParser, f: u64, given: Vec<u64>, line: u64) -> u64 fails { GlslWrong } {
+    let list = given.clone()
+    let params = p.t.funcs[f].params.clone()
+    for k in 0..list.len() {
+        let ty = p.t.vars[params[k]].ty
+        if p.t.vars[params[k]].store is .Out | .InOut { glsl_changed(mut p, list[k], line)? } else { list[k] = glsl_fit(mut p, list[k], ty, line)? }
+    }
+    if p.func == NOWHERE { if !p.t.calls.contains(f) { p.t.calls.push(f) } } else if !p.t.funcs[p.func].calls.contains(f) { p.t.funcs[p.func].calls.push(f) }
+    glsl_add(mut p.t, GlslNode { op: .Call, ty: p.t.funcs[f].ty, line, n: f, list })
+}
+
+/// What a function of GLSL takes, a letter for each value, and what it gives, the last letter. Nothing when soft_value.blood does
+/// not know it.
+///
+///     F I U B  floats, whole numbers, unsigned ones, bools, all of one size      f  the same, or a single one
+///     N        numbers of any kind                                               n  the same, or a single one
+///     A        numbers of any kind, or bools                                     m  as f, or bools
+///     1 b      a single float or bool     2 4  vec2 and vec4     i j  int and ivec2     S  a picture
+priv fn glsl_rule(name: str, given: u64) -> str {
+    match name {
+        "radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "exp" | "log" | "exp2" | "log2" | "sqrt"
+        | "inversesqrt" | "floor" | "trunc" | "round" | "roundEven" | "ceil" | "fract" | "normalize" | "dFdx" | "dFdy" | "fwidth" => "FF",
+        "atan" => if given == 1 { "FF" } else { "FFF" },
+        "pow" | "reflect" => "FFF", "mod" => "FfF", "cross" => "FFF",
+        "length" => "F1", "distance" | "dot" => "FF1",
+        "abs" | "sign" => "NN", "min" | "max" => "NnN", "clamp" => "NnnN",
+        "mix" => "FFmF", "step" => "fFF", "smoothstep" => "ffFF",
+        "isnan" | "isinf" => "FB", "floatBitsToInt" => "FI", "floatBitsToUint" => "FU", "intBitsToFloat" => "IF", "uintBitsToFloat" => "UF",
+        "lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual" => "NNB", "equal" | "notEqual" => "AAB",
+        "any" | "all" => "Bb", "not" => "BB",
+        "texture" => if given == 2 { "S24" } else { "S214" }, "textureLod" => "S214", "textureGrad" => "S2224", "texelFetch" => "Sji4", "textureSize" => "Sij",
+        _ => "",
+    }
+}
+
+/// Roughly how much work such a function is, as in `GlslNode.cost`.
+priv fn glsl_work(name: str) -> u64 {
+    match name {
+        "abs" | "sign" | "min" | "max" | "floor" | "trunc" | "round" | "roundEven" | "ceil" | "fract" | "any" | "all" | "not" | "dot" | "step" | "clamp" | "mix" | "mod" | "length" | "sqrt" | "equal" | "lessThan" => 3,
+        "texture" | "textureLod" | "textureGrad" | "texelFetch" => 200,
+        _ => 20,
+    }
+}
+
+priv fn glsl_built(mut p: GlslParser, name: str, rule: str, given: Vec<u64>, line: u64) -> u64 fails { GlslWrong } {
+    let list = given.clone()
+    // The kind and the size that all of them share.
+    let (base, size): (u32, u32) = (0, 1)
+    for i in 0..list.len() {
+        let ty = p.t.nodes[list[i]].ty
+        let c = rule.byte(i)
+        if c == 'S' { if ty != GLSL_PICTURE { fail GlslWrong { line, what: "$name reads a picture, and this is ${glsl_a(p.t, ty)}" } }; continue }
+        if glsl_size(ty) == 0 { fail GlslWrong { line, what: "$name does not take ${glsl_a(p.t, ty)}" } }
+        size = std.num.max(size, glsl_size(ty))
+        if c == 'N' || c == 'n' || c == 'A' { base = if base == 0 || glsl_base(ty) == GLSL_FLOAT { glsl_base(ty) } else { base } }
+    }
+    if base == GLSL_BOOL && !rule.contains("A") { fail GlslWrong { line, what: "$name does not take a bool" } }
+    let of: Vec<u32> = []
+    for i in 0..rule.len() {
+        let c = rule.byte(i)
+        let n = if i < list.len() { glsl_size(p.t.nodes[list[i]].ty) } else { size }
+        let bools = i < list.len() && glsl_base(p.t.nodes[list[i]].ty) == GLSL_BOOL
+        of.push(match c {
+            'F' => glsl_vec(GLSL_FLOAT, size), 'I' => glsl_vec(GLSL_INT, size), 'U' => glsl_vec(GLSL_UINT, size), 'B' => glsl_vec(GLSL_BOOL, size),
+            'f' => glsl_vec(GLSL_FLOAT, if n == 1 { 1 } else { size }), 'N' | 'A' => glsl_vec(base, size), 'n' => glsl_vec(base, if n == 1 { 1 } else { size }),
+            'm' => if bools { glsl_vec(GLSL_BOOL, size) } else { glsl_vec(GLSL_FLOAT, if n == 1 { 1 } else { size }) },
+            '1' => GLSL_REAL, 'b' => GLSL_FLAG, '2' => glsl_vec(GLSL_FLOAT, 2), '4' => glsl_vec(GLSL_FLOAT, 4), 'i' => GLSL_WHOLE, 'j' => glsl_vec(GLSL_INT, 2),
+            _ => GLSL_PICTURE,
+        })
+    }
+    if name == "cross" { of = [glsl_vec(GLSL_FLOAT, 3) for _i in 0u64..3] }
+    for i in 0..list.len() { list[i] = glsl_fit(mut p, list[i], of[i], line)? }
+    glsl_add(mut p.t, GlslNode { op: .Built, ty: of[list.len()], line, text: name.clone(), list })
+}
+
+/// Reads those functions of GLSL that are written in GLSL here, when the shader calls the first one of that name.
+priv fn glsl_bring(mut p: GlslParser, name: str) fails { GlslWrong } {
+    for f in p.t.funcs { if !f.own && f.name == name { return } }
+    let text = glsl_extra(name)
+    if text == "" { return }
+    let words = std.mem.replace(mut p.words, glsl_words(text)?)
+    let names = std.mem.replace(mut p.names, [])
+    let (at, depth, func, own) = (p.at, p.depth, p.func, p.own)
+    p.at = 0
+    p.depth = 0
+    p.func = NOWHERE
+    p.own = false
+    glsl_outside(mut p)?
+    p.words = move words
+    p.names = move names
+    p.at = at
+    p.depth = depth
+    p.func = func
+    p.own = own
+}
+
+/// `text` for each size of vector, with T for its type.
+priv fn glsl_each(text: str) -> str { std.text.join([text.replace("T", t) for t in ["float", "vec2", "vec3", "vec4"]], "\n") }
+
+/// The functions of GLSL that few shaders use, in GLSL.
+priv fn glsl_extra(name: str) -> str {
+    match name {
+        "refract" => { return glsl_each("T refract(T i, T n, float eta) { float d = dot(n, i), k = 1.0 - eta * eta * (1.0 - d * d); return k < 0.0 ? T(0.0) : eta * i - (eta * d + sqrt(k)) * n; }") }
+        "faceforward" => { return glsl_each("T faceforward(T n, T i, T r) { return dot(r, i) < 0.0 ? n : -n; }") }
+        "modf" => { return glsl_each("T modf(T x, out T whole) { whole = trunc(x); return x - whole; }") }
+        "noise1" => { return glsl_each("float noise1(T x) { return 0.0; }") }
+        "noise2" => { return glsl_each("vec2 noise2(T x) { return vec2(0.0); }") }
+        "noise3" => { return glsl_each("vec3 noise3(T x) { return vec3(0.0); }") }
+        "noise4" => { return glsl_each("vec4 noise4(T x) { return vec4(0.0); }") }
+        "textureOffset" => {
+            return """
+                vec4 textureOffset(sampler2D s, vec2 p, ivec2 by) { return texture(s, p + vec2(by) / vec2(textureSize(s, 0))); }
+                vec4 textureOffset(sampler2D s, vec2 p, ivec2 by, float bias) { return texture(s, p + vec2(by) / vec2(textureSize(s, 0)), bias); }
+                """
+        }
+        "textureLodOffset" => { return "vec4 textureLodOffset(sampler2D s, vec2 p, float lod, ivec2 by) { return textureLod(s, p + vec2(by) / vec2(textureSize(s, int(max(lod, 0.0)))), lod); }" }
+        "texelFetchOffset" => { return "vec4 texelFetchOffset(sampler2D s, ivec2 p, int lod, ivec2 by) { return texelFetch(s, p + by, lod); }" }
+        "textureGradOffset" => { return "vec4 textureGradOffset(sampler2D s, vec2 p, vec2 dx, vec2 dy, ivec2 by) { return textureGrad(s, p + vec2(by) / vec2(textureSize(s, 0)), dx, dy); }" }
+        "textureProj" => {
+            return """
+                vec4 textureProj(sampler2D s, vec3 p) { return texture(s, p.xy / p.z); }
+                vec4 textureProj(sampler2D s, vec4 p) { return texture(s, p.xy / p.w); }
+                vec4 textureProj(sampler2D s, vec3 p, float bias) { return texture(s, p.xy / p.z, bias); }
+                vec4 textureProj(sampler2D s, vec4 p, float bias) { return texture(s, p.xy / p.w, bias); }
+                """
+        }
+        "textureProjLod" => {
+            return """
+                vec4 textureProjLod(sampler2D s, vec3 p, float lod) { return textureLod(s, p.xy / p.z, lod); }
+                vec4 textureProjLod(sampler2D s, vec4 p, float lod) { return textureLod(s, p.xy / p.w, lod); }
+                """
+        }
+        "determinant" => {
+            return """
+                float determinant(mat2 m) { return m[0].x * m[1].y - m[1].x * m[0].y; }
+                float determinant(mat3 m) { return dot(m[0], cross(m[1], m[2])); }
+                float determinant(mat4 m) {
+                    float a = m[0].x * m[1].y - m[1].x * m[0].y, b = m[0].x * m[1].z - m[1].x * m[0].z, c = m[0].x * m[1].w - m[1].x * m[0].w, d = m[0].y * m[1].z - m[1].y * m[0].z, e = m[0].y * m[1].w - m[1].y * m[0].w, f = m[0].z * m[1].w - m[1].z * m[0].w;
+                    float g = m[2].z * m[3].w - m[3].z * m[2].w, h = m[2].y * m[3].w - m[3].y * m[2].w, i = m[2].y * m[3].z - m[3].y * m[2].z, j = m[2].x * m[3].w - m[3].x * m[2].w, k = m[2].x * m[3].z - m[3].x * m[2].z, l = m[2].x * m[3].y - m[3].x * m[2].y;
+                    return a * g - b * h + c * i + d * j - e * k + f * l;
+                }
+                """
+        }
+        "inverse" => {
+            return """
+                mat2 inverse(mat2 m) { return mat2(m[1].y, -m[0].y, -m[1].x, m[0].x) / (m[0].x * m[1].y - m[1].x * m[0].y); }
+                mat3 inverse(mat3 m) {
+                    vec3 a = cross(m[1], m[2]), b = cross(m[2], m[0]), c = cross(m[0], m[1]);
+                    return mat3(a.x, b.x, c.x, a.y, b.y, c.y, a.z, b.z, c.z) / dot(m[0], a);
+                }
+                mat4 inverse(mat4 m) {
+                    float a = m[0].x * m[1].y - m[1].x * m[0].y, b = m[0].x * m[1].z - m[1].x * m[0].z, c = m[0].x * m[1].w - m[1].x * m[0].w, d = m[0].y * m[1].z - m[1].y * m[0].z, e = m[0].y * m[1].w - m[1].y * m[0].w, f = m[0].z * m[1].w - m[1].z * m[0].w;
+                    float g = m[2].z * m[3].w - m[3].z * m[2].w, h = m[2].y * m[3].w - m[3].y * m[2].w, i = m[2].y * m[3].z - m[3].y * m[2].z, j = m[2].x * m[3].w - m[3].x * m[2].w, k = m[2].x * m[3].z - m[3].x * m[2].z, l = m[2].x * m[3].y - m[3].x * m[2].y;
+                    return mat4(m[1].y * g - m[1].z * h + m[1].w * i, m[0].z * h - m[0].y * g - m[0].w * i, m[3].y * f - m[3].z * e + m[3].w * d, m[2].z * e - m[2].y * f - m[2].w * d,
+                                m[1].z * j - m[1].x * g - m[1].w * k, m[0].x * g - m[0].z * j + m[0].w * k, m[3].z * c - m[3].x * f - m[3].w * b, m[2].x * f - m[2].z * c + m[2].w * b,
+                                m[1].x * h - m[1].y * j + m[1].w * l, m[0].y * j - m[0].x * h - m[0].w * l, m[3].x * e - m[3].y * c + m[3].w * a, m[2].y * c - m[2].x * e - m[2].w * a,
+                                m[1].y * k - m[1].x * i - m[1].z * l, m[0].x * i - m[0].y * k + m[0].z * l, m[3].y * b - m[3].x * d - m[3].z * a, m[2].x * d - m[2].y * b + m[2].z * a) / (a * g - b * h + c * i + d * j - e * k + f * l);
+                }
+                """
+        }
+        _ => {}
+    }
+    if name != "matrixCompMult" && name != "outerProduct" && name != "transpose" { return "" }
+    let out = ""
+    for c in 2u64..5 { for r in 2u64..5 {
+        let (m, turned) = ("mat${c}x$r", "mat${r}x$c")
+        out.push(match name {
+            "matrixCompMult" => "$m $name($m a, $m b) { return $m(${std.text.join(["a[$i] * b[$i]" for i in 0..c], ", ")}); }\n",
+            "outerProduct" => "$m $name(vec$r a, vec$c b) { return $m(${std.text.join(["a * b[$i]" for i in 0..c], ", ")}); }\n",
+            _ => "$turned $name($m m) { return $turned(${std.text.join(["m[${i % c}][${i / c}]" for i in 0..c * r], ", ")}); }\n",
+        })
+    } }
+    out
+}

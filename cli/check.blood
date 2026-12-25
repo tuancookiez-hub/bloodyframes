@@ -1,12 +1,12 @@
-/// What `inspect` looks for in the elements themselves: names that SVG does not have, fonts that are not there, shaders that do not
-/// compile.
+/// What `inspect` looks for in the elements themselves: names that SVG does not have, fonts that are not there, characters that no
+/// font has, shaders that do not compile.
 namespace bloodyframes
 
 /// Everything that is drawn or tells how.
-priv const CHECK_TAGS: str = "svg g a switch use symbol defs style title desc metadata text tspan textPath image path rect circle ellipse line polyline polygon clipPath mask pattern linearGradient radialGradient stop marker filter feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence"
+priv const CHECK_TAGS: str = "svg g a switch use symbol defs style title desc metadata text tspan textPath tref image path rect circle ellipse line polyline polygon clipPath mask pattern linearGradient radialGradient stop marker filter feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence"
 
 /// The attributes of SVG, and the CSS that stands in a `style`.
-priv const CHECK_ATTRS: str = "id class style lang tabindex role transform transform-origin transform-box x y width height rx ry cx cy r x1 y1 x2 y2 dx dy rotate d points pathLength textLength lengthAdjust startOffset method spacing side path href viewBox preserveAspectRatio version baseProfile zoomAndPan fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset color opacity display visibility overflow clip clip-path clip-rule mask mask-type filter paint-order marker marker-start marker-mid marker-end markerWidth markerHeight markerUnits refX refY orient font font-family font-size font-size-adjust font-weight font-style font-stretch font-variant font-kerning font-feature-settings font-variation-settings letter-spacing word-spacing text-anchor text-align text-decoration text-decoration-line text-decoration-color text-decoration-style text-decoration-thickness text-rendering text-transform text-overflow text-shadow white-space writing-mode line-height direction unicode-bidi dominant-baseline alignment-baseline baseline-shift glyph-orientation-vertical glyph-orientation-horizontal shape-rendering image-rendering color-rendering color-interpolation color-interpolation-filters mix-blend-mode isolation vector-effect pointer-events cursor will-change enable-background flood-color flood-opacity lighting-color stop-color stop-opacity offset gradientUnits gradientTransform spreadMethod fx fy fr patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits filterUnits primitiveUnits in in2 result mode type values operator k1 k2 k3 k4 tableValues slope intercept amplitude exponent stdDeviation edgeMode order kernelMatrix divisor bias targetX targetY kernelUnitLength preserveAlpha radius baseFrequency numOctaves seed stitchTiles scale xChannelSelector yChannelSelector surfaceScale diffuseConstant specularConstant specularExponent limitingConeAngle azimuth elevation z pointsAtX pointsAtY pointsAtZ target media rel download requiredExtensions requiredFeatures systemLanguage background background-color border border-radius margin padding position top left right bottom box-sizing box-shadow transition animation backdrop-filter perspective aspect-ratio object-fit content"
+priv const CHECK_ATTRS: str = "id class style lang tabindex role transform transform-origin transform-box x y width height rx ry cx cy r x1 y1 x2 y2 dx dy rotate d points pathLength textLength lengthAdjust startOffset method spacing side path href viewBox preserveAspectRatio version baseProfile zoomAndPan fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset color opacity display visibility overflow clip clip-path clip-rule mask mask-type filter paint-order marker marker-start marker-mid marker-end markerWidth markerHeight markerUnits refX refY orient font font-family font-size font-size-adjust font-weight font-style font-stretch font-width font-variant font-variant-caps font-variant-numeric font-variant-ligatures font-optical-sizing font-kerning font-feature-settings font-variation-settings letter-spacing word-spacing text-anchor text-align text-decoration text-decoration-line text-decoration-color text-decoration-style text-decoration-thickness text-rendering text-transform text-overflow text-shadow white-space writing-mode text-orientation line-height direction unicode-bidi dominant-baseline alignment-baseline baseline-shift glyph-orientation-vertical glyph-orientation-horizontal shape-rendering image-rendering color-rendering color-interpolation color-interpolation-filters mix-blend-mode isolation vector-effect pointer-events cursor will-change enable-background flood-color flood-opacity lighting-color stop-color stop-opacity offset gradientUnits gradientTransform spreadMethod fx fy fr patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits filterUnits primitiveUnits in in2 result mode type values operator k1 k2 k3 k4 tableValues slope intercept amplitude exponent stdDeviation edgeMode order kernelMatrix divisor bias targetX targetY kernelUnitLength preserveAlpha radius baseFrequency numOctaves seed stitchTiles scale xChannelSelector yChannelSelector surfaceScale diffuseConstant specularConstant specularExponent limitingConeAngle azimuth elevation z pointsAtX pointsAtY pointsAtZ target media rel download requiredExtensions requiredFeatures systemLanguage background background-color border border-radius margin padding position top left right bottom box-sizing box-shadow transition animation backdrop-filter perspective aspect-ratio object-fit content"
 
 /// What is remembered from frame to frame, so that everything is looked at once.
 priv struct Checks {
@@ -15,6 +15,8 @@ priv struct Checks {
     known_tags: Set<str>,
     known_attrs: Set<str>,
     fonts: Set<str> = Set.new(),
+    /// Which finding a character has, or `NOWHERE` when there is a font for it.
+    chars: Map<u64, u64> = Map.new(),
     shaders: Set<str> = Set.new(),
 }
 
@@ -25,21 +27,36 @@ priv fn new_checks() -> Checks {
     c
 }
 
-/// Looks at the names of the tags and attributes in `t`, which was read from `doc`, and at its fonts.
+/// Looks at the names of the tags and attributes in `t`, which was read from `doc`, and at its fonts and characters. The scene was
+/// asked for this frame, so all fonts that it needs are open.
 priv fn check_names(mut c: Checks, t: Tree, doc: str, fonts: Fonts, frame: u64, mut list: Vec<Finding>) {
     for i in 0..t.nodes.len() {
         let n = t.nodes[i]
         if n.tag == "" { continue }
         if !c.known_tags.contains(n.tag) {
-            note_at(mut list, "<${n.tag}> ${check_tag(c, n.tag)}", frame, tag_at(doc, n.at), "<${n.tag}")
+            let _ = note_at(mut list, false, "tag", "<${n.tag}> ${check_tag(c, n.tag)}", frame, tag_at(doc, n.at), "<${n.tag}")
         }
         for a in n.attrs {
             if a.name == "font-family" { check_font(mut c, n, a.value, tag_at(doc, n.at), fonts, frame, mut list); continue }
             if c.known_attrs.contains(a.name) || a.name.contains(":") || a.name.starts_with("data-") || a.name.starts_with("aria-") || a.name.starts_with("-") { continue }
             let near = check_attr(c, a.name)
             if near == "" { continue }
-            note_at(mut list, "<${n.tag}> has ${a.name}, which SVG does not know. Did you mean $near?", frame, tag_at(doc, n.at), a.name)
+            let _ = note_at(mut list, false, "attribute", "<${n.tag}> has ${a.name}, which SVG does not know. Did you mean $near?", frame, tag_at(doc, n.at), a.name)
         }
+        match n.tag { "text" | "tspan" | "textPath" | "a" => { for k in n.children { check_chars(mut c, t, k, tag_at(doc, n.at), fonts, frame, mut list) } }, _ => {} }
+    }
+}
+
+/// Tells of characters in the text of node `at` that no font has.
+priv fn check_chars(mut c: Checks, t: Tree, at: u64, tag: str, fonts: Fonts, frame: u64, mut list: Vec<Finding>) {
+    for x in t.nodes[at].text.chars() {
+        let cp = x.to_u64()
+        if cp <= 32 || cp == 160 || unseen(cp) { continue }
+        if c.chars.lookup(cp) is .Some(known) { if known != NOWHERE { note_again(mut list[known], frame) }; continue }
+        if fonts.list.any({ f => f.glyph(cp) != 0 }) { c.chars.insert(cp, NOWHERE); continue }
+        let sign = ""
+        std.text.push_scalar(mut sign, x)
+        c.chars.insert(cp, note_at(mut list, true, "character", "No font has the character $sign (U+${std.text.fmt_hex_u64_upper(cp, 4)}) in \"${look_short(t.nodes[at].text.trim(), 60)}\", so a box or nothing stands there. Put a font that has it into media, or write something else", frame, tag, sign))
     }
 }
 
@@ -86,6 +103,17 @@ priv fn check_attr(c: Checks, name: str) -> str {
     place_near(name, c.attrs)
 }
 
+/// The names of colours in CSS.
+priv const CHECK_COLORS: str = "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkturquoise darkviolet deeppink deepskyblue dimgray dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightpink lightsalmon lightseagreen lightskyblue lightslategray lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen"
+
+/// What to write instead of a colour that is none.
+priv fn check_color(v: str) -> str {
+    let hex = "#${v.trim()}"
+    if color_of(hex) is .Some(_) { return "Did you mean $hex?" }
+    let near = place_near(v.trim(), CHECK_COLORS.split(" "))
+    if near != "" { "Did you mean $near?" } else { "Colours are written as #ff0000, rgb(255,0,0) or a name such as tomato" }
+}
+
 /// The letters of a name in the order of the alphabet.
 priv fn check_letters(name: str) -> Vec<u8> {
     let out = std.bytes.of_str(name.lower())
@@ -110,15 +138,15 @@ priv fn check_font(mut c: Checks, n: Node, families: str, tag: str, fonts: Fonts
     let near = place_near(wanted, own)
     let text = "There is no font \"$wanted\", neither in media nor on this computer"
     if instead != "" { text.push(". ${check_family(instead)} is used instead") }
-    if near != "" && near != instead { text.push(". Did you mean ${check_family(near)}?") }
-    note_at(mut list, text, frame, tag, wanted)
+    if near != "" && near != instead { text.push(". Did you mean ${check_family(near)}?") } else { text.push(". Put its file into media, or name another") }
+    let _ = note_at(mut list, false, "font", text, frame, tag, wanted)
 }
 
 /// Draws each shader that `t` shows once, very small: the graphics driver tells whether its code is right.
 priv fn check_shaders(mut c: Checks, t: Tree, m: Media, mut clips: Clips, mut p: Painter, files: Vec<str>, path: str, frame: u64, mut list: Vec<Finding>) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } {
     for name in t.pictures() {
-        if !name.starts_with("bf-shader:") { continue }
-        let spec = name[10..name.len()].clone()
+        if !name.starts_with("bf-shader:") && !name.starts_with(BELOW) { continue }
+        let spec = name[(name.find(":") ?? 0) + 1..name.len()].clone()
         // The first line is the size and how the shader is written, and everything up to an empty line are its values.
         let line = spec.find("%0A") ?? continue
         let program = spec[spec.find("%0A%0A") ?? line..spec.len()].clone()
@@ -126,30 +154,16 @@ priv fn check_shaders(mut c: Checks, t: Tree, m: Media, mut clips: Clips, mut p:
         let mode = spec[(spec[0..line].rfind("%20") ?? 0)..line].clone()
         try { let _ = shader_layer("8%208$mode${spec[line..spec.len()]}", m, mut clips, mut p)? } catch { SceneError { message } => {
             // This says nothing about the scene.
-            if message.starts_with("Shaders and 3D need") || message.starts_with("The graphics") { note(mut list, false, "The shaders were not checked: $message", frame); return }
-            note_told(mut list, explain(message, files, path), frame)
+            if message.starts_with("Shaders and 3D need") || message.starts_with("The graphics") { let _ = note(mut list, false, "unchecked", "The shaders were not checked: $message", frame); return }
+            note_told(mut list, "shader", explain(message, files, path), frame)
         } }
     }
-}
-
-/// A warning about something in the tag `tag`. `word` is what to look for in the scene when the tag cannot be found there.
-priv fn note_at(mut list: Vec<Finding>, text: str, frame: u64, tag: str, word: str) {
-    let before = list.len()
-    note(mut list, false, text, frame)
-    if list.len() > before { list[before].tag = tag.clone(); list[before].word = word.clone() }
-}
-
-/// An error whose place is known.
-priv fn note_told(mut list: Vec<Finding>, m: Mistake, frame: u64) {
-    let before = list.len()
-    note(mut list, true, told(m), frame)
-    if list.len() > before { list[before].file = m.file.clone(); list[before].line = m.line; list[before].placed = m.line > 0 }
 }
 
 /// Finds out where in the scene each finding was written, as far as exactly one place fits.
 priv fn check_places(mut list: Vec<Finding>, files: Vec<str>, path: str) needs { std.sys.Fs } {
     for x in mut list {
-        if x.line > 0 || x.placed { continue }
+        if x.line > 0 { continue }
         if x.tag != "" {
             let (file, line) = place_of_words("`${x.tag.replace("`", "'")}`", files, path)
             x.file = file

@@ -18,14 +18,15 @@ priv const ONION_FRAMES: u64 = 240
 /// More ways than this cannot be told apart.
 priv const ONION_WAYS: u64 = 40
 
-/// `onion SCENE RANGE`.
+/// `onion SCENE RANGE [OUT.png]`.
 priv fn onion(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
-    let path = scene_path(a, "onion SCENE RANGE")?
-    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(true))
+    let path = scene_path(a, "onion SCENE RANGE [OUT.png]")?
+    let (when, out) = after_scene(a, "onion", ["png"])?
+    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(a, true))
     defer m.close()
     let fonts = Fonts.load(m.dir)?
     let r = open_reel(path, mut fonts, m)?
-    let (from, to) = r.times.frames_in(if a.words.len() > 1 { a.words[1].clone() } else { a.get("range", "all") })?
+    let (from, to) = r.times.frames_in(if when == "" { "all" } else { when })?
     let frames = frames_across(from, to, a.whole("count", 6)?)
     let shots: Vec<LookShot> = []
     let backs: Vec<Vec<u64>> = []
@@ -35,7 +36,7 @@ priv fn onion(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
     let step = (to - from) / ONION_FRAMES + 1
     for f in from..to {
         if frames.contains(f) { moments.push(shots.len()) } else if (f - from) % step != 0 { continue }
-        let shot = onion_shot(r, f, mut fonts, m, mut scratch) catch { SceneError { message } => { fail SceneError { message: "Frame $f: ${told(explain(message, r.files, path))}" } } }
+        let shot = onion_shot(r, f, mut fonts, m, mut scratch) catch { SceneError { message } => { fail scene_mistake(message, r.files, path, .Some(f)) } }
         if shots.len() > 0 { backs.push(look_pairs(shots[shots.len() - 1], shot)) }
         shots.push(shot)
     }
@@ -45,25 +46,26 @@ priv fn onion(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
     let p = new_painter((r.info.width.to_f64() * k + 0.5).to_u64(), (r.info.height.to_f64() * k + 0.5).to_u64())?
     let clips = Clips.new()
     defer clips.close()
-    for at in moments { lend_pictures(shots[at].tree, mut clips, m, mut p) catch { SceneError { message } => { fail SceneError { message: "Frame ${shots[at].frame}: ${told(explain(message, r.files, path))}" } } } }
+    for at in moments { lend_pictures(shots[at].tree, mut clips, m, mut p) catch { SceneError { message } => { fail scene_mistake(message, r.files, path, .Some(shots[at].frame)) } } }
     p.view = svg.tf_identity()
     let ground = if r.info.background.trim() == "none" { "transparent" } else { r.info.background.clone() }
     p.clear(svg.pack_premul(color_of(ground) ?? svg.rgba_black(), 1.0))
     onion_layers(shots, tracks, moments, fonts, mut p)
     let ways = onion_ways(shots, tracks, moments)
     look_overlay(onion_drawn(ways, k, p.canvas.width.to_f64()), mut fonts, mut p)?
+    draw_below(mut p, m, mut clips)?
     p.flush()
     scene_close(r.id)
-    let out = a.get("out", if a.words.len() > 2 { a.words[2].clone() } else { "${name_of(path)}-onion.png" })
-    make_folder_for(out)?
-    save_png(move p, out)?
+    let file = if out == "" { "${name_of(path)}-onion.png" } else { out }
+    make_folder_for(file)?
+    save_png(move p, file)?
     let fps = r.info.fps.to_f64()
     if a.has("json") {
         let list = [onion_json(w) for w in ways]
-        std.sys.Stdio.write_out("{\"out\":${std.json.encode(out)},\"frames\":[${std.text.join(["$f" for f in frames], ",")}],\"moving\":[${std.text.join(list, ",")}]}\n")?
+        std.sys.Stdio.write_out("{\"out\":${std.json.encode(file)},\"frames\":[${std.text.join(["$f" for f in frames], ",")}],\"moving\":[${std.text.join(list, ",")}]}\n")?
         return
     }
-    let text = "$out: ${frames.len()} moments, ${seconds_text(frames[0].to_f64() / fps)} to ${seconds_text(frames[frames.len() - 1].to_f64() / fps)}, frames ${std.text.join(["$f" for f in frames], ", ")}\n"
+    let text = "$file: ${frames.len()} moments, ${seconds_text(frames[0].to_f64() / fps)} to ${seconds_text(frames[frames.len() - 1].to_f64() / fps)}, frames ${std.text.join(["$f" for f in frames], ", ")}\n"
     for w in ways {
         let last = w.points[w.points.len() - 1]
         text.push("  ${w.title}: ${look_px(w.points[0].x)},${look_px(w.points[0].y)} to ${look_px(last.x)},${look_px(last.y)}, ${look_px(w.far)} pixels\n")

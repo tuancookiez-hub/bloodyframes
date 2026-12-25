@@ -1,0 +1,108 @@
+/// Math on eight numbers at once, for drawing 3D on the processor. Every name begins with `v8`.
+namespace bloodyframes
+
+@inline(always) priv fn v8(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+@inline(always) priv fn v8_min(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.min(a, b) }
+@inline(always) priv fn v8_max(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.max(a, b) }
+@inline(always) priv fn v8_held(v: simd<f32, 8>, low: f32, high: f32) -> simd<f32, 8> { v8_min(v8_max(v, v8(low)), v8(high)) }
+/// `a * b + c`
+@inline(always) priv fn v8_mad(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.fma(a, b, c) }
+@inline(always) priv fn v8_mix(a: simd<f32, 8>, b: simd<f32, 8>, t: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.fma(b - a, t, a) }
+@inline(always) priv fn v8_pick(m: simd<bool, 8>, yes: simd<f32, 8>, no: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, yes, no) }
+@inline(always) priv fn v8_root(v: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.sqrt(v) }
+@inline(always) priv fn v8_abs(v: simd<f32, 8>) -> simd<f32, 8> { v8_max(v, v8(0.0f32) - v) }
+@inline(always) priv fn v8_square(v: simd<f32, 8>) -> simd<f32, 8> { v * v }
+
+@inline(always) priv fn v8_floor(v: simd<f32, 8>) -> simd<f32, 8> {
+    let a = std.simd.f32x8.to_array(v)
+    std.simd.f32x8.from_array([a[0].floor(), a[1].floor(), a[2].floor(), a[3].floor(), a[4].floor(), a[5].floor(), a[6].floor(), a[7].floor()])
+}
+
+@inline(always) priv fn v8_bits(v: simd<f32, 8>) -> simd<u32, 8> {
+    let a = std.simd.f32x8.to_array(v)
+    std.simd.u32x8.from_array([a[0].to_bits(), a[1].to_bits(), a[2].to_bits(), a[3].to_bits(), a[4].to_bits(), a[5].to_bits(), a[6].to_bits(), a[7].to_bits()])
+}
+@inline(always) priv fn v8_of_bits(v: simd<u32, 8>) -> simd<f32, 8> {
+    let a = std.simd.u32x8.to_array(v)
+    std.simd.f32x8.from_array([std.f32.from_bits(a[0]), std.f32.from_bits(a[1]), std.f32.from_bits(a[2]), std.f32.from_bits(a[3]), std.f32.from_bits(a[4]), std.f32.from_bits(a[5]), std.f32.from_bits(a[6]), std.f32.from_bits(a[7])])
+}
+
+/// Numbers from 0 to four million without a fraction, as whole ones. Adding 2^23 leaves them in the low bits.
+@inline(always) priv fn v8_whole(v: simd<f32, 8>) -> simd<u32, 8> { v8_bits(v + v8(8388608.0f32)) & std.simd.u32x8.splat(0x007F_FFFFu32) }
+
+@inline(always) @overflow(wrap) priv fn v8_exp2(x: simd<f32, 8>) -> simd<f32, 8> {
+    let v = v8_held(x, -126.0f32, 127.0f32)
+    let n = v8_floor(v + v8(0.5f32))
+    let f = v - n
+    let p = v8_mad(v8(0.00015403530f32), f, v8(0.0013333558f32))
+    p = v8_mad(p, f, v8(0.0096181291f32))
+    p = v8_mad(p, f, v8(0.0555041087f32))
+    p = v8_mad(p, f, v8(0.2402265070f32))
+    p = v8_mad(p, f, v8(0.6931471805f32))
+    p = v8_mad(p, f, v8(1.0f32))
+    p * v8_of_bits(v8_bits(n + v8(12583039.0f32)) << std.simd.u32x8.splat(23u32))
+}
+
+/// Of numbers above 0. For 0 it is about -127.
+@inline(always) @overflow(wrap) priv fn v8_log2(x: simd<f32, 8>) -> simd<f32, 8> {
+    let bits = v8_bits(x)
+    // The exponent is such that the rest lies between the root of a half and the root of two.
+    let e = ((bits - std.simd.u32x8.splat(0x3F35_04F3u32)) >> std.simd.u32x8.splat(23u32)) & std.simd.u32x8.splat(0x1FFu32)
+    let m = v8_of_bits(bits - (e << std.simd.u32x8.splat(23u32)))
+    let t = (m - v8(1.0f32)) / (m + v8(1.0f32))
+    let s = t * t
+    let p = v8_mad(v8(0.4121985831f32), s, v8(0.5770780163f32))
+    p = v8_mad(p, s, v8(0.9617966939f32))
+    p = v8_mad(p, s, v8(2.8853900817f32))
+    let whole = std.simd.u32x8.to_f32(e)
+    v8_mad(p, t, whole - v8_pick(whole >= v8(256.0f32), v8(512.0f32), v8(0.0f32)))
+}
+@inline(always) priv fn v8_pow(x: simd<f32, 8>, y: f32) -> simd<f32, 8> { v8_exp2(v8_log2(x) * v8(y)) }
+
+/// Good to a hundred-thousandth of a radian.
+@inline(always) priv fn v8_atan2(y: simd<f32, 8>, x: simd<f32, 8>) -> simd<f32, 8> {
+    let zero = v8(0.0f32)
+    let (ax, ay) = (v8_abs(x), v8_abs(y))
+    let z = v8_min(ax, ay) / v8_max(v8_max(ax, ay), v8(1e-30f32))
+    let s = z * z
+    let p = v8_mad(v8(0.0208351f32), s, v8(-0.0851330f32))
+    p = v8_mad(p, s, v8(0.1801410f32))
+    p = v8_mad(p, s, v8(-0.3302995f32))
+    p = v8_mad(p, s, v8(0.9998660f32)) * z
+    p = v8_pick(ay > ax, v8(1.5707963f32) - p, p)
+    p = v8_pick(x < zero, v8(3.1415927f32) - p, p)
+    v8_pick(y < zero, zero - p, p)
+}
+@inline(always) priv fn v8_asin(x: simd<f32, 8>) -> simd<f32, 8> {
+    let a = v8_min(v8_abs(x), v8(1.0f32))
+    let p = v8_mad(v8(-0.0187293f32), a, v8(0.0742610f32))
+    p = v8_mad(p, a, v8(-0.2121144f32))
+    p = v8_mad(p, a, v8(1.5707288f32))
+    let r = v8(1.5707963f32) - v8_root(v8(1.0f32) - a) * p
+    v8_pick(x < v8(0.0f32), v8(0.0f32) - r, r)
+}
+
+/// 0 below `low`, 1 above `high` and a soft curve in between, with `per` = 1 / (high - low).
+@inline(always) priv fn v8_step(low: f32, per: f32, x: simd<f32, 8>) -> simd<f32, 8> {
+    let t = v8_held((x - v8(low)) * v8(per), 0.0f32, 1.0f32)
+    t * t * (v8(3.0f32) - t - t)
+}
+
+/// Eight points or directions.
+@derive(Copy)
+priv struct Three8 { x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8> }
+@inline(always) priv fn v8_three(x: f32, y: f32, z: f32) -> Three8 { Three8 { x: v8(x), y: v8(y), z: v8(z) } }
+@inline(always) priv fn v8_add(a: Three8, b: Three8) -> Three8 { Three8 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline(always) priv fn v8_sub(a: Three8, b: Three8) -> Three8 { Three8 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline(always) priv fn v8_times(a: Three8, k: simd<f32, 8>) -> Three8 { Three8 { x: a.x * k, y: a.y * k, z: a.z * k } }
+@inline(always) priv fn v8_each(a: Three8, b: Three8) -> Three8 { Three8 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+@inline(always) priv fn v8_dot(a: Three8, b: Three8) -> simd<f32, 8> { v8_mad(a.x, b.x, v8_mad(a.y, b.y, a.z * b.z)) }
+@inline(always) priv fn v8_cross(a: Three8, b: Three8) -> Three8 { Three8 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+@inline(always) priv fn v8_choose(m: simd<bool, 8>, yes: Three8, no: Three8) -> Three8 { Three8 { x: v8_pick(m, yes.x, no.x), y: v8_pick(m, yes.y, no.y), z: v8_pick(m, yes.z, no.z) } }
+@inline(always) priv fn v8_blend(a: Three8, b: Three8, t: simd<f32, 8>) -> Three8 { Three8 { x: v8_mix(a.x, b.x, t), y: v8_mix(a.y, b.y, t), z: v8_mix(a.z, b.z, t) } }
+/// With a length of 1, or `other` where there is no direction.
+@inline(always) priv fn v8_unit(a: Three8, other: Three8) -> Three8 {
+    let l = v8_dot(a, a)
+    let k = v8(1.0f32) / v8_root(v8_max(l, v8(1e-30f32)))
+    v8_choose(l > v8(1e-16f32), v8_times(a, k), other)
+}

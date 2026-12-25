@@ -21,6 +21,8 @@ priv struct LookItem {
     seen: f64,
     /// Its opacity alone, wherever it is.
     ink: f64 = 0.0,
+    /// Of a text, when that was asked for: the box of its letters, which is less than the lines they stand in.
+    letters: svg.BBox = svg.BBox { valid: false, min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 },
 }
 
 /// A frame and its elements, in the order they are drawn. The first is the picture itself.
@@ -33,8 +35,8 @@ priv struct LookShot {
     places: Map<u64, u64>,
 }
 
-/// Reads the elements of a frame. `p` only holds outlines while they are measured.
-priv fn look_at(doc: str, frame: u64, info: SceneInfo, fonts: Fonts, mut p: Painter) -> LookShot fails { SceneError } {
+/// Reads the elements of a frame. `p` only holds outlines while they are measured. `letters`: those of each text too.
+priv fn look_at(doc: str, frame: u64, info: SceneInfo, fonts: Fonts, mut p: Painter, letters: bool = false) -> LookShot fails { SceneError } {
     let tree = Tree.of_frame(doc)?
     let items: Vec<LookItem> = []
     let counts: Map<str, u64> = Map.new()
@@ -46,7 +48,7 @@ priv fn look_at(doc: str, frame: u64, info: SceneInfo, fonts: Fonts, mut p: Pain
         let all = look_box_of(0.0, 0.0, w, h)
         items.push(LookItem { at: 0, number: 1, id: "", words: "", group: true, box: all, view: s.view, fade: own.opacity, seen: 1.0 })
         let inner = in_viewport(tree.nodes[0], s, 0.0, 0.0, w, h)
-        for c in tree.nodes[0].children { look_into(mut p, d, c, inner, own.opacity, all, all, 0, mut items, mut counts) }
+        for c in tree.nodes[0].children { look_into(mut p, d, c, inner, own.opacity, all, all, 0, letters, mut items, mut counts) }
     }
     p.clear(0u32)
     let places: Map<u64, u64> = Map.new()
@@ -76,7 +78,7 @@ priv fn look_size(b: svg.BBox) -> f64 { if b.valid { std.f64.max(look_wide(b), 1
 
 /// Adds the element `at` and what is in it. It goes the way of `draw_node`. `cut` is what the clips around it leave of `all`,
 /// the picture.
-priv fn look_into(mut p: Painter, d: Doc, at: u64, from: Style, fade: f64, cut: svg.BBox, all: svg.BBox, parent: u64, mut items: Vec<LookItem>, mut counts: Map<str, u64>) {
+priv fn look_into(mut p: Painter, d: Doc, at: u64, from: Style, fade: f64, cut: svg.BBox, all: svg.BBox, parent: u64, letters: bool, mut items: Vec<LookItem>, mut counts: Map<str, u64>) {
     let n = d.t.nodes[at]
     let group = n.tag == "g" || n.tag == "a" || n.tag == "switch" || n.tag == "svg"
     if !group && n.tag != "use" && n.tag != "text" && n.tag != "image" && !is_shape(n.tag) { return }
@@ -114,7 +116,7 @@ priv fn look_into(mut p: Painter, d: Doc, at: u64, from: Style, fade: f64, cut: 
         }
         for c in n.children {
             if n.tag == "switch" && (d.t.nodes[c].tag == "" || !suits(d.t.nodes[c])) { continue }
-            look_into(mut p, d, c, inner, faded, left, all, me, mut items, mut counts)
+            look_into(mut p, d, c, inner, faded, left, all, me, letters, mut items, mut counts)
             if n.tag == "switch" { break }
         }
         // As large as what can be seen in it.
@@ -131,6 +133,7 @@ priv fn look_into(mut p: Painter, d: Doc, at: u64, from: Style, fade: f64, cut: 
     let box = look_measure(mut p, d, at, s)
     items[me].box = box
     items[me].ink = faded * look_ink(d, at, s, box)
+    if letters && n.tag == "text" { items[me].letters = look_letters(d, at, s) }
     let inside = look_meet(look_meet(box, left), all)
     if !inside.valid || (look_wide(inside) < 1.5 && look_high(inside) < 1.5) { return }
     items[me].seen = items[me].ink * std.f64.min(1.0, look_size(inside) / std.f64.min(look_size(box), look_size(all)))
@@ -149,6 +152,19 @@ priv fn look_measure(mut p: Painter, d: Doc, at: u64, s: Style) -> svg.BBox {
     p.texts.truncate(texts)
     p.floor = m.floor
     out
+}
+
+/// The box of the letters of a text in the film.
+priv fn look_letters(d: Doc, at: u64, s: Style) -> svg.BBox {
+    let box = svg.bbox_empty()
+    let st = Story { letters: [], styles: [], space: true }
+    read_story(d, at, s, NOWHERE, mut st)
+    if st.letters.len() == 0 { return box }
+    if !st.letters.any({ l => l.path != NOWHERE }) { turn_story(s, mut st) }
+    let set = set_story(d, at, s, st)
+    for k in 0..st.styles.len() { look_join(mut box, tight_box(set.paths[k], s.view)) }
+    for c in set.colored { look_join(mut box, tight_box(c.part.path, svg.tf_mul(s.view, c.place))) }
+    box
 }
 
 priv fn look_paint(from: Source, opacity: f64) -> f64 {

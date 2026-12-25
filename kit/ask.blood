@@ -7,7 +7,19 @@ pub service Renderer { fn answer(question: str) -> str; }
 
 /// How a text looks. `family` empty means the first font in `media`. In a picture `$font` writes its attributes, so that a text
 /// is drawn as it was measured: `<text x='0' y='80' $font>`. `stretch` is in percent, for fonts with narrow or wide letters.
-pub struct Font { pub family: str = "", pub size: f64, pub weight: u64 = 400, pub italic: bool = false, pub spacing: f64 = 0.0, pub stretch: f64 = 100.0 }
+pub struct Font {
+    pub family: str = "",
+    pub size: f64,
+    pub weight: u64 = 400,
+    pub italic: bool = false,
+    pub spacing: f64 = 0.0,
+    pub stretch: f64 = 100.0,
+    /// Other axes of a variable font, by their names: `[("GRAD", 80.0)]`.
+    pub axes: Vec<(str, f64)> = [],
+    /// Features of the font, by their names: `[("tnum", 1)]` for figures of one width, `[("smcp", 1)]` for small capitals,
+    /// `[("kern", 0)]` for letters that do not move together.
+    pub features: Vec<(str, u64)> = [],
+}
 
 impl ToSvg for Font {
     fn write_svg(v: Font, mut b: bf.svg.Builder) {
@@ -16,7 +28,18 @@ impl ToSvg for Font {
         if v.italic { b.lit(" font-style='italic'") }
         if v.spacing != 0.0 { b.lit(" letter-spacing='${v.spacing}'") }
         if v.stretch != 100.0 { b.lit(" font-stretch='${v.stretch}%'") }
+        if v.axes.len() > 0 { b.lit(" font-variation-settings='"); b.words(font_axes(v)); b.lit("'") }
+        if v.features.len() > 0 { b.lit(" font-feature-settings='"); b.words(font_features(v)); b.lit("'") }
     }
+}
+
+/// As CSS writes them.
+priv fn font_axes(font: Font) -> str { std.text.join(["\"${a.0}\" ${a.1}" for a in font.axes], ", ") }
+priv fn font_features(font: Font) -> str { std.text.join(["\"${a.0}\" ${a.1}" for a in font.features], ", ") }
+
+/// The font in a question to the renderer.
+priv fn font_asked(font: Font) -> str {
+    "\"family\":${std.json.encode(font.family)},\"size\":${font.size},\"weight\":${font.weight},\"italic\":${font.italic},\"spacing\":${font.spacing},\"stretch\":${font.stretch},\"axes\":${std.json.encode(font_axes(font))},\"features\":${std.json.encode(font_features(font))}"
 }
 
 /// A line of broken text, and where it begins, seen from the beginning of the first.
@@ -65,9 +88,54 @@ pub fn Font.fit(font: Font, text: str, width: f64, marker: str = "…") -> str n
 pub fn Font.metrics(font: Font) -> Metrics needs { Renderer } { measured<Metrics>(font, "metrics", "", "") }
 
 priv fn measured<T: std.Json>(font: Font, ask: str, text: str, more: str) -> T needs { Renderer } {
-    let family = if font.family == "" { "" } else { "\"family\":${std.json.encode(font.family)}," }
-    let answer = Renderer.answer("text {\"ask\":\"$ask\",$family\"size\":${font.size},\"weight\":${font.weight},\"italic\":${font.italic},\"spacing\":${font.spacing},\"stretch\":${font.stretch},\"text\":${std.json.encode(text)}$more}")
+    let answer = Renderer.answer("text {\"ask\":\"$ask\",${font_asked(font)},\"text\":${std.json.encode(text)}$more}")
     std.json.decode<T>(answer) catch { _ => stopped<T>("The text \"$text\" could not be measured: size ${font.size}${more.replace("\"", "").replace(":", " ").replace(",", ", ")}") }
+}
+
+/// An option of the film's own: what `--with title="Take two"` gives, or the usual value: `bf.option("title", "Take one")`. The usual
+/// value also says what it can be: text, a number as in `let size: f64 = bf.option("size", 40.0)`, `true` or `false`, or a list of them,
+/// given with commas in between.
+pub fn option<T: OptionValue + std.Clone>(name: str, usual: T) -> T needs { Renderer } {
+    let answer = Renderer.answer("with $name")
+    if answer == "" { return usual.clone() }
+    // The sign in front tells an empty text from none.
+    let text = answer[1..answer.len()].clone()
+    OptionValue.given<T>(text) ?? stopped<T>("The option $name is ${OptionValue.given_as<T>()}, and not \"$text\"")
+}
+
+/// What an option can be.
+pub trait OptionValue {
+    fn given(text: str) -> Option<Self>;
+    fn given_as() -> str;
+}
+impl OptionValue for str {
+    fn given(text: str) -> Option<str> { .Some(text.clone()) }
+    fn given_as() -> str { "a text" }
+}
+impl OptionValue for f64 {
+    fn given(text: str) -> Option<f64> { let n: Option<f64> = try std.num.parse_f64(text.trim()); n }
+    fn given_as() -> str { "a number" }
+}
+impl OptionValue for u64 {
+    fn given(text: str) -> Option<u64> { let n: Option<u64> = try std.num.parse_u64(text.trim()); n }
+    fn given_as() -> str { "a whole number" }
+}
+impl OptionValue for i64 {
+    fn given(text: str) -> Option<i64> { let n: Option<i64> = try std.num.parse_i64(text.trim()); n }
+    fn given_as() -> str { "a whole number" }
+}
+impl OptionValue for bool {
+    fn given(text: str) -> Option<bool> { match text.trim() { "true" | "yes" | "on" | "1" => .Some(true), "false" | "no" | "off" | "0" => .Some(false), _ => .None } }
+    fn given_as() -> str { "true or false" }
+}
+impl<T: OptionValue> OptionValue for Vec<T> {
+    fn given(text: str) -> Option<Vec<T>> {
+        let out: Vec<T> = []
+        if text.trim() == "" { return .Some(out) }
+        for part in text.split(",") { out.push(T.given(part.trim())?) }
+        .Some(out)
+    }
+    fn given_as() -> str { "a list with commas, each ${T.given_as()}" }
 }
 
 /// The text of a file in `media`.
@@ -141,11 +209,15 @@ pub fn Frame.spectrum(f: Frame, file: str, how: Listening = Listening {}) -> Vec
 /// How the piece of sound that `spectrum` looks at fades at its ends. `.Plain` does not, and mixes neighbouring pitches.
 pub enum Window { Hann, Hamming, Plain }
 
-/// `count` samples of a sound file from now on, -1 to 1, both sides averaged: for drawing its wave. They follow the file's track
-/// as those of `spectrum` do.
-pub fn Frame.samples(f: Frame, file: str, count: u64) -> Vec<f64> needs { Renderer } {
+/// Which side of a sound: left, right, or both averaged. A sound with one side has it on both.
+pub enum Side { Both, Left, Right }
+
+/// `count` samples of a sound file from now on, -1 to 1, for drawing its wave: `f.samples("music.mp3", 512)`, or of one side with
+/// `f.samples("music.mp3", 512, .Left)`. They follow the file's track as those of `spectrum` do.
+pub fn Frame.samples(f: Frame, file: str, count: u64, side: Side = .Both) -> Vec<f64> needs { Renderer } {
     let from = (f.heard(file) * media_info(file).sample_rate.to_f64()).round().to_u64()
-    std.json.decode<Vec<f64>>(Renderer.answer("media {\"samples\":${std.json.encode(file)},\"from\":$from,\"count\":$count}")) ?? []
+    let which = match side { .Both => "", .Left => ",\"side\":\"left\"", .Right => ",\"side\":\"right\"" }
+    std.json.decode<Vec<f64>>(Renderer.answer("media {\"samples\":${std.json.encode(file)},\"from\":$from,\"count\":$count$which}")) ?? []
 }
 
 /// Ends the picture with a mistake in your own words. Nothing after it runs.

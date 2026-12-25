@@ -1,0 +1,13 @@
+/// Pictures that a scene made pixel by pixel. kit/pixels.blood writes their address.
+namespace bloodyframes
+
+/// Width, height, and RGBA with colours that are not multiplied by alpha.
+priv fn pixels_of(name: str) -> (u64, u64, Vec<u8>) fails { SceneError } {
+    let part = name.split(",")
+    let (w, h) = if part.len() == 3 { (std.num.parse_u64(part[0].replace("bf-pixels:", "")) ?? 0, std.num.parse_u64(part[1]) ?? 0) } else { (0u64, 0u64) }
+    let read: Option<Vec<u8>> = if part.len() == 3 { try std.enc.base64_decode_vec(std.bytes.of_str(part[2].replace("%4E", "N")).view_of(), .UrlNoPad) } else { .None }
+    let pixels = read ?? []
+    if w == 0 || h == 0 || w > 1 << 24 || h > 1 << 24 || pixels.len() != w * h * 4 { fail SceneError { message: "The pixels of a picture that the scene made are damaged" } }
+    (w, h, pixels)
+}
+priv fn pixels_picture(name: str) -> Picture fails { SceneError } { let (w, h, pixels) = pixels_of(name)?; Picture.from_straight(w, h, move pixels) }

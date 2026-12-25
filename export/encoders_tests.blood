@@ -1,0 +1,46 @@
+/// What is worked out about encoders on cards. Whether they encode can only be seen on a computer that has one.
+namespace bloodyframes
+
+/// The words FFmpeg gets for a film `out` made with `codec`, in one line.
+priv fn told_ffmpeg(codec: str, out: str) -> str fails { SceneError } {
+    let e = Export { width: 640, height: 360, fps: 30, first: 0, frames: 90, codec: codec.clone(), segment: 60 }
+    std.text.join(encoder_args(e, recipe_for(e, out)?), " ")
+}
+
+test "a card gets the encoder of its maker" {
+    assert encoders_of(0x10DEu32, .Windows) == ["nvenc"] && encoders_of(0x10DEu32, .Linux) == ["nvenc"]
+    assert encoders_of(0x1002u32, .Windows) == ["amf", "mf"] && encoders_of(0x1002u32, .Linux) == ["vaapi"]
+    assert encoders_of(0x8086u32, .Windows) == ["qsv", "mf"] && encoders_of(0x8086u32, .Linux) == ["vaapi"]
+    assert encoders_of(0x5143u32, .Windows) == ["mf"]
+    // Without a card that can be drawn on.
+    assert encoders_of(0u32, .Windows) == ["nvenc"]
+}
+
+test "encoders on cards are told what they need, and the film goes to them in one piece" {
+    for codec in ["h264_nvenc", "hevc_amf", "av1_qsv", "h264_mf", "hevc_vaapi"] {
+        let e = Export { width: 640, height: 360, fps: 30, first: 0, frames: 90, codec: codec.clone() }
+        assert encodes_on_card(codec) && in_order(e, recipe_for(e, "a.mp4")?)
+        assert told_ffmpeg(codec, "a.mp4")?.contains(if codec == "h264_nvenc" { "-cq 19" } else { "-b:v 1000000" })
+    }
+    assert encoders_of(0u32, .MacOs) == ["videotoolbox"] && told_ffmpeg("hevc_videotoolbox", "a.mov")?.contains("-c:v hevc_videotoolbox -tag:v hvc1")
+    for codec in ["libx264", "libx265", "prores_ks", "ffv1", ""] { assert !encodes_on_card(codec) }
+    assert told_ffmpeg("hevc_amf", "a.mp4")?.contains("-c:v hevc_amf -tag:v hvc1 -bsf:v hevc_metadata=video_full_range_flag=0:matrix_coefficients=6")
+    assert card_words("av1_qsv", .Bt709).own == ["-bsf:v", "av1_metadata=color_range=tv:matrix_coefficients=1:color_primaries=1:transfer_characteristics=1"]
+    assert !told_ffmpeg("h264_qsv", "a.mp4")?.contains("-vf") && !told_ffmpeg("h264_nvenc", "a.mp4")?.contains("-bsf")
+    let mf = told_ffmpeg("h264_mf", "a.mp4")?
+    assert mf.contains("-vf format=nv12 ") && mf.contains("-hw_encoding 1") && mf.contains("-profile:v 100")
+    // The device has to be there before the frames are.
+    let va = told_ffmpeg("h264_vaapi", "a.mkv")?
+    assert (va.find("-vaapi_device") ?? 999) < (va.find("-i -") ?? 0) && va.contains("-vf format=nv12,hwupload ")
+}
+
+test "an encoder is tried before a film relies on it" {
+    provide { MediaSys, std.sys.Host } {
+        if have_ffmpeg() {
+            let e = Export { width: 640, height: 360, fps: 30, first: 0, frames: 90, codec: "libx264" }
+            assert encoder_works(e, "a.mp4")
+            assert !encoder_works(Export { codec: "h264_nowhere", ..e.clone() }, "a.mp4")
+            assert !encoder_works(Export { options: ["-preset", "nonsense"], ..e.clone() }, "a.mp4")
+        }
+    }
+}

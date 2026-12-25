@@ -11,10 +11,12 @@ priv fn axes_for(f: Font, st: TextStyle) -> Vec<f64> {
     for i in 0..u16_at(d, f.at.fvar + 8) {
         let at = list + i * u16_at(d, f.at.fvar + 10)
         let (low, usual, high) = (fixed_at(d, at + 4), fixed_at(d, at + 8), fixed_at(d, at + 12))
-        let want = match u32_at(d, at) {
+        let tag = u32_at(d, at)
+        // Weight, width, size and slant have attributes of their own.
+        let want = setting(st.axes, tag) ?? match tag {
             0x7767_6874 => st.weight.to_f64()
             0x7764_7468 => st.stretch
-            0x6F70_737A => st.size
+            0x6F70_737A => if st.optical { st.size } else { usual }
             0x6974_616C => if st.italic { 1.0 } else { 0.0 }
             0x736C_6E74 => if st.italic { -12.0 } else { 0.0 }
             _ => usual

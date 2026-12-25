@@ -11,6 +11,11 @@ pub shareable extern service SceneSys {
     priv fn text(id: u64, files: i32, mut out: [u8]) -> u64 = "bf_run_text";
     priv fn made(kind: i32, spec: [u8], mut out: [u8], w: u32, h: u32) -> i32 = "bf_made_draw";
     priv fn made_text(mut out: [u8]) -> u64 = "bf_made_text";
+    priv fn made_there() -> i32 = "bf_made_there";
+    priv fn made_limit(threads: u32) = "bf_made_limit";
+    priv fn made_take(key: u64) -> u64 = "bf_made_take";
+    priv fn made_give(at: u64) = "bf_made_give";
+    priv fn made_soft(spec: [u8], mut out: [u8], mut words: [u8], w: u32, h: u32) -> u32 = "bf_made_soft";
 }
 
 /// A mistake in a scene file, in words, with the file and line it happened at.
@@ -18,7 +23,19 @@ pub shareable extern service SceneSys {
 pub struct SceneError { pub message: str }
 
 @derive(std.Json)
-pub struct SceneInfo { pub width: u64, pub height: u64, pub fps: u64, pub frames: u64, pub background: str }
+pub struct SceneInfo {
+    pub width: u64,
+    pub height: u64,
+    pub fps: u64,
+    pub frames: u64,
+    pub background: str,
+    /// How the film wants to be exported, in options of `render`.
+    pub export: Vec<Wish> = [],
+}
+
+/// An option that the film has in its own code.
+@derive(std.Json)
+pub struct Wish { pub name: str, pub value: str }
 
 /// Room for a scene. Give the id back to `scene_close`.
 pub fn scene_open() -> u64 needs { SceneSys } fails { SceneError } {

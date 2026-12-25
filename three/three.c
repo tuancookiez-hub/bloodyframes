@@ -150,6 +150,7 @@ static Shape *shape_for(uint64_t key, int *bad) {
     const uint32_t *lists = take(&in, plain), *moves = take(&in, (size_t)morphs * n * 6), *index = take(&in, corners);
     if (in.bad) { three_give(t); *bad = made_fail("A 3D shape is damaged"); return NULL; }
     for (uint32_t i = 0; i < n; i++) { float p[3] = {real(lists[i * 3]), real(lists[i * 3 + 1]), real(lists[i * 3 + 2])}; stretch(&s.box, p); }
+    for (size_t i = 0; i < (size_t)morphs * n; i++) { const uint32_t *w = lists + i % n * 3; float p[3]; for (int k = 0; k < 3; k++) p[k] = real(w[k]) + real(moves[i * 6 + k]); stretch(&s.box, p); }
     gl.GenVertexArrays(1, &s.array);
     gl.BindVertexArray(s.array);
     gl.GenBuffers(1, &s.buffer);

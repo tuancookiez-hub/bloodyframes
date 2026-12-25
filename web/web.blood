@@ -19,46 +19,74 @@ priv struct Board {
     bars: str,
     reload: bool,
     making: Making,
+    /// What to load to get the scene of `film`, even when its files have changed since. Empty before there is one.
+    run: str,
+    /// The texts of the film and their versions, as JSON.
+    texts: str,
+    /// Goes up when anything in the media folder changes.
+    media: u64,
+    /// How many comments there are.
+    notes: u64,
 }
 
 /// The film being rendered. `state` is idle, running, done, failed or cancelled.
 priv struct Making { state: str, percent: u64, text: str, wanted: Option<Order>, cancel: bool }
 
-/// What to render: frames `from` to `to`, all of them when `to` is 0.
-priv struct Order { from: u64, to: u64, draft: bool }
+/// What to render: frames `from` to `to` of a preview at `fps`, all of them when `to` is 0.
+priv struct Order { from: u64, to: u64, fps: u64, draft: bool }
 
 /// What all workers share.
-priv linear struct Web { home: Home, program: str, port: u16, options: str, listener: std.os.Fd, media: Media, board: std.sync.Mutex<Board>, hands: std.sync.Semaphore }
+priv linear struct Web {
+    home: Home, program: str, port: u16, options: str, listener: std.os.Fd, media: Media, board: std.sync.Mutex<Board>, hands: std.sync.Semaphore,
+    /// What every request has to bring but the one for the page, where it stands.
+    key: str,
+    told: Voice,
+    /// Every comment, and how many of them the output does not have yet.
+    notes: std.sync.Mutex<Vec<WebSaid>>, unsaid: std.sync.Semaphore,
+    /// What is known of the files in the media folder, and the right to look into one.
+    seen: std.sync.Mutex<Vec<WebSeen>>, helpers: std.sync.Semaphore,
+    /// Held while a text is written.
+    pen: std.sync.Mutex<u64>,
+}
 
 /// `preview SCENE [TIME] --web`. Runs until the program is stopped.
-priv fn web_preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, SceneSys } fails { std.sys.IoError, SceneError } {
+priv fn web_preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks, SceneSys, GpuSys } fails { std.sys.IoError, SceneError } {
     let path = scene_path(a, "preview SCENE [TIME] --web")?
     if std.tasks.Tasks.width() < 2 { fail SceneError { message: "The preview needs at least two processor threads" } }
     let asked = if a.has("port") { a.whole("port", 0)? } else { 0 }
     if asked > 65535 { fail SceneError { message: "--port goes up to 65535" } }
+    let key = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => { fail SceneError { message: "This system gives no random numbers, which keep other web sites out of the preview" } } })
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(asked.to_u16()), std.sys.ListenOptions {}) catch { _ => { fail SceneError { message: if asked == 0 { "The preview could not open a local port" } else { "Port $asked is in use. Leave out --port to get a free one." } } } }
     let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
     std.sys.Net.set_nonblocking(listener, true) catch { _ => () }
     // Half the processor at most: the browser, the editor and everything else stay quick.
     let hands = std.num.clamp(std.tasks.Tasks.width() / 2, 1, 5)
-    let options = "\"name\":${std.json.encode(name_of(path))},\"hands\":$hands,\"paused\":${a.has("paused")},\"loop\":${!a.has("no-loop")},\"mute\":${a.has("mute")}"
+    let options = "\"name\":${std.json.encode(name_of(path))},\"hands\":$hands,\"paused\":${a.has("paused")},\"loop\":${!a.has("no-loop")},\"mute\":${a.has("mute")},\"born\":\"${std.sys.Clock.wall().ns}\""
     let ffmpeg = reading_ffmpeg(a)
-    let board = Board { version: 1, film: 0, scene: "null", start: 0, problem: "", compiling: false, sound: 0, mix: Mix { tracks: "", seconds: 0.0 }, bars: "[]", reload: false, making: Making { state: "idle", percent: 0, text: "", wanted: .None, cancel: false } }
-    let w = Web { home: Home { path: path.clone(), ffmpeg: ffmpeg.clone(), folders: font_folders() }, program: std.sys.Process.self_path() ?? "", port, options, listener: move listener, media: Media.for_scene(media_of(path), ffmpeg, compiling(true)), board: std.sync.Mutex.new(move board), hands: std.sync.Semaphore.new(hands) }
+    let board = Board { version: 1, film: 0, scene: "null", start: 0, problem: "", compiling: false, sound: 0, mix: Mix { tracks: "", seconds: 0.0 }, bars: "[]", reload: false, making: Making { state: "idle", percent: 0, text: "", wanted: .None, cancel: false }, run: "", texts: "[]", media: 1, notes: 0 }
+    let told = review_voice(a, std.sys.Stdio.is_tty(1i32))
+    // A closed output is told to the page instead of ending the preview.
+    std.sys.Process.ignore_sigpipe()
+    let w = Web { home: Home { path: path.clone(), ffmpeg: ffmpeg.clone(), folders: font_folders() }, program: std.sys.Process.self_path() ?? "", port, options, listener: move listener, media: Media.for_scene(media_of(path), ffmpeg, compiling(a, true)), board: std.sync.Mutex.new(move board), hands: std.sync.Semaphore.new(hands), key, told, notes: std.sync.Mutex.new<Vec<WebSaid>>([]), unsaid: std.sync.Semaphore.new(0), seen: std.sync.Mutex.new<Vec<WebSeen>>([]), helpers: std.sync.Semaphore.new(1), pen: std.sync.Mutex.new(0u64) }
     let address = "http://127.0.0.1:$port/"
-    std.sys.Stdio.write_out("$address\nCtrl+C stops the preview.\n") ?? ()
+    // With --json the output is for comments alone.
+    let hello = "$address\nCtrl+C stops the preview."
+    if a.has("json") { std.sys.Stdio.eprintln(hello) } else { std.sys.Stdio.write_out("$hello\n") ?? () }
     let start = if a.words.len() > 1 { a.words[1].clone() } else { a.get("at", "") }
     let open = if a.has("no-focus") { "" } else { address }
     web_lanes(w, start, open)
-    let Web { home: _, program: _, port: _, options: _, listener: ear, media, board, hands: _ } = move w
+    let Web { home: _, program: _, port: _, options: _, listener: ear, media, board, hands: _, key: _, told: _, notes, unsaid: _, seen, helpers: _, pen } = move w
     let _ = std.sync.Mutex.into_inner(move board)
+    let _ = std.sync.Mutex.into_inner(move notes)
+    let _ = std.sync.Mutex.into_inner(move seen)
+    let _ = std.sync.Mutex.into_inner(move pen)
     media.close()
     std.sys.Net.close_quiet(move ear)
 }
 
 /// Runs 16 workers. A list is only worked on by as many as there are processor threads, so they are split in two four
 /// times over: most of them just wait, and a waiting worker lends its thread's place to another.
-priv fn web_lanes(w: Web, start: str, open: str) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, SceneSys } {
+priv fn web_lanes(w: Web, start: str, open: str) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, SceneSys, GpuSys } {
     let two: Vec<u64> = [0, 1]
     let _ = std.tasks.par_map_dynamic(two.view_of(), 1) { a =>
         let _ = std.tasks.par_map_dynamic(two.view_of(), 1) { b =>
@@ -69,11 +97,11 @@ priv fn web_lanes(w: Web, start: str, open: str) needs { MediaSys, std.sys.Fs, s
     }
 }
 
-priv fn web_lane(w: Web, n: u64, start: str, open: str) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, SceneSys } {
+priv fn web_lane(w: Web, n: u64, start: str, open: str) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, SceneSys, GpuSys } {
     match n {
         0 => web_watch(w, start)
         1 => web_make(w)
-        2 => { if open != "" { open_browser(open) } }
+        2 => { if open != "" { open_browser(open) }; web_tell(w) }
         // A browser opens six connections, and one of them waits for news.
         _ => web_serve(w)
     }
@@ -94,13 +122,14 @@ priv fn post(w: Web, change: |mut Board| -> ()) { w.board.with { mut b => change
 
 priv fn board_json(w: Web, b: Board) -> str {
     let m = b.making
-    "{\"version\":${b.version},\"film\":${b.film},\"scene\":${b.scene},\"start\":${b.start},\"problem\":${if b.problem == "" { "null" } else { b.problem }},\"compiling\":${b.compiling},\"sound\":${b.sound},\"tracks\":${b.bars},\"render\":{\"state\":\"${m.state}\",\"percent\":${m.percent},\"text\":${std.json.encode(m.text)}},${w.options}}"
+    "{\"version\":${b.version},\"film\":${b.film},\"scene\":${b.scene},\"start\":${b.start},\"problem\":${if b.problem == "" { "null" } else { b.problem }},\"compiling\":${b.compiling},\"sound\":${b.sound},\"tracks\":${b.bars},\"texts\":${b.texts},\"media\":${b.media},\"notes\":${b.notes},\"render\":{\"state\":\"${m.state}\",\"percent\":${m.percent},\"text\":${std.json.encode(m.text)}},${w.options}}"
 }
 
-priv fn mistake_json(m: Mistake) -> str {
+/// `scene` is the film's scene file: the page knows a file of the film by its name in there.
+priv fn mistake_json(m: Mistake, scene: str) -> str {
     let source = ""
     for i in 0..m.source.len() { source.push(if i > 0 { "," } else { "" }); source.push(std.json.encode(m.source[i])) }
-    "{\"what\":${std.json.encode(m.what)},\"file\":${std.json.encode(m.file)},\"line\":${m.line},\"source\":[$source]}"
+    "{\"what\":${std.json.encode(m.what)},\"file\":${std.json.encode(m.file)},\"name\":${std.json.encode(web_name_of(scene, m.file))},\"line\":${m.line},\"source\":[$source]}"
 }
 
 /// A kit that opens the scene's folder when it is first used: most workers never draw.
@@ -108,10 +137,11 @@ priv fn blank_kit(h: Home) -> Kit { Kit { fonts: Fonts { list: [], folders: h.fo
 
 priv fn stamp_of_nothing() -> Stamp { Stamp { modified: 0i64, len: std.u64.MAX, id: 0 } }
 
-priv const WEB_LOOK_MS: i64 = 60
+/// The least time between two looks at the files, see LOOK_SHARE.
+priv const WEB_LOOK_MS: f64 = 60.0
 
 /// Loads the scene and puts it on the board, again whenever a file changes.
-priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys } {
+priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, SceneSys } {
     let dir = media_of(w.home.path)
     let kit = blank_kit(w.home)
     defer close_kit(move kit)
@@ -120,13 +150,21 @@ priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Cloc
     let heard = ""
     // The mistake met last, waiting to be believed.
     let doubt = ""
+    let warned: Vec<str> = []
+    let shelf = look([], dir)
     while true {
         let began = std.sys.Clock.wall().ns
         let started = now_ms()
         let seen = look(files, dir)
+        // First of all what the page shows of the files, which does not wait for the compiler.
+        let (texts, shelf_now) = (web_texts_json(w.home.path), look([], dir))
+        let moved = shelf_now != shelf
+        shelf = shelf_now
+        let retold = w.board.with { mut b => b.texts != texts }
+        if moved || retold { post(w) { mut b => b.texts = texts.clone(); if moved { b.media += 1 } } }
         let known = files.len()
         let problem = ""
-        let id = scene_open() catch { SceneError { message } => { post(w) { mut b => b.problem = mistake_json(Mistake { what: message.clone(), file: "", line: 0, source: [] }) }; return } }
+        let id = scene_open() catch { SceneError { message } => { post(w) { mut b => b.problem = mistake_json(Mistake { what: message.clone(), file: "", line: 0, source: [] }, "") }; return } }
         try {
             // Before the page hears of the scene, so that no worker finds the old facts afterwards.
             if look([], dir) != kit.seen { w.media.forget() }
@@ -136,7 +174,7 @@ priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Cloc
             files = r.files.clone()
             let at: u64 = if from == "" { 0 } else { r.times.frame_at(from) catch { _ => 0 } }
             from = ""
-            post(w) { mut b => b.film += 1; b.start = at; b.problem = ""; b.compiling = false; b.scene = scene_json(r) }
+            post(w) { mut b => b.film += 1; b.start = at; b.problem = ""; b.compiling = false; b.scene = scene_json(r); b.run = r.run.clone() }
             let tracks = scene_sound(id, mut kit.fonts, w.media)?
             let seconds = r.info.frames.to_f64() / r.info.fps.to_f64()
             let key = if tracks == "" { "" } else { "$seconds $tracks" }
@@ -150,9 +188,10 @@ priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Cloc
                 }
                 heard = key
             }
+            warned = film_warnings(r, mut kit.fonts, w.media, w.home.path, warned)
         } catch { SceneError { message } => {
             for f in scene_files(id) { if !files.contains(f) { files.push(f.clone()) } }
-            problem = mistake_json(explain(message, scene_files(id), w.home.path))
+            problem = mistake_json(explain(message, scene_files(id), w.home.path), w.home.path)
         } }
         scene_close(id)
         let compiled = w.board.with { mut b => b.compiling }
@@ -168,10 +207,13 @@ priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Cloc
         if sure { post(w) { mut b => b.problem = problem.clone() } }
         let rested = now_ms()
         let tidied = rested
+        let calm = WEB_LOOK_MS
         while true {
-            std.sys.Clock.sleep(std.time.millis(WEB_LOOK_MS))
+            std.sys.Clock.sleep(std.time.millis(calm.to_i64()))
             let again = w.board.with { mut b => let r = b.reload; b.reload = false; r }
+            let looked = now_ms()
             if again || look(files, dir) != seen { break }
+            calm = std.f64.clamp((now_ms() - looked) * LOOK_SHARE, WEB_LOOK_MS, 1000.0)
             if now_ms() - tidied >= TIDY_AFTER_MS { w.media.rest(); tidied = now_ms() }
             if problem != "" && !sure && now_ms() - rested >= REST_MS.to_f64() { break }
         }
@@ -189,17 +231,15 @@ priv fn scene_json(r: Reel) -> str {
     "{\"width\":${i.width},\"height\":${i.height},\"fps\":${i.fps},\"frames\":${i.frames},\"scenes\":[$scenes]}"
 }
 
-/// Where each track plays, in seconds of the film.
-priv fn bars_json(m: Media, tracks: Vec<AudioTrack>, film: f64) -> str needs { std.sys.Process } {
+/// Where each track plays, in seconds of the film, and which part of its file.
+priv fn bars_json(m: Media, tracks: Vec<AudioTrack>, film: f64) -> str needs { std.sys.Fs, std.sys.Process } {
     let out = "["
     for n in 0..tracks.len() {
         let t = tracks[n]
-        let end = if t.end is .Some(e) { e } else if t.looping { film } else {
-            // A file that cannot be read is told of when the sound is mixed.
-            let s = m.sound(t.file) catch { _ => Sound { rate: 1, left: [], right: [] } }
-            t.start + std.f64.max(s.seconds() - t.offset, 0.0) / t.rate
-        }
-        out.push("${if n > 0 { "," } else { "" }}{\"file\":${std.json.encode(t.file)},\"start\":${json_number(t.start)},\"end\":${json_number(std.f64.min(end, film))},\"voice\":${t.voice}}")
+        // A file that cannot be read is told of when the sound is mixed.
+        let length = m.shelf.with { mut s => try { let at = shelve(mut s, m, t.file)?; s.sounds[at].1.seconds() } catch { _ => 0.0 } }
+        let end = if t.end is .Some(e) { e } else if t.looping { film } else { t.start + std.f64.max(length - t.offset, 0.0) / t.rate }
+        out.push("${if n > 0 { "," } else { "" }}{\"file\":${std.json.encode(t.file)},\"start\":${json_number(t.start)},\"end\":${json_number(std.f64.min(end, film))},\"voice\":${t.voice},\"offset\":${json_number(t.offset)},\"rate\":${json_number(t.rate)},\"loop\":${t.looping},\"length\":${json_number(length)},\"gain\":${json_number(t.gain_db)},\"fadeIn\":${json_number(t.fade_in)},\"fadeOut\":${json_number(t.fade_out)}}")
     }
     out.push("]")
     out
@@ -217,6 +257,8 @@ priv fn web_make(w: Web) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     }
 }
 
+priv fn web_seconds(frame: u64, fps: u64) -> str { "${std.text.fmt_f64_fixed(frame.to_f64() / fps.to_f64(), 6)}s" }
+
 priv fn make_film(w: Web, o: Order) -> (str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let name = name_of(w.home.path)
     if o.to > 0 { name.push("-${o.from}-${o.to}") }
@@ -224,8 +266,10 @@ priv fn make_film(w: Web, o: Order) -> (str, str) needs { std.sys.Fs, std.sys.Cl
     // Under another name until it is whole, so a cancelled one never costs the film from before.
     let (out, part) = ("$name.mp4", "$name.unfinished.mp4")
     let args: Vec<str> = ["render", w.home.path.clone(), "--out", part.clone(), "--ffmpeg", w.home.ffmpeg.clone()]
-    if o.to > 0 { args.push("--range"); args.push("${o.from}..${o.to}") }
+    // In seconds, because the film itself may have another frame rate than its preview.
+    if o.to > 0 { args.push("--range"); args.push("${web_seconds(o.from, o.fps)}..${web_seconds(o.to, o.fps)}") }
     if o.draft { args.push("--draft") }
+    for own in w.media.compiling.with { args.push("--with"); args.push("${own.name}=${own.value}") }
     let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(w.program))]
     for a in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a))) }
     let child = std.sys.spawn_stdout_raw(std.sys.RawCommand.new(move argv), std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) catch { _ => { return ("failed", "The render did not start") } }
@@ -275,9 +319,9 @@ priv fn last_percent(told: str) -> u64 {
     leading_number(told[from..end])
 }
 
-/// What `render` has said without its progress.
+/// What `render` has said without its progress and its warnings.
 priv fn unprogressed(told: str) -> str {
     let kept: Vec<str> = []
-    for l in told.lines() { if !l.contains("% done") && l.trim() != "" { kept.push(l.clone()) } }
+    for l in told.lines() { if !l.contains("% done") && !l.starts_with("warning: ") && l.trim() != "" { kept.push(l.clone()) } }
     if kept.len() == 0 { "The render stopped without a word" } else { std.text.join(kept, "\n") }
 }

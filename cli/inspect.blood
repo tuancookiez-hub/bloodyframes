@@ -1,169 +1,189 @@
-/// Commands that report on a scene without drawing it.
+/// `inspect`: the mistakes of a film, found without drawing it. `still` and `strip` tell those of the frames they show in the same way.
 namespace bloodyframes
 
-/// `timeline SCENE`.
-priv fn print_timeline(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, SceneError } {
-    let path = scene_path(a, "timeline SCENE")?
-    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(true))
-    defer m.close()
-    let fonts = Fonts.load(m.dir)?
-    let r = open_reel(path, mut fonts, m)?
-    scene_close(r.id)
-    let (i, fps) = (r.info, r.info.fps.to_f64())
-    let out = ""
-    if a.has("json") {
-        out = "{\"width\":${i.width},\"height\":${i.height},\"fps\":${i.fps},\"frames\":${i.frames},\"scenes\":["
-        for n in 0..r.times.scenes.len() {
-            let s = r.times.scenes[n]
-            out.push("${if n > 0 { "," } else { "" }}{\"name\":${std.json.encode(s.name)},\"start\":${s.start},\"end\":${s.end}}")
-        }
-        out.push("]}\n")
-    } else {
-        out = "${i.width}x${i.height}, ${i.fps} fps, ${i.frames} frames, ${seconds_text(i.frames.to_f64() / fps)}\n"
-        for n in 0..r.times.scenes.len() {
-            let s = r.times.scenes[n]
-            out.push("#$n ${s.name}: frames ${s.start}..${s.end}, ${seconds_text(s.start.to_f64() / fps)}..${seconds_text(s.end.to_f64() / fps)}\n")
-        }
-    }
-    std.sys.Stdio.write_out(out)?
-}
-
-/// One kind of problem and the frames it was seen in.
+/// One problem and the frames it was seen in. `kind` is a word for programs: `crash`, `number`, `file`, `sound`, `shader`, `tag`,
+/// `attribute`, `color`, `font`, `character`, `cut`, `outside`, `empty`, `unchecked`, or the way something changes at once.
 priv struct Finding {
-    error: bool, text: str, first: u64, last: u64 = 0, count: u64,
+    error: bool, kind: str, text: str, first: u64, last: u64 = 0, count: u64,
     /// The tag it is about as the frame has it, and a word of it, to find where the scene writes it.
     tag: str = "", word: str = "",
-    /// Where that is, or line 0. `placed`: the text says so already.
-    file: str = "", line: u64 = 0, placed: bool = false,
-    /// For a sudden change: which scene and element, how far it goes, and where it is.
-    scene: str = "", element: str = "", far: f64 = 0.0, box: svg.BBox = svg.BBox { valid: false, min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 },
+    /// Where that is, or line 0, and for a mistake the lines around it.
+    file: str = "", line: u64 = 0, source: Vec<str> = [],
+    /// For a sudden change: which element, how far it goes, and where it is.
+    element: str = "", far: f64 = 0.0, box: svg.BBox = svg.BBox { valid: false, min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 },
 }
 
-priv fn note(mut list: Vec<Finding>, error: bool, text: str, frame: u64) {
-    for f in mut list { if f.text == text { if f.last != frame { f.count += 1; f.last = frame }; return } }
-    list.push(Finding { error, text: text.clone(), first: frame, last: frame, count: 1 })
+/// Adds a finding, or counts it when there is one that says the same, and gives its number.
+priv fn note(mut list: Vec<Finding>, error: bool, kind: str, text: str, frame: u64) -> u64 {
+    for i in 0..list.len() { if list[i].text == text { note_again(mut list[i], frame); return i } }
+    list.push(Finding { error, kind: kind.clone(), text: text.clone(), first: frame, last: frame, count: 1 })
+    list.len() - 1
 }
 
-/// `inspect SCENE [RANGE]`: 2 when an error was found, otherwise 0.
+priv fn note_again(mut f: Finding, frame: u64) { if f.last != frame { f.count += 1; f.last = frame } }
+
+/// The same for something in the tag `tag`. `word` is what to look for in the scene when the tag cannot be found there.
+priv fn note_at(mut list: Vec<Finding>, error: bool, kind: str, text: str, frame: u64, tag: str, word: str) -> u64 {
+    let before = list.len()
+    let at = note(mut list, error, kind, text, frame)
+    if at == before { list[at].tag = tag.clone(); list[at].word = word.clone() }
+    at
+}
+
+/// The same for a mistake that knows its place.
+priv fn note_told(mut list: Vec<Finding>, kind: str, m: Mistake, frame: u64) {
+    // A crash says other numbers in every frame, and is the same mistake.
+    if kind == "crash" && m.line > 0 { for i in 0..list.len() { if list[i].kind == kind && list[i].line == m.line && list[i].file == m.file { note_again(mut list[i], frame); return } } }
+    let at = note(mut list, true, kind, m.what, frame)
+    list[at].file = m.file.clone()
+    list[at].line = m.line
+    list[at].source = m.source.clone()
+}
+
+/// What is looked for in frames, one after another.
+priv struct Search { list: Vec<Finding> = [], names: Checks, sight: Sight }
+
+priv fn new_search(row: SightRow) -> Search { Search { names: new_checks(), sight: Sight { row } } }
+
+/// Looks for mistakes in the markup of a frame. `p` only holds outlines while they are measured.
+priv fn search_frame(mut s: Search, r: Reel, doc: str, frame: u64, fonts: Fonts, media: str, path: str, mut p: Painter) needs { std.sys.Fs } {
+    let shot = look_at(doc, frame, r.info, fonts, mut p, true) catch { SceneError { message } => { note_told(mut s.list, "crash", explain(message, r.files, path), frame); return } }
+    search_shot(mut s, r, shot, frame, fonts, media)
+}
+
+priv fn search_shot(mut s: Search, r: Reel, shot: LookShot, frame: u64, fonts: Fonts, media: str) needs { std.sys.Fs } {
+    check_values(shot.tree, shot.doc, media, frame, mut s.list)
+    check_names(mut s.names, shot.tree, shot.doc, fonts, frame, mut s.list)
+    sight_frame(mut s.sight, shot, r.times, mut s.list)
+}
+
+/// The same for a frame that is looked at by itself. The scene is asked for one more, to know what moves.
+priv fn search_moment(mut s: Search, r: Reel, shot: LookShot, mut fonts: Fonts, m: Media, mut p: Painter) needs { SceneSys, std.sys.Fs, std.sys.Process } {
+    let (frame, step) = (shot.frame, std.num.max((r.info.fps.to_f64() * SIGHT_RESTS).to_u64(), 1))
+    let other = if frame + step < r.info.frames && !sight_cut(r.times, frame, frame + step) { frame + step } else if frame >= step && !sight_cut(r.times, frame - step, frame) { frame - step } else { frame }
+    s.sight.moving = []
+    if other != frame {
+        // A mistake there is not one of this frame.
+        let doc: Option<str> = try scene_markup(r.id, other, mut fonts, m)
+        if doc is .Some(d) {
+            let near: Option<LookShot> = try look_at(d, other, r.info, fonts, mut p, true)
+            if near is .Some(n) { s.sight.moving = sight_moving(shot, n) }
+        }
+    }
+    search_shot(mut s, r, shot, frame, fonts, m.dir)
+}
+
+/// Finds where each finding was written, and puts the errors first.
+priv fn search_done(mut s: Search, end: u64, r: Reel, path: str) needs { std.sys.Fs } {
+    sight_done(mut s.sight, end, r.times, mut s.list)
+    check_places(mut s.list, r.files, path)
+    s.list.sort_by { a, b => if a.error != b.error { if a.error { .Less } else { .Greater } } else { a.first.cmp(b.first) } }
+}
+
+/// `inspect SCENE [RANGE]`: 2 when it found what `--fail-on` names, otherwise 0.
 priv fn inspect(a: Args) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, SceneError } {
     let path = scene_path(a, "inspect SCENE [RANGE]")?
-    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(true))
+    let (when, _) = after_scene(a, "inspect", [])?
+    let fail_on = a.pick("fail-on", ["error", "warning", "never"])?
+    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(a, true))
     defer m.close()
     let fonts = Fonts.load(m.dir)?
     let r = open_reel(path, mut fonts, m)?
-    let (from, to) = r.times.frames_in(if a.words.len() > 1 { a.words[1].clone() } else { a.get("range", "all") })?
+    let (from, to) = r.times.frames_in(if when == "" { "all" } else { when })?
     let every = if a.has("every-frame") { 1 } else { std.num.max(r.times.frame_at(a.get("every", "250ms")) ?? 1, 1) }
     let frames: Vec<u64> = []
     for f in from..to {
         let edge = f + 1 == to || r.times.scenes.any { s => f == s.start || f + 1 == s.end }
         if (f - from) % every == 0 || edge { frames.push(f) }
     }
-    let list: Vec<Finding> = []
+    let s = new_search(if frames.len() == 1 { .Alone } else { .Close })
     try {
         for t in audio_tracks(scene_sound(r.id, mut fonts, m)?)? {
-            if !m.has_file(t.file) { note(mut list, true, "There is no ${t.file} in ${m.dir}", 0); continue }
-            let _ = m.sound(t.file) catch { SceneError { message } => { note(mut list, true, message, 0); continue } }
+            if !m.has_file(t.file) { let _ = note(mut s.list, true, "file", "There is no ${t.file} in ${m.dir}", 0); continue }
+            let _ = m.sound(t.file) catch { SceneError { message } => { note_told(mut s.list, "sound", explain(message, r.files, path), 0); continue } }
         }
-    } catch { SceneError { message } => note_told(mut list, explain(message, r.files, path), 0) }
-    // Holds the pictures, so that each is read once.
-    let p = Painter.new(16, 16) catch { _ => { fail SceneError { message: "There is not enough memory" } } }
-    let checks = new_checks()
+    } catch { SceneError { message } => note_told(mut s.list, "sound", explain(message, r.files, path), 0) }
+    // One holds the pictures, so that each is read once, and the other what is being measured.
+    let (p, scratch) = (new_painter(16, 16)?, new_painter(16, 16)?)
     let clips = Clips.new()
     defer clips.close()
-    for file in fonts.skipped { note(mut list, false, "$file in ${m.dir} is not a font that can be read", 0) }
-    let checked: u64 = 0
+    for file in fonts.skipped { let _ = note(mut s.list, false, "font", "$file in ${m.dir} is not a font that can be read", 0) }
+    let (checked, reached): (u64, u64) = (0, from)
     let ended = false
     for f in frames {
         if ended { break }
         checked += 1
         let doc = scene_markup(r.id, f, mut fonts, m) catch { SceneError { message } => {
-            note_told(mut list, explain(message, r.files, path), f)
+            note_told(mut s.list, "crash", explain(message, r.files, path), f)
             ended = was_given_up(message)
-            if ended && f != frames[frames.len() - 1] { note(mut list, false, "The frames after this one were not checked", f) }
+            if ended && f != frames[frames.len() - 1] { let _ = note(mut s.list, false, "unchecked", "The frames after this one were not checked", f) }
             continue
         } }
-        let tree = Tree.of_frame(doc) catch { SceneError { message } => { note_told(mut list, explain(message, r.files, path), f); continue } }
-        check_tree(tree, doc, r.info, fonts, media_of(path), f, mut list)
-        check_names(mut checks, tree, doc, fonts, f, mut list)
-        check_shaders(mut checks, tree, m, mut clips, mut p, r.files, path, f, mut list)
-        for name in tree.pictures() { if name.starts_with("bf-") || clip_name(name) is .Some(_) { p.lend_picture(name, Picture { width: 0, height: 0, pixels: [] }) } }
-        load_pictures(tree, m.dir, mut p) catch { SceneError { message } => note(mut list, true, message, f) }
+        search_frame(mut s, r, doc, f, fonts, m.dir, path, mut scratch)
+        reached = f + 1
+        let tree: Option<Tree> = try Tree.of_frame(doc)
+        let .Some(t) = tree else { continue }
+        check_shaders(mut s.names, t, m, mut clips, mut p, r.files, path, f, mut s.list)
+        for name in t.pictures() { if name.starts_with("bf-") || clip_name(name) is .Some(_) { p.lend_picture(name, Picture { width: 0, height: 0, pixels: [] }) } }
+        load_pictures(t, m.dir, mut p) catch { SceneError { message } => { let _ = note(mut s.list, true, "file", message, f) } }
     }
-    if a.has("pops") && !ended { find_pops(r, mut fonts, m, from, to, mut list)? }
+    if a.has("pops") && !ended { find_pops(r, mut fonts, m, from, to, mut s.list)? }
     scene_close(r.id)
-    check_places(mut list, r.files, path)
-    let errors: u64 = 0
-    let out = ""
-    for x in list {
-        if x.error { errors += 1 }
-        if a.has("json") {
-            out.push("${if out == "" { "[" } else { "," }}{\"error\":${x.error},\"message\":${std.json.encode(x.text)},\"frame\":${x.first},\"count\":${x.count}")
-            if x.line > 0 { out.push(",\"file\":${std.json.encode(x.file)},\"line\":${x.line}") }
-            if x.scene != "" { out.push(",\"scene\":${std.json.encode(x.scene)}") }
-            if x.element != "" { out.push(",\"element\":${std.json.encode(x.element)},\"far\":${std.text.fmt_f64_fixed(x.far, 1)},${look_json(x.box)}") }
-            out.push("}")
-        } else {
-            let more = if x.count > 1 { ", and ${x.count - 1} more" } else { "" }
-            let scene = if x.scene != "" { ", scene ${x.scene}" } else { "" }
-            let place = if x.line > 0 && !x.placed { "${x.file}, line ${x.line}: " } else { "" }
-            out.push("${if x.error { "error" } else { "warning" }}, frame ${x.first}$more$scene: $place${x.text}\n")
-        }
-    }
-    if a.has("json") { out.push(if out == "" { "[]\n" } else { "]\n" }) }
-    else { out.push("Checked $checked of ${to - from} frames${if a.has("pops") && !ended { ", and all of them for jumps" } else { "" }}: $errors errors, ${list.len() - errors} warnings\n") }
-    std.sys.Stdio.write_out(out)?
-    if errors > 0 { 2u8 } else { 0u8 }
+    search_done(mut s, if ended { reached } else { to }, r, path)
+    let errors = [x.first for x in s.list if x.error].len()
+    let warnings = s.list.len() - errors
+    std.sys.Stdio.write_out(if a.has("json") { "{\"checked\":$checked,\"frames\":${to - from},\"errors\":$errors,\"warnings\":$warnings,\"findings\":${findings_json(s.list, r.times)}}\n" } else {
+        "${findings_text(s.list, r.times, "")}Checked $checked of ${to - from} frames${if a.has("pops") && !ended { ", and all of them for jumps" } else { "" }}: $errors error${if errors == 1 { "" } else { "s" }}, $warnings warning${if warnings == 1 { "" } else { "s" }}\n"
+    })?
+    let bad = match fail_on { "never" => 0, "warning" => errors + warnings, _ => errors }
+    if bad > 0 { 2u8 } else { 0u8 }
 }
 
-priv fn check_tree(t: Tree, doc: str, info: SceneInfo, fonts: Fonts, media: str, frame: u64, mut list: Vec<Finding>) needs { std.sys.Fs } {
+/// The findings in words, one line for each, and under a mistake the lines of the scene around it.
+priv fn findings_text(list: Vec<Finding>, t: SceneTimeline, before: str) -> str {
+    let out = ""
+    for x in list {
+        let more = if x.count > 1 { ", and ${x.count - 1} more" } else { "" }
+        let place = if x.line > 0 { "${x.file}, line ${x.line}: " } else { "" }
+        out.push("$before${if x.error { "error" } else { "warning" }}, ${moment_text(t, x.first)}$more: $place${x.text}\n")
+        for line in x.source { out.push("$before$line\n") }
+    }
+    out
+}
+
+/// The same as a JSON list.
+priv fn findings_json(list: Vec<Finding>, t: SceneTimeline) -> str { "[${std.text.join([finding_json(x, t) for x in list], ",")}]" }
+
+/// `file` and `line` are null when the place is not known.
+priv fn finding_json(x: Finding, t: SceneTimeline) -> str {
+    let place = if x.line > 0 { "\"file\":${std.json.encode(x.file)},\"line\":${x.line}" } else { "\"file\":null,\"line\":null" }
+    let change = if x.element == "" { "" } else { ",\"element\":${std.json.encode(x.element)},\"far\":${std.text.fmt_f64_fixed(x.far, 1)},${look_json(x.box)}" }
+    "{\"severity\":\"${if x.error { "error" } else { "warning" }}\",\"kind\":\"${x.kind}\",\"message\":${std.json.encode(x.text)},${moment_json(t, x.first)},\"last\":${x.last},\"count\":${x.count},$place$change}"
+}
+
+/// Attributes that hold a colour or something else to paint with.
+priv const CHECK_PAINTS: str = " fill stroke stop-color flood-color lighting-color color "
+
+/// Values that cannot be meant: numbers that are none, colours that are none, and pictures that are not there.
+priv fn check_values(t: Tree, doc: str, media: str, frame: u64, mut list: Vec<Finding>) needs { std.sys.Fs } {
     for n in t.nodes {
         for x in n.attrs {
             if x.value.contains("NaN") || x.value.contains("undefined") || x.value.contains("Infinity") {
-                note(mut list, true, "<${n.tag}> has ${x.name}=\"${x.value}\"", frame)
+                let _ = note_at(mut list, true, "number", "<${n.tag}> has ${x.name}=\"${x.value}\", which is not a number. Look for a division by 0 or the root of a negative number", frame, tag_at(doc, n.at), "")
             }
-            if (x.name == "fill" || x.name == "stroke") && !paint_known(x.value) { note_at(mut list, "<${n.tag}> has a ${x.name} that is not a colour: ${x.value}", frame, tag_at(doc, n.at), x.value) }
+            if CHECK_PAINTS.contains(" ${x.name} ") && !paint_known(x.value) { let _ = note_at(mut list, false, "color", "<${n.tag}> has a ${x.name} that is not a colour: ${x.value}. ${check_color(x.value)}", frame, tag_at(doc, n.at), x.value) }
         }
         if n.tag != "image" { continue }
-        let link = n.attr("href") ?? n.attr("xlink:href") ?? ""
+        let link = n.link() ?? ""
         if link == "" || link.starts_with("data:") || link.starts_with("bf-") { continue }
         let file = (std.text.split_once(link, "#") ?? std.text.Pair { before: link.clone(), after: "" }).before
-        if !(std.sys.Fs.exists("$media/$file") ?? false) { note(mut list, true, "There is no $file in $media", frame) }
+        if !(std.sys.Fs.exists("$media/$file") ?? false) { let _ = note(mut list, true, "file", "There is no $file in $media", frame) }
     }
-    if t.nodes.len() > 0 { check_text(t, 0, TextPlace { view: svg.tf_identity(), size: 16.0, anchor: "start" }, doc, info, fonts, frame, mut list) }
 }
 
 priv fn paint_known(v: str) -> bool {
     match v.trim() { "none" | "currentColor" | "inherit" | "transparent" | "context-fill" | "context-stroke" => { return true }, _ => {} }
     v.starts_with("url(") || color_of(v) is .Some(_)
-}
-
-/// What decides where a text ends up.
-priv struct TextPlace { view: svg.Transform, size: f64, anchor: str }
-
-/// Warns about text that is partly outside the picture. Text wholly outside is usually on its way in or out.
-priv fn check_text(t: Tree, at: u64, from: TextPlace, doc: str, info: SceneInfo, fonts: Fonts, frame: u64, mut list: Vec<Finding>) {
-    let n = t.nodes[at]
-    if n.tag == "defs" || n.tag == "" || n.tag == "clipPath" || n.tag == "mask" || n.tag == "pattern" { return }
-    let here = TextPlace { view: from.view, size: n.number("font-size", from.size), anchor: n.attr("text-anchor") ?? from.anchor.clone() }
-    if n.attr("transform") is .Some(v) {
-        let b = std.bytes.of_str(v)
-        here.view = svg.tf_mul(from.view, svg.parse_transform(b.view_of(), whole(b)))
-    }
-    if n.tag != "text" {
-        for c in n.children { check_text(t, c, here, doc, info, fonts, frame, mut list) }
-        return
-    }
-    let words = ""
-    text_in(t, at, mut words)
-    if words.trim() == "" { return }
-    let wide = fonts.width(TextStyle { family: n.attr("font-family") ?? "", size: here.size }, words)
-    let left = n.number("x", 0.0) - (match here.anchor { "middle" => wide * 0.5, "end" => wide, _ => 0.0 })
-    let y = n.number("y", 0.0)
-    let v = here.view
-    let (x0, x1) = (v.a * left + v.c * y + v.e, v.a * (left + wide) + v.c * y + v.e)
-    let (low, high) = (std.num.min(x0, x1), std.num.max(x0, x1))
-    let edge = info.width.to_f64()
-    if high > 0.0 && low < edge && (low < -1.0 || high > edge + 1.0) { note_at(mut list, "The text \"${words.trim()}\" is cut by the edge of the picture", frame, tag_at(doc, n.at), "") }
 }
 
 /// All text inside a node, in reading order.

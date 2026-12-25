@@ -68,6 +68,28 @@ priv fn round_normals(mut s: Solid) {
     s.normals = sums
 }
 
+/// The four bones of a point pull with 1 together. A point that none pulls goes with its first.
+priv fn even_pulls(mut s: Solid) {
+    for i in 0..s.pulls.len() / 4 {
+        let sum = 0.0f32
+        for k in 0u64..4 { sum += s.pulls[i * 4 + k] }
+        for k in 0u64..4 { s.pulls[i * 4 + k] = if sum > 0.0f32 { s.pulls[i * 4 + k] / sum } else if k == 0 { 1.0f32 } else { 0.0f32 } }
+    }
+}
+
+/// Works out how every morph turns the normals, from the faces before and after it.
+priv fn turn_morphs(mut s: Solid) {
+    if s.morphs.len() == 0 { return }
+    let rest = Solid { at: s.at.clone(), corners: s.corners.clone() }
+    round_normals(mut rest)
+    for m in mut s.morphs {
+        let there = Solid { at: s.at.clone(), corners: s.corners.clone() }
+        for i in 0..s.at.len() / 3 { set3(mut there.at, i, v3_add(three_of(s.at, i), three_of(m, i * 2))) }
+        round_normals(mut there)
+        for i in 0..s.at.len() / 3 { set3(mut m, i * 2 + 1, v3_sub(three_of(there.normals, i), three_of(rest.normals, i))) }
+    }
+}
+
 priv const TURN: f64 = 6.283185307179586
 
 /// The lines of a rounded face along one axis: they get closer towards the edge, so that every step turns by the same angle.
@@ -339,12 +361,25 @@ pub fn Solid.moved(move s: Solid, m: Pose) -> Solid {
         set3(mut s.normals, i, v3_unit(if mirrored { v3_times(n, -1.0) } else { n }, v3(0.0, 1.0, 0.0)))
     }
     if mirrored { for t in 0..s.triangles() { let c = s.corners[t * 3 + 1]; s.corners[t * 3 + 1] = s.corners[t * 3 + 2]; s.corners[t * 3 + 2] = c } }
+    for k in mut s.morphs { for i in 0..k.len() / 6 { let to = pose_way(m, three_of(k, i * 2)); set3(mut k, i * 2, to) } }
+    turn_morphs(mut s)
     s
 }
 
-/// Joins `more` to `s`. Where only one has colours the other is white.
+/// Joins `more` to `s`. Where only one has colours the other is white, where only one has bones the other goes with the first, and a morph that
+/// only one has leaves the other alone.
 priv fn join_solid(mut s: Solid, more: Solid) {
     let (base, extra) = (s.points(), more.points())
+    if s.bones.len() > 0 || more.bones.len() > 0 {
+        for b in more.bones { while s.bones.len() < base * 4 { s.bones.push(0u32); s.pulls.push(0.0f32) }; s.bones.push(b) }
+        for p in more.pulls { s.pulls.push(p) }
+        while s.bones.len() < (base + extra) * 4 { s.bones.push(0u32); s.pulls.push(0.0f32) }
+        even_pulls(mut s)
+    }
+    for k in 0..std.num.max<u64>(s.morphs.len(), more.morphs.len()) {
+        if k == s.morphs.len() { s.morphs.push(Vec.filled<f32>(base * 6, 0.0f32)) }
+        if k < more.morphs.len() { for v in more.morphs[k] { s.morphs[k].push(v) } } else { for _i in 0..extra * 6 { s.morphs[k].push(0.0f32) } }
+    }
     if s.colors.len() > 0 || more.colors.len() > 0 {
         while s.colors.len() < base * 4 { s.colors.push(1.0f32) }
         for c in more.colors { s.colors.push(c) }
@@ -362,6 +397,11 @@ priv fn copy_corner(mut to: Solid, from: Solid, i: u64, n: V3) {
     put3(mut to.normals, n)
     if from.uvs.len() > i * 2 { to.uvs.push(from.uvs[i * 2]); to.uvs.push(from.uvs[i * 2 + 1]) }
     if from.colors.len() > i * 4 { for k in 0u64..4 { to.colors.push(from.colors[i * 4 + k]) } }
+    if from.bones.len() > i * 4 { for k in 0u64..4 { to.bones.push(from.bones[i * 4 + k]); to.pulls.push(from.pulls[i * 4 + k]) } }
+    for m in 0..from.morphs.len() {
+        if m == to.morphs.len() { to.morphs.push([]) }
+        for k in 0u64..6 { to.morphs[m].push(from.morphs[m][i * 6 + k]) }
+    }
 }
 
 /// Every triangle on its own with one normal.
@@ -372,6 +412,7 @@ pub fn Solid.flat(s: Solid) -> Solid {
         for k in 0..3 { copy_corner(mut out, s, corner_of(s, t, k), n) }
         tri(mut out, t * 3, t * 3 + 1, t * 3 + 2)
     }
+    turn_morphs(mut out)
     out
 }
 
@@ -407,5 +448,6 @@ pub fn Solid.smooth(s: Solid, degrees: f64) -> Solid {
         }
         tri(mut out, t * 3, t * 3 + 1, t * 3 + 2)
     }
+    turn_morphs(mut out)
     out
 }

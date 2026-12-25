@@ -1,0 +1,122 @@
+/// Swaps of glyphs as Apple's fonts describe them (`morx`): small machines that walk along the text and change state with every
+/// glyph. Emoji of several characters are put together this way. Rearranging and inserting, which old scripts need, are left out.
+namespace bloodyframes
+
+/// Stands in the place of a glyph that was swallowed.
+priv const SWALLOWED: u64 = 0xFFFF
+
+priv fn apply_states(f: Font, mut run: ShapeRun) {
+    let d = f.data.view_of()
+    let chain = f.at.morx + 8
+    for _c in 0..std.num.min<u64>(u32_at(d, f.at.morx + 4), 64) {
+        let wanted = u32_at(d, chain)
+        let sub = chain + 16 + u32_at(d, chain + 8) * 12
+        for _s in 0..std.num.min<u64>(u32_at(d, chain + 12), 512) {
+            let (size, kind) = (u32_at(d, sub), u32_at(d, sub + 4))
+            if size < 12 { break }
+            // The highest bit is for text that runs down.
+            if u32_at(d, sub + 8) & wanted != 0 && kind & 0x8000_0000 == 0 {
+                match kind & 255 {
+                    1 => walk_states(f, sub + 12, false, mut run)
+                    2 => walk_states(f, sub + 12, true, mut run)
+                    4 => { for g in mut run.list { if state_value(d, sub + 12, g.id) is .Some(to) { if g.id != SWALLOWED { g.id = to; g.made = true } } } }
+                    _ => {}
+                }
+            }
+            sub += size
+        }
+        if u32_at(d, chain + 4) == 0 { break }
+        chain += u32_at(d, chain + 4)
+    }
+    run.list = run.list.filter { g => g.id != SWALLOWED }
+}
+
+/// Runs one machine. `joins`: it makes one glyph of several, else it swaps the marked and the present one.
+priv fn walk_states(f: Font, at: u64, joins: bool, mut run: ShapeRun) {
+    let d = f.data.view_of()
+    let (classes, class_of, states, entries) = (u32_at(d, at), at + u32_at(d, at + 4), at + u32_at(d, at + 8), at + u32_at(d, at + 12))
+    let entry_size: u64 = if joins { 6 } else { 8 }
+    // Glyphs that wait to be joined, or the one marked.
+    let held: Vec<u64> = []
+    let (state, i, steps): (u64, u64, u64) = (0, 0, 0)
+    let n = run.list.len()
+    while i <= n && steps < n * 8 + 64 {
+        steps += 1
+        // 0 is the end of the text, 1 a glyph without a class, 2 a swallowed one.
+        let class = if i == n { 0 } else if run.list[i].id == SWALLOWED { 2 } else { state_value(d, class_of, run.list[i].id) ?? 1 }
+        if class >= classes { class = 1 }
+        let entry = entries + u16_at(d, states + (state * classes + class) * 2) * entry_size
+        let flags = u16_at(d, entry + 2)
+        if joins {
+            if flags & 0x8000 != 0 && i < n { if held.len() == 0 || held[held.len() - 1] != i { held.push(i) } }
+            if flags & 0x2000 != 0 { join_held(d, at, u16_at(d, entry + 4), mut held, mut run) }
+        } else {
+            let tables = at + u32_at(d, at + 16)
+            if held.len() > 0 { swap_state(d, tables, u16_at(d, entry + 4), held[0], mut run) }
+            if i < n { swap_state(d, tables, u16_at(d, entry + 6), i, mut run) }
+            if flags & 0x8000 != 0 && i < n { held = [i] }
+        }
+        state = u16_at(d, entry)
+        if flags & 0x4000 == 0 || i == n { i += 1 }
+    }
+}
+
+/// Table `which` of a list says what glyph `at` becomes. 0xFFFF is no table.
+priv fn swap_state(d: [u8], tables: u64, which: u64, at: u64, mut run: ShapeRun) {
+    if which == 0xFFFF || run.list[at].id == SWALLOWED { return }
+    if state_value(d, tables + u32_at(d, tables + which * 4), run.list[at].id) is .Some(to) { run.list[at].id = to; run.list[at].made = true }
+}
+
+/// Goes back through the glyphs that wait. Each adds its number, and the sum says which glyph they become.
+priv fn join_held(d: [u8], at: u64, first: u64, mut held: Vec<u64>, mut run: ShapeRun) {
+    let action = at + u32_at(d, at + 16) + first * 4
+    let (parts, made) = (at + u32_at(d, at + 20), at + u32_at(d, at + 24))
+    let sum: u64 = 0
+    let k = held.len()
+    while k > 0 {
+        k -= 1
+        let what = u32_at(d, action)
+        action += 4
+        // 30 bits with a sign.
+        let shift = (what & 0x3FFF_FFFF).to_i64()
+        if shift >= 0x2000_0000 { shift -= 0x4000_0000 }
+        let part = run.list[held[k]].id.to_i64() + shift
+        if part < 0 { held.clear(); return }
+        sum += u16_at(d, parts + part.to_u64() * 2)
+        if what & 0xC000_0000 != 0 {
+            run.list[held[k]].id = u16_at(d, made + sum * 2)
+            run.list[held[k]].made = true
+            run.list[held[k]].kind = 2
+            for n in k + 1..held.len() { run.list[held[n]].id = SWALLOWED }
+            held.truncate(k + 1)
+        }
+        if what & 0x8000_0000 != 0 { return }
+    }
+    held.clear()
+}
+
+/// What a table says about a glyph, or nothing.
+priv fn state_value(d: [u8], at: u64, glyph: u64) -> Option<u64> {
+    let kind = u16_at(d, at)
+    match kind {
+        0 => { return .Some(u16_at(d, at + 2 + glyph * 2)) }
+        8 => {
+            let first = u16_at(d, at + 2)
+            return if glyph >= first && glyph < first + u16_at(d, at + 4) { .Some(u16_at(d, at + 6 + (glyph - first) * 2)) } else { .None }
+        }
+        2 | 4 | 6 => {}
+        _ => { return .None }
+    }
+    let (size, lo, hi): (u64, u64, u64) = (u16_at(d, at + 2), 0, u16_at(d, at + 4))
+    if glyph == SWALLOWED { return .None }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let unit = at + 12 + mid * size
+        let last = u16_at(d, unit)
+        let first = if kind == 6 { last } else { u16_at(d, unit + 2) }
+        if glyph > last { lo = mid + 1 } else if glyph < first { hi = mid } else {
+            return .Some(match kind { 2 => u16_at(d, unit + 4), 6 => u16_at(d, unit + 2), _ => u16_at(d, at + u16_at(d, unit + 4) + (glyph - first) * 2) })
+        }
+    }
+    .None
+}

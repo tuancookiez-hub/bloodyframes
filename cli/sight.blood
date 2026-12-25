@@ -1,0 +1,187 @@
+/// What can be told from where things are in the picture: text that an edge cuts, text that never comes into the picture, and times
+/// when nothing is seen.
+namespace bloodyframes
+
+/// How the frames that are looked at belong together.
+@derive(Copy, Eq)
+priv enum SightRow {
+    /// One soon after the other, so that what is true in two of them is true between them.
+    Close,
+    /// In order, but with much unseen in between.
+    Apart,
+    /// Each by itself. Nobody knows what moves.
+    Alone,
+}
+
+/// A text from one frame to the next: where it stands still since when, whether any of it was ever in the picture, whether it stood
+/// still outside of it, and which finding it has already.
+priv struct SightText { place: svg.BBox, since: u64, inside: bool = false, waits: bool = false, told: u64 = NOWHERE }
+
+/// What is remembered from one frame to the next.
+priv struct Sight {
+    row: SightRow,
+    /// The frame before, when there was one in the same scenes, and its texts, by the number of the element.
+    shots: Vec<LookShot> = [],
+    texts: Vec<SightText> = [],
+    /// Whether these scenes were looked at from where they begin.
+    whole: bool = false,
+    /// For a frame by itself: which of its elements are on their way.
+    moving: Vec<bool> = [],
+    /// Since when nothing is seen, and whether there is a background at least.
+    empty: Option<u64> = .None,
+    ground: bool = false,
+}
+
+/// A text has to stand still for this long, in seconds, before it counts that an edge cuts it: until then it may be on its way.
+priv const SIGHT_RESTS: f64 = 0.2
+/// It stands still while no side of it moves by more than this part of the picture's diagonal.
+priv const SIGHT_STILL: f64 = 0.003
+/// Times without anything to see are told from this many seconds on, as silence is.
+priv const SIGHT_EMPTY: f64 = 1.0
+
+priv fn sight_frame(mut s: Sight, shot: LookShot, t: SceneTimeline, mut list: Vec<Finding>) {
+    let frame = shot.frame
+    if shot.items.len() == 0 { return }
+    let all = shot.items[0].box
+    let alone = s.row is .Alone
+    let before = if s.shots.len() > 0 { s.shots[0].frame } else { frame }
+    let same = !alone && s.shots.len() > 0 && !sight_cut(t, before, frame)
+    if !same {
+        sight_left(mut s, [], true, t, mut list)
+        s.whole = s.shots.len() > 0 || sight_begins(t, frame)
+    }
+    let back = if same { look_pairs(s.shots[0], shot) } else { [NOWHERE for _i in 0..shot.items.len()] }
+    if same { sight_left(mut s, back, true, t, mut list) }
+    let clipped = sight_clipped(shot)
+    let still = std.f64.hypot(look_wide(all), look_high(all)) * SIGHT_STILL
+    let texts: Vec<SightText> = []
+    for i in 0..shot.items.len() {
+        let k = shot.items[i]
+        let x = if back[i] == NOWHERE { SightText { place: k.letters, since: frame } } else { s.texts[back[i]].clone() }
+        // What is cut by a clip or a mask is so on purpose.
+        if k.letters.valid && k.ink >= 0.1 && !clipped[i] {
+            let part = look_meet(k.letters, all)
+            let outside = look_wide(part) < 1.0 || look_high(part) < 1.0
+            if !outside { x.inside = true }
+            if !x.place.valid || sight_moved(x.place, k.letters) > still { x.place = k.letters; x.since = frame }
+            let rests = if alone { i >= s.moving.len() || !s.moving[i] } else { (frame - x.since).to_f64() / t.fps.to_f64() >= SIGHT_RESTS }
+            if rests && outside { x.waits = true }
+            let words = if rests && !outside { sight_edges(k.letters, all) } else { "" }
+            if words != "" {
+                if x.told == NOWHERE { x.told = note_at(mut list, false, "cut", "${look_title(shot, i, 60)} is cut at the $words", frame, look_tag(shot, i), k.words) }
+                else { note_again(mut list[x.told], frame) }
+            }
+        }
+        texts.push(x)
+    }
+    if !(s.row is .Apart) { sight_empty(mut s, shot, t, mut list) }
+    s.texts = texts
+    s.shots = [shot.clone()]
+}
+
+/// Which elements of `shot` are somewhere else in `other`, a frame shortly before or after it.
+priv fn sight_moving(shot: LookShot, other: LookShot) -> Vec<bool> {
+    if shot.items.len() == 0 { return [] }
+    let back = look_pairs(other, shot)
+    let still = std.f64.hypot(look_wide(shot.items[0].box), look_high(shot.items[0].box)) * SIGHT_STILL
+    [back[i] != NOWHERE && sight_moved(other.items[back[i]].letters, shot.items[i].letters) > still for i in 0..shot.items.len()]
+}
+
+/// The last frame has been looked at, and the frames up to `end` count as seen.
+priv fn sight_done(mut s: Sight, end: u64, t: SceneTimeline, mut list: Vec<Finding>) {
+    sight_left(mut s, [], end >= t.frames || sight_begins(t, end), t, mut list)
+    sight_filled(mut s, end, t, mut list)
+}
+
+/// Whether the film begins at `frame`, or a scene begins or ends there.
+priv fn sight_begins(t: SceneTimeline, frame: u64) -> bool { frame == 0 || t.scenes.any { x => x.start == frame || x.end == frame } }
+
+/// Whether a scene begins or ends after `before`, up to `frame`.
+priv fn sight_cut(t: SceneTimeline, before: u64, frame: u64) -> bool { t.scenes.any { x => (x.start > before && x.start <= frame) || (x.end > before && x.end <= frame) } }
+
+/// How far the side of a box that moved most has gone.
+priv fn sight_moved(a: svg.BBox, b: svg.BBox) -> f64 {
+    std.f64.max(std.f64.max(std.f64.abs(a.min_x - b.min_x), std.f64.abs(a.max_x - b.max_x)), std.f64.max(std.f64.abs(a.min_y - b.min_y), std.f64.abs(a.max_y - b.max_y)))
+}
+
+/// For each element, whether a clip or a mask may cut it.
+priv fn sight_clipped(shot: LookShot) -> Vec<bool> {
+    let out = [false for _i in 0..shot.items.len()]
+    for i in 0..shot.items.len() {
+        let n = shot.tree.nodes[shot.items[i].at]
+        if (i > 0 && n.tag == "svg") || (n.attr("clip-path") ?? "none") != "none" || (n.attr("mask") ?? "none") != "none" { out[i] = true }
+        if out[i] { for k in shot.items[i].kids { out[k] = true } }
+    }
+    out
+}
+
+/// Which edges of the picture `all` cut the letters `b`, by how much, and what to do. Nothing when none does.
+priv fn sight_edges(b: svg.BBox, all: svg.BBox) -> str {
+    let (edges, by, moves): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for (over, edge, way) in [(all.min_x - b.min_x, "left", "right"), (b.max_x - all.max_x, "right", "left"), (all.min_y - b.min_y, "top", "down"), (b.max_y - all.max_y, "bottom", "up")] {
+        if over <= 1.0 { continue }
+        let n = look_px(std.f64.ceil(over))
+        edges.push(edge.clone())
+        moves.push("$way by $n")
+        by.push(n)
+    }
+    if edges.len() == 0 { return "" }
+    let (wide, high) = (look_wide(b) > look_wide(all), look_high(b) > look_high(all))
+    let advice = if wide { "It is ${look_px(look_wide(b))} wide and the picture ${look_px(look_wide(all))}: break it with font.paragraph, shorten it with font.fit, or make it smaller" }
+        else if high { "It is ${look_px(look_high(b))} high and the picture ${look_px(look_high(all))}: make it smaller" }
+        else { "Move it ${std.text.join(moves, " and ")}, or make it smaller" }
+    "${std.text.join(edges, " and ")} edge${if edges.len() > 1 { "s" } else { "" }}, by ${std.text.join(by, " and ")} pixels. $advice"
+}
+
+/// Tells of the texts that are not in `back`, which has those that go on, when they were never in the picture. `over`: their scene has
+/// ended too, so that they are not coming any more.
+priv fn sight_left(mut s: Sight, back: Vec<u64>, over: bool, t: SceneTimeline, mut list: Vec<Finding>) {
+    if !(s.row is .Close) || !s.whole || !over || s.shots.len() == 0 { return }
+    for i in 0..s.texts.len() {
+        let x = s.texts[i]
+        if !x.waits || x.inside || back.contains(i) { continue }
+        let shot = s.shots[0]
+        let b = shot.items[i].letters
+        let scene = scene_on(t, x.since)
+        let why = if b.valid && b.max_y <= 1.0 { ". The y of a text is the line that it stands on, not its top" } else { "" }
+        let _ = note_at(mut list, false, "outside", "${look_title(shot, i, 60)} never comes into the picture${if scene == "" { "" } else { " in $scene" }}. It stays at ${look_where(x.place)}$why", x.since, look_tag(shot, i), shot.items[i].words)
+    }
+}
+
+/// Whether element `i` is only a coloured ground under everything else.
+priv fn sight_ground(shot: LookShot, i: u64) -> bool {
+    let all = shot.items[0].box
+    let n = shot.tree.nodes[shot.items[i].at]
+    if n.tag != "rect" || look_size(look_meet(shot.items[i].box, all)) < 0.98 * look_size(all) || (n.attr("filter") ?? "none") != "none" { return false }
+    let paint = shot.tree.ids.lookup(url_of(n.attr("fill") ?? "") ?? "") ?? NOWHERE
+    paint == NOWHERE || shot.tree.nodes[paint].tag != "pattern"
+}
+
+/// Notes since when there is nothing to see.
+priv fn sight_empty(mut s: Sight, shot: LookShot, t: SceneTimeline, mut list: Vec<Finding>) {
+    let ground = false
+    for i in 1..shot.items.len() {
+        let k = shot.items[i]
+        if k.group || k.seen < 0.02 { continue }
+        if !sight_ground(shot, i) { sight_filled(mut s, shot.frame, t, mut list); return }
+        ground = true
+    }
+    if s.empty is .None { s.empty = .Some(shot.frame); s.ground = false }
+    if ground { s.ground = true }
+    if s.row is .Alone { sight_filled(mut s, shot.frame + 1, t, mut list) }
+}
+
+/// There is something to see again from frame `end` on. Tells of the time before when it was long, or a whole scene.
+priv fn sight_filled(mut s: Sight, end: u64, t: SceneTimeline, mut list: Vec<Finding>) {
+    let .Some(from) = s.empty else { return }
+    s.empty = .None
+    let what = if s.ground { "Nothing but the background is seen" } else { "Nothing is seen" }
+    let advice = "Is something missing in `draw`, outside of the picture or see-through?"
+    if s.row is .Alone { let _ = note(mut list, false, "empty", "$what in this frame. $advice", from); return }
+    let scenes = [x.name.clone() for x in t.scenes if x.start >= from && x.end <= end]
+    let fps = t.fps.to_f64()
+    if scenes.len() == 0 && (end - from).to_f64() / fps < SIGHT_EMPTY { return }
+    let named = if scenes.len() == 0 { "" } else { ", in all of ${std.text.join(scenes, " and ")}" }
+    let at = note(mut list, false, "empty", "$what from ${seconds_text(from.to_f64() / fps)} to ${seconds_text(end.to_f64() / fps)}$named. $advice", from)
+    list[at].last = end - 1
+}

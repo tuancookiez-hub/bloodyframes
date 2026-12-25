@@ -3,12 +3,12 @@
 namespace bloodyframes
 
 priv fn three_picture(spec: str, m: Media) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
-    three_drawn(spec, m.dir, { name => .Err("A film cannot be on a 3D surface here: $name") })?
+    three_drawn(spec, m.dir, gl_there(), { name => .Err("A film cannot be on a 3D surface here: $name") })?
 }
 
 /// The same for scenes whose surfaces show films too.
 priv fn three_film(spec: str, m: Media, mut clips: Clips) -> Picture needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
-    three_drawn(spec, m.dir, { name => try { .Ok(clips.picture(m, name)?) } catch { SceneError { message } => .Err(message) } })?
+    three_drawn(spec, m.dir, gl_there(), { name => try { .Ok(clips.picture(m, name)?) } catch { SceneError { message } => .Err(message) } })?
 }
 
 /// Where the texture places of three.c end: models add theirs behind those of the scene.
@@ -21,8 +21,8 @@ priv struct ThreeLists {
     models: Vec<(u64, u64, u64)>, model_files: Vec<str>,
 }
 
-/// `lend` gives the frame of a film that a texture names.
-priv fn three_drawn(spec: str, dir: str, lend: str -> Result<Option<Footage>, str>) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
+/// Reads an address, and writes the message that store.blood describes. `bare` leaves the textures out, for a question about places.
+priv fn three_message(spec: str, dir: str, bare: bool) -> (Packet, u64, u64, ThreeLists) needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let w = spelled(spec, " ")
     let (width, height) = (next_count(mut w)?, next_count(mut w)?)
     if width == 0 || height == 0 || width > 8192 || height > 8192 { fail SceneError { message: "A 3D picture cannot be $width x $height pixels" } }
@@ -65,6 +65,7 @@ priv fn three_drawn(spec: str, dir: str, lend: str -> Result<Option<Footage>, st
     let count = next_count(mut w)?
     put_u(mut moments, count)
     for _i in 0..count { put_moment(mut moments, mut w, mut lists)? }
+    if bare { lists.textures.clear() }
 
     put_u(mut out, lists.shapes.len())
     for k in lists.shapes { put_key(mut out, k) }
@@ -74,7 +75,13 @@ priv fn three_drawn(spec: str, dir: str, lend: str -> Result<Option<Footage>, st
     for l in lists.looks { for v in l { put_f(mut out, v) } }
     out.b.push_bytes(copies.b.view_of())
     out.b.push_bytes(moments.b.view_of())
+    (out, width, height, lists)
+}
 
+/// `lend` gives the frame of a film that a texture names. Without a `card`, the processor draws.
+priv fn three_drawn(spec: str, dir: str, card: bool, lend: str -> Result<Option<Footage>, str>) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
+    let (out, width, height, lists) = three_message(spec, dir, false)?
+    if !card { return three_soft(out.b.view_of(), width, height, lists, lend)? }
     let pixels = Vec.filled<u8>(width * height * 4, 0u8)
     // What is missing is made and kept, and then it is tried again. More than once only when others filled the memory meanwhile.
     for _i in 0..8 {
@@ -222,7 +229,11 @@ priv fn put_moment(mut out: Packet, mut w: Words, mut lists: ThreeLists) needs {
                 let (cast, receive, copies) = (next_flag(mut w)?, next_flag(mut w)?, next_index(mut w)?)
                 let n = next_count(mut w)?
                 for _i in 0..n { put_f(mut weights, next_num(mut w)?) }
-                put_mesh(mut meshes, shape, look, at, cast, receive, copies, -1, 0, if n > 0 { weight_count.to_i64() } else { -1 }, n)
+                let pulling = next_count(mut w)?
+                for _i in 0..pulling { put_pose(mut bones, next_pose(mut w)?) }
+                // The bones say where a skin is.
+                put_mesh(mut meshes, shape, look, if pulling > 0 { pose_still() } else { at }, cast, receive, copies, if pulling > 0 { bone_count.to_i64() } else { -1 }, pulling, if n > 0 { weight_count.to_i64() } else { -1 }, n)
+                bone_count += pulling
                 weight_count += n
                 mesh_count += 1
             }
@@ -305,8 +316,8 @@ priv fn model_place(mut l: ThreeLists, m: Model, file: str) -> (u64, u64) needs 
     (shape, texture)
 }
 
-/// Answers what a scene asks about its 3D parts, JSON in and out: `{"bounds":SHAPE}`, `{"info":FILE}`, `{"part":NAME,"model":WORDS}` or
-/// `{"keep":WORDS}`, which gives a name to use instead of long words, so that they are read only once.
+/// Answers what a scene asks about its 3D parts, JSON in and out: `{"bounds":SHAPE}`, `{"around":ADDRESS}`, `{"letters":SHAPE}`, `{"info":FILE}`,
+/// `{"part":NAME,"model":WORDS}` or `{"keep":WORDS}`, which gives a name to use instead of long words, so that they are read only once.
 pub fn three_answer(question: str, dir: str) -> str needs { SceneSys, std.sys.Fs } fails { SceneError } {
     try { three_told(question, dir)? } catch {
         SceneError { message } => { fail SceneError { message } }
@@ -315,6 +326,7 @@ pub fn three_answer(question: str, dir: str) -> str needs { SceneSys, std.sys.Fs
 }
 
 priv fn json_point(p: V3) -> str { "[${p.x.to_f32()},${p.y.to_f32()},${p.z.to_f32()}]" }
+priv fn json_box(low: V3, high: V3) -> str { "{\"min\":${json_point(low)},\"max\":${json_point(high)}}" }
 
 priv fn three_told(question: str, dir: str) -> str needs { SceneSys, std.sys.Fs } fails { SceneError, std.json.Bad } {
     let bytes = std.bytes.of_str(question)
@@ -329,7 +341,18 @@ priv fn three_told(question: str, dir: str) -> str needs { SceneSys, std.sys.Fs 
         if s.points() == 0 { fail SceneError { message: "A shape without points has no bounds" } }
         let (low, high) = (three_of(s.at, 0), three_of(s.at, 0))
         for i in 0..s.points() { let p = three_of(s.at, i); low = v3(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y), std.f64.min(low.z, p.z)); high = v3(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y), std.f64.max(high.z, p.z)) }
-        return "{\"min\":${json_point(low)},\"max\":${json_point(high)}}"
+        return json_box(low, high)
+    }
+    if c.opt_str("around")? is .Some(text) {
+        let (message, _width, _height, lists) = three_message(text, dir, true)?
+        let box = three_around(message.b.view_of(), lists)?
+        return json_box(box.low, box.high)
+    }
+    if c.opt_str("letters")? is .Some(text) {
+        let w = spelled(text, ",")
+        w.at = 1
+        let (fonts, words, how, _depth, _bevel) = next_words(mut w, dir)?
+        return letters_told(fonts, words, how)?
     }
     if c.opt_str("info")? is .Some(file) {
         let m = three_model(dir, file)?

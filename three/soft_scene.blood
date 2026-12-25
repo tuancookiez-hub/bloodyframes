@@ -1,0 +1,206 @@
+/// Reads the message of store.blood for drawing without a graphics card. Shapes, textures and long lists stay where they are kept; the
+/// structs here say where.
+namespace bloodyframes
+
+/// Reads word by word.
+priv struct SoftIn { b: [u8], at: u64 }
+priv fn soft_damaged() -> SceneError { SceneError { message: "The description of a 3D scene is damaged" } }
+
+/// Goes over `n` words and gives the byte where they begin.
+priv fn soft_skip(mut p: SoftIn, n: u64) -> u64 fails { SceneError } {
+    let at = p.at
+    if n > (p.b.len - at) / 4 { fail soft_damaged() }
+    p.at = at + n * 4
+    at
+}
+@inline(always) priv fn soft_real(b: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(b, at)) }
+@inline(always) priv fn soft_whole(b: [u8], at: u64) -> u64 { std.bytes.load_u32_le(b, at).to_u64() }
+priv fn soft_count(mut p: SoftIn) -> u64 fails { SceneError } { let at = soft_skip(mut p, 1)?; soft_whole(p.b, at) }
+/// A place in a list, or -1 for none.
+priv fn soft_place(mut p: SoftIn) -> i64 fails { SceneError } { let v = soft_count(mut p)?; if v == 0xFFFF_FFFF { -1 } else { v.to_i64() } }
+priv fn soft_num(mut p: SoftIn) -> f32 fails { SceneError } { let at = soft_skip(mut p, 1)?; soft_real(p.b, at) }
+priv fn soft_point(mut p: SoftIn) -> [f32; 3] fails { SceneError } { let at = soft_skip(mut p, 3)?; [soft_real(p.b, at), soft_real(p.b, at + 4), soft_real(p.b, at + 8)] }
+
+priv fn soft_v3(p: [f32; 3]) -> V3 { v3(p[0].to_f64(), p[1].to_f64(), p[2].to_f64()) }
+priv fn soft_of(p: V3) -> [f32; 3] { [p.x.to_f32(), p.y.to_f32(), p.z.to_f32()] }
+
+/// A shape as `keep_solid` wrote it. Every place is a byte in it, 0 for lists that it does not have.
+priv struct SoftShape { b: [u8], points: u64, corners: u64, normals: u64, uvs: u64, colors: u64, bones: u64, pulls: u64, morphs: u64, moves: u64, index: u64, box: SoftBox }
+/// Where its points begin.
+priv const SHAPE_AT: u64 = 16
+
+@derive(Copy)
+priv struct SoftBox { low: V3, high: V3 }
+priv fn soft_nowhere() -> SoftBox { let far = 1e30; SoftBox { low: v3(far, far, far), high: v3(-far, -far, -far) } }
+priv fn soft_is_box(b: SoftBox) -> bool { b.low.x <= b.high.x }
+priv fn soft_stretch(b: SoftBox, p: V3) -> SoftBox {
+    SoftBox { low: v3(std.f64.min(b.low.x, p.x), std.f64.min(b.low.y, p.y), std.f64.min(b.low.z, p.z)), high: v3(std.f64.max(b.high.x, p.x), std.f64.max(b.high.y, p.y), std.f64.max(b.high.z, p.z)) }
+}
+priv fn soft_corner(b: SoftBox, i: u64) -> V3 { v3(if i & 1 != 0 { b.high.x } else { b.low.x }, if i & 2 != 0 { b.high.y } else { b.low.y }, if i & 4 != 0 { b.high.z } else { b.low.z }) }
+/// `out` with the corners of `b`, moved by `m`.
+priv fn soft_grown(out: SoftBox, b: SoftBox, m: Pose) -> SoftBox {
+    let r = out
+    if soft_is_box(b) { for i in 0u64..8 { r = soft_stretch(r, pose_point(m, soft_corner(b, i))) } }
+    r
+}
+
+priv fn soft_shape(b: [u8]) -> SoftShape fails { SceneError } {
+    let p = SoftIn { b, at: 0 }
+    let (points, corners, has, morphs) = (soft_count(mut p)?, soft_count(mut p)?, soft_count(mut p)?, soft_count(mut p)?)
+    let at = soft_skip(mut p, points * 3)?
+    let normals = soft_skip(mut p, points * 3)?
+    let uvs = if has & 1 != 0 { soft_skip(mut p, points * 2)? } else { 0 }
+    let colors = if has & 2 != 0 { soft_skip(mut p, points * 4)? } else { 0 }
+    let bones = if has & 4 != 0 { soft_skip(mut p, points * 4)? } else { 0 }
+    let pulls = if has & 4 != 0 { soft_skip(mut p, points * 4)? } else { 0 }
+    let moves = if morphs > 0 { soft_skip(mut p, morphs * points * 6)? } else { 0 }
+    let index = soft_skip(mut p, corners)?
+    let most: u64 = 0
+    for i in 0..corners { most = std.num.max<u64>(most, soft_whole(b, index + i * 4)) }
+    if corners > 0 && most >= points { fail SceneError { message: "A 3D shape is damaged" } }
+    let (low, high) = (std.simd.f32x4.splat(1e30f32), std.simd.f32x4.splat(-1e30f32))
+    // The normals come after the points, so that a fourth number can be read behind every one.
+    for i in 0..points { let v = std.simd.f32x4.load(b, at + i * 12); low = std.simd.f32x4.min(low, v); high = std.simd.f32x4.max(high, v) }
+    // The box reaches as far as every morph does.
+    for i in 0..morphs * points { let v = std.simd.f32x4.load(b, at + i % points * 12) + std.simd.f32x4.load(b, moves + i * 24); low = std.simd.f32x4.min(low, v); high = std.simd.f32x4.max(high, v) }
+    let (l, h) = (std.simd.f32x4.to_array(low), std.simd.f32x4.to_array(high))
+    SoftShape { b, points, corners, normals, uvs, colors, bones, pulls, morphs, moves, index, box: SoftBox { low: soft_v3([l[0], l[1], l[2]]), high: soft_v3([h[0], h[1], h[2]]) } }
+}
+
+/// A material, see `Writer.material` in kit/three_view.blood.
+priv struct SoftLook {
+    shading: u64, base: [f32; 4], metal: f32, rough: f32, emissive: [f32; 3], coat: f32, coat_rough: f32, mirror: f32, env: f32,
+    faceted: bool, side: u64, additive: bool, blended: bool, deep: bool, fogged: bool, bump: f32,
+    /// Numbers of textures for colour, light, roughness and metal, normals and shade, and how each lies: repeats and offsets.
+    maps: [i64; 5], lie: [[f32; 4]; 5],
+}
+priv fn soft_look(mut p: SoftIn, textures: u64) -> SoftLook fails { SceneError } {
+    let k: Vec<f32> = []
+    for _i in 0u64..46 { k.push(soft_num(mut p)?) }
+    let (maps, lie): ([i64; 5], [[f32; 4]; 5]) = ([-1i64; 5], [[0.0f32; 4]; 5])
+    for i in 0u64..5 {
+        let at = 21 + i * 5
+        lie[i] = [k[at + 1], k[at + 2], k[at + 3], k[at + 4]]
+        if k[at] < 0.0f32 { continue }
+        maps[i] = k[at].to_i64()
+        if maps[i].to_u64() >= textures { fail soft_damaged() }
+    }
+    SoftLook {
+        shading: k[0].to_u64(), base: [k[1], k[2], k[3], k[4]], metal: k[5], rough: k[6], emissive: [k[7], k[8], k[9]], coat: k[10], coat_rough: k[11], mirror: k[12], env: k[13],
+        faceted: k[14] > 0.0f32, side: k[15].to_u64(), additive: k[16] > 0.0f32, blended: k[17] > 0.0f32 || k[0] == 2.0f32, deep: k[18] > 0.0f32, fogged: k[19] > 0.0f32, bump: k[20], maps, lie,
+    }
+}
+
+@derive(Copy)
+priv struct SoftLamp { kind: u64, color: [f32; 3], at: [f32; 3], way: [f32; 3], far: f32, fade: f32, outer: f32, inner: f32, shadow: i64 }
+/// How a light throws shadows: the size of its map, softness, strength, bias, and the box it is limited to.
+@derive(Copy)
+priv struct SoftCaster { way: V3, size: f32, soft: f32, strength: f32, bias: f32, own: bool, box: SoftBox }
+/// `bones` and `weights` are numbers in the lists of the moment.
+@derive(Copy)
+priv struct SoftMesh { shape: u64, look: u64, pose: Pose, cast: bool, receive: bool, copies: i64, bones: i64, bone_count: u64, weights: i64, morphs: u64, blended: bool, turned: bool, away: f64, box: SoftBox }
+@derive(Copy)
+priv struct SoftDots { at: u64, n: u64, additive: bool, away: f64 }
+
+priv struct SoftMoment {
+    view: [f32; 16], camera: V3, forward: V3, flat: bool, scale: f32, focus: f32, blur: f32,
+    env: u64, env_power: f32, env_turn: f32, studio: Vec<f32>, env_map: u64,
+    ground: u64, ground_look: [f32; 3], fog: u64, fog_color: [f32; 3], fog_from: f32, fog_to: f32,
+    mirror: bool, mirror_at: V3, mirror_way: V3, mirror_scale: f32,
+    ambient: [f32; 3], above: [f32; 3], below: [f32; 3], lamps: Vec<SoftLamp>, casters: Vec<SoftCaster>,
+    bones: u64, weights: u64, meshes: Vec<SoftMesh>, dots: Vec<SoftDots>,
+}
+
+/// The parts of the message that all moments share.
+priv struct SoftScene { samples: u64, exposure: f32, tone: u64, bloom: [f32; 3], shapes: Vec<SoftShape>, sheets: Vec<SoftSheet>, looks: Vec<SoftLook>, copies: Vec<(u64, u64)> }
+
+priv fn soft_pose(b: [u8], at: u64) -> Pose {
+    let v: [f64; 12] = [0.0f64; 12]
+    for i in 0u64..12 { v[i] = soft_real(b, at + i * 4).to_f64() }
+    Pose { x: v3(v[0], v[1], v[2]), y: v3(v[3], v[4], v[5]), z: v3(v[6], v[7], v[8]), at: v3(v[9], v[10], v[11]) }
+}
+
+/// Where the points of each bone are, for the ones that pull enough, so that a shadow knows how far a moving skin reaches.
+priv fn soft_bone_boxes(s: SoftShape, count: u64) -> Vec<SoftBox> {
+    let out: Vec<SoftBox> = Vec.filled(count, soft_nowhere())
+    for i in 0..s.points {
+        for k in 0u64..4 {
+            let b = soft_whole(s.b, s.bones + (i * 4 + k) * 4)
+            if b < count && soft_real(s.b, s.pulls + (i * 4 + k) * 4) > 0.05f32 { out[b] = soft_stretch(out[b], soft_v3([soft_real(s.b, SHAPE_AT + i * 12), soft_real(s.b, SHAPE_AT + i * 12 + 4), soft_real(s.b, SHAPE_AT + i * 12 + 8)])) }
+        }
+    }
+    out
+}
+
+priv fn soft_mesh(mut p: SoftIn, s: SoftScene, m: SoftMoment, bone_count: u64, weight_count: u64) -> SoftMesh fails { SceneError } {
+    let (shape, look) = (soft_count(mut p)?, soft_count(mut p)?)
+    let at = soft_skip(mut p, 12)?
+    let pose = soft_pose(p.b, at)
+    let (cast, receive) = (soft_count(mut p)? != 0, soft_count(mut p)? != 0)
+    let (copies, bones, bones_here, weights, morphs) = (soft_place(mut p)?, soft_place(mut p)?, soft_count(mut p)?, soft_place(mut p)?, soft_count(mut p)?)
+    if shape >= s.shapes.len() || look >= s.looks.len() || (copies >= 0 && copies.to_u64() >= s.copies.len()) { fail soft_damaged() }
+    if (bones >= 0 && bones.to_u64() + bones_here > bone_count) || (weights >= 0 && weights.to_u64() + morphs > weight_count) { fail soft_damaged() }
+    let box = soft_nowhere()
+    let body = s.shapes[shape]
+    let skinned = bones >= 0 && body.bones > 0
+    if skinned {
+        let boxes = soft_bone_boxes(body, bones_here)
+        for i in 0..boxes.len() { box = soft_grown(box, boxes[i], pose_in(pose, soft_pose(p.b, m.bones + (bones.to_u64() + i) * 48))) }
+    } else if copies >= 0 {
+        let (n, from) = s.copies[copies.to_u64()]
+        for i in 0..n { box = soft_grown(box, body.box, pose_in(pose, soft_pose(p.b, from + i * 60))) }
+    } else { box = soft_grown(box, body.box, pose) }
+    let away = v3_dot(v3_sub(v3_times(v3_add(box.low, box.high), 0.5), m.camera), m.forward)
+    SoftMesh { shape, look, pose, cast, receive, copies, bones: if skinned { bones } else { -1 }, bone_count: bones_here, weights, morphs, blended: s.looks[look].blended, turned: v3_dot(v3_cross(pose.x, pose.y), pose.z) < 0.0, away, box }
+}
+
+priv fn soft_moment(mut p: SoftIn, s: SoftScene) -> SoftMoment fails { SceneError } {
+    let view: [f32; 16] = [0.0f32; 16]
+    for i in 0u64..16 { view[i] = soft_num(mut p)? }
+    let (camera, forward) = (soft_v3(soft_point(mut p)?), soft_v3(soft_point(mut p)?))
+    let (flat, scale, focus, blur) = (soft_num(mut p)? > 0.0f32, soft_num(mut p)?, soft_num(mut p)?, soft_num(mut p)?)
+    let (env, env_power, env_turn) = (soft_count(mut p)?, soft_num(mut p)?, soft_num(mut p)?)
+    let (studio, env_map): (Vec<f32>, u64) = ([], 0)
+    if env == 1 {
+        for _i in 0u64..9 { studio.push(soft_num(mut p)?) }
+        let boxes = soft_count(mut p)?
+        if boxes > 8 { fail SceneError { message: "A studio can have 8 softboxes" } }
+        for _i in 0..boxes {
+            let b: [f32; 8] = [0.0f32; 8]
+            for k in 0u64..8 { b[k] = soft_num(mut p)? }
+            for k in [0u64, 1, 2, 3, 5, 6, 7, 4] { studio.push(b[k]) }
+        }
+    }
+    if env == 2 { env_map = soft_count(mut p)?; if env_map >= s.sheets.len() { fail SceneError { message: "The panorama of a 3D scene is missing" } } }
+    let (ground, ground_look) = (soft_count(mut p)?, soft_point(mut p)?)
+    let (fog, fog_color, fog_from, fog_to) = (soft_count(mut p)?, soft_point(mut p)?, soft_num(mut p)?, soft_num(mut p)?)
+    let (mirror, mirror_at, mirror_way, mirror_scale) = (soft_count(mut p)? != 0, soft_v3(soft_point(mut p)?), soft_v3(soft_point(mut p)?), soft_num(mut p)?)
+    let (ambient, above, below) = (soft_point(mut p)?, soft_point(mut p)?, soft_point(mut p)?)
+    let m = SoftMoment {
+        view, camera, forward, flat, scale, focus, blur, env, env_power, env_turn, studio, env_map, ground, ground_look, fog, fog_color, fog_from, fog_to,
+        mirror, mirror_at, mirror_way, mirror_scale, ambient, above, below, lamps: [], casters: [], bones: 0, weights: 0, meshes: [], dots: [],
+    }
+    let lamps = soft_count(mut p)?
+    if lamps > 16 { fail SceneError { message: "A 3D scene can have 16 lights besides ambient ones" } }
+    for _i in 0..lamps {
+        let (kind, color, at, way) = (soft_count(mut p)?, soft_point(mut p)?, soft_point(mut p)?, soft_point(mut p)?)
+        let (far, fade, outer, inner) = (soft_num(mut p)?, soft_num(mut p)?, soft_num(mut p)?, soft_num(mut p)?)
+        let (there, size, soft, strength, bias, own, low, high) = (soft_num(mut p)? > 0.0f32, soft_num(mut p)?, soft_num(mut p)?, soft_num(mut p)?, soft_num(mut p)?, soft_num(mut p)? > 0.0f32, soft_v3(soft_point(mut p)?), soft_v3(soft_point(mut p)?))
+        let shadow = if there && m.casters.len() < 2 { m.casters.len().to_i64() } else { -1 }
+        if shadow >= 0 { m.casters.push(SoftCaster { way: soft_v3(way), size, soft, strength, bias, own, box: SoftBox { low, high } }) }
+        m.lamps.push(SoftLamp { kind, color, at, way, far, fade, outer, inner, shadow })
+    }
+    let bone_count = soft_count(mut p)?
+    m.bones = soft_skip(mut p, bone_count * 12)?
+    let weight_count = soft_count(mut p)?
+    m.weights = soft_skip(mut p, weight_count)?
+    for _i in 0..soft_count(mut p)? { let mesh = soft_mesh(mut p, s, m, bone_count, weight_count)?; m.meshes.push(mesh) }
+    for _i in 0..soft_count(mut p)? {
+        let (additive, n) = (soft_count(mut p)? != 0, soft_count(mut p)?)
+        let at = soft_skip(mut p, n * 8)?
+        let away: f64 = 0.0
+        for k in 0..n { away += v3_dot(v3_sub(soft_v3([soft_real(p.b, at + k * 32), soft_real(p.b, at + k * 32 + 4), soft_real(p.b, at + k * 32 + 8)]), m.camera), m.forward) / n.to_f64() }
+        if n > 0 { m.dots.push(SoftDots { at, n, additive, away }) }
+    }
+    m
+}

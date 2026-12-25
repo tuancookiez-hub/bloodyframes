@@ -1,0 +1,266 @@
+/// What happens to the light of a 3D picture after drawing it without a graphics card: blur away from the focus, glow around bright things,
+/// and the way to bytes. Follows the last shaders in three_shaders.h. Pictures are four floats for each pixel, rows from the bottom up.
+namespace bloodyframes
+
+/// The places to the side of a pixel that are blurred into it, along a spiral, with their distance.
+priv fn soft_spiral(most: f32) -> Vec<(i64, i64, f32)> {
+    let out: Vec<(i64, i64, f32)> = []
+    let (r, angle): (f64, f64) = (0.8, 0.0)
+    while r < most.to_f64() {
+        out.push(((angle.cos() * r).round().to_i64(), (angle.sin() * r).round().to_i64(), r.to_f32()))
+        r += (if r < 6.0 { 1.6 } else { 3.2 }) / r
+        angle += 2.399963
+    }
+    out
+}
+
+/// Blurs what is not `focus` metres away. `keys` is one over the distance of each pixel, `blur` the radius in pixels of things very far away.
+priv fn soft_focus(mut frame: [f32], keys: [f32], w: u64, h: u64, focus: f32, blur: f32) {
+    let most = std.f32.min(blur * 1.6f32, 40.0f32)
+    let spiral = soft_spiral(most)
+    // The largest blur in every tile of 16 pixels, then the largest that reaches into it.
+    let (tw, th) = ((w + 15) / 16, (h + 15) / 16)
+    let tiles = Vec.filled<f32>(tw * th, 0.0f32)
+    for ty in 0..th {
+        for tx in 0..tw {
+            let (a, b) = (0.0f32, 1e30f32)
+            for y in ty * 16..std.num.min<u64>(ty * 16 + 16, h) { for x in tx * 16..std.num.min<u64>(tx * 16 + 16, w) { let k = keys[y * w + x]; a = std.f32.max(a, k); b = std.f32.min(b, k) } }
+            tiles[ty * tw + tx] = std.f32.max(soft_blur(a, focus, blur, most), soft_blur(b, focus, blur, most))
+        }
+    }
+    let reach = (most / 16.0f32).ceil().to_u64()
+    // The picture as it was, with room around it where the edges repeat: only the rows that are near, one plane for each colour and the
+    // nearness. Row `y` of the picture is `y + edge - first` here. When there is no more room, the rows still needed move to the top.
+    let edge = most.ceil().to_u64() + 1
+    let (wide, room) = (w + edge * 2 + 8, (edge * 2 + 16) * 2)
+    let size = wide * room
+    let copy = Vec.filled<f32>(size * 5, 0.0f32)
+    let whole = copy.len()
+    let (first, next): (u64, u64) = (0, 0)
+    for ty in 0..th {
+        let (top, end) = (ty * 16, std.num.min<u64>(ty * 16 + 16, h))
+        while next < end + edge * 2 {
+            if next - first == room { soft_moved_up(mut copy.slice_mut(0, whole), wide, top - first, room); first = top }
+            soft_padded(mut copy.slice_mut(0, whole), frame, keys, w, std.num.min<u64>(std.num.max<u64>(next, edge) - edge, h - 1), edge, wide, next - first)
+            next += 1
+        }
+        for tx in 0..tw {
+            let largest = 0.0f32
+            for y in std.num.max<u64>(ty, reach) - reach..std.num.min<u64>(ty + reach + 1, th) { for x in std.num.max<u64>(tx, reach) - reach..std.num.min<u64>(tx + reach + 1, tw) { largest = std.f32.max(largest, tiles[y * tw + x]) } }
+            if largest < 0.5f32 { continue }
+            let n = { let k: u64 = 0; while k < spiral.len() && spiral[k].2 < largest { k += 1 }; k }
+            for y in top..end { soft_gather(mut frame, copy.view_of(), size, (y + edge - first) * wide + edge, y * w, tx * 16, std.num.min<u64>(tx * 16 + 16, w), spiral.view_of()[0..n], wide, focus, blur, most) }
+        }
+    }
+}
+@inline(always) priv fn soft_blur(k: f32, focus: f32, blur: f32, most: f32) -> f32 { std.f32.min(blur * (1.0f32 - focus * k).abs(), most) }
+
+/// Moves the rows from `from` on to the top, in all five planes.
+priv fn soft_moved_up(mut copy: [f32], wide: u64, from: u64, room: u64) {
+    let size = wide * room
+    for c in 0u64..5 { copy.copy_within(c * size, c * size + from * wide, size - from * wide) }
+}
+/// Writes row `y` of the picture to row `to` of the planes.
+@overflow(wrap) priv fn soft_padded(mut copy: [f32], frame: [f32], keys: [f32], w: u64, y: u64, edge: u64, wide: u64, to: u64) {
+    let (size, at) = (copy.len / 5, to * wide)
+    for x in 0..w {
+        let (from, i) = ((y * w + x) * 4, at + edge + x)
+        for c in 0u64..4 { copy[c * size + i] = frame[from + c] }
+        copy[size * 4 + i] = keys[y * w + x]
+    }
+    for c in 0u64..5 {
+        let (left, right) = (copy[c * size + at + edge], copy[c * size + at + edge + w - 1])
+        for x in 0..edge { copy[c * size + at + x] = left }
+        for x in edge + w..wide { copy[c * size + at + x] = right }
+    }
+}
+
+/// The pixels `from` to `to` of a row. A sample counts when its own blur reaches the pixel; one that lies behind blurs only a little into a
+/// sharp one.
+@overflow(wrap) priv fn soft_gather(mut frame: [f32], copy: [f32], size: u64, at: u64, row: u64, from: u64, to: u64, spiral: [(i64, i64, f32)], wide: u64, focus: f32, blur: f32, most: f32) {
+    let (zero, one) = (v8(0.0f32), v8(1.0f32))
+    let x = from
+    while x < to {
+        let own = std.simd.f32x8.load_slice(copy, size * 4 + at + x)
+        let twice = v8_min(v8(blur) * v8_abs(one - v8(focus) * own), v8(most)) * v8(2.0f32)
+        let (r, g, b, a) = (std.simd.f32x8.load_slice(copy, at + x), std.simd.f32x8.load_slice(copy, size + at + x), std.simd.f32x8.load_slice(copy, size * 2 + at + x), std.simd.f32x8.load_slice(copy, size * 3 + at + x))
+        let count = 1.0f32
+        for s in spiral {
+            let place = (at.to_i64() + x.to_i64() + s.1 * wide.to_i64() + s.0).to_u64()
+            let key = std.simd.f32x8.load_slice(copy, size * 4 + place)
+            let reach = v8_min(v8(blur) * v8_abs(one - v8(focus) * key), v8(most))
+            reach = v8_pick(key < own, v8_min(reach, twice), reach)
+            let m = v8_min(v8_max(reach - v8(s.2 - 0.5f32), zero), one)
+            // The sample, or as much of the mean until here.
+            let k = (one - m) * v8(1.0f32 / count) + one
+            r = v8_mad(r, k, std.simd.f32x8.load_slice(copy, place) * m)
+            g = v8_mad(g, k, std.simd.f32x8.load_slice(copy, size + place) * m)
+            b = v8_mad(b, k, std.simd.f32x8.load_slice(copy, size * 2 + place) * m)
+            a = v8_mad(a, k, std.simd.f32x8.load_slice(copy, size * 3 + place) * m)
+            count += 1.0f32
+        }
+        let k = v8(1.0f32 / count)
+        let c = soft_colors(Four8 { r: r * k, g: g * k, b: b * k, a: a * k })
+        for i in 0..std.num.min<u64>(to - x, 8) { std.simd.f32x4.store_slice(c[i], mut frame, (row + x + i) * 4) }
+        x += 8
+    }
+}
+
+/// Neighbours that count for every pixel of a picture that is made from one of another size, and how much. `many` of each four count.
+priv struct SoftTaps { at: Vec<u64>, share: Vec<f32>, many: u64 }
+/// `taps` are places to the side and their shares, at most three, not more than two pixels apart.
+priv fn soft_taps(to: u64, from: u64, taps: Vec<(f64, f64)>) -> SoftTaps {
+    let out = SoftTaps { at: [], share: [], many: 2 }
+    for i in 0..to {
+        let middle = (i.to_f64() + 0.5) / to.to_f64() * from.to_f64() - 0.5
+        let first = (middle + taps[0].0).floor()
+        let shares: [f64; 4] = [0.0f64; 4]
+        for (side, share) in taps {
+            let at = middle + side - first
+            let k = at.floor().to_u64()
+            shares[k] += share * (1.0 - (at - at.floor()))
+            if k < 3 { shares[k + 1] += share * (at - at.floor()) }
+        }
+        if shares[2] != 0.0 || shares[3] != 0.0 { out.many = 4 }
+        for k in 0u64..4 { out.at.push(std.num.clamp<i64>(first.to_i64() + k.to_i64(), 0, from.to_i64() - 1).to_u64()); out.share.push(shares[k].to_f32()) }
+    }
+    out
+}
+
+/// A picture that gets another size row by row. The last four rows of the old one that were needed are kept, already in the new width.
+priv struct SoftResize { across: SoftTaps, down: SoftTaps, w: u64, from: u64, rows: Vec<f32>, owner: [u64; 4] }
+priv fn soft_resize(w: u64, h: u64, to_w: u64, to_h: u64, taps: Vec<(f64, f64)>) -> SoftResize {
+    SoftResize { across: soft_taps(to_w, w, taps), down: soft_taps(to_h, h, taps), w: to_w, from: w, rows: Vec.filled(to_w * 16, 0.0f32), owner: [NOWHERE; 4] }
+}
+/// Adds row `y` of the new picture to `out`, `power` of it.
+@overflow(wrap) priv fn soft_resized(mut s: SoftResize, src: [f32], y: u64, mut out: [f32], power: f32) {
+    for k in y * 4..y * 4 + s.down.many {
+        let r = s.down.at[k]
+        if s.owner[r % 4] != r {
+            s.owner[r % 4] = r
+            let to = r % 4 * s.w * 4
+            soft_squeeze(mut s.rows.slice_mut(to, to + s.w * 4), src[r * s.from * 4..(r + 1) * s.from * 4], s.across.at.view_of(), s.across.share.view_of(), s.across.many)
+        }
+        let from = r % 4 * s.w * 4
+        soft_more(mut out, s.rows.view_of()[from..from + s.w * 4], s.down.share[k] * power)
+    }
+}
+@overflow(wrap) priv fn soft_squeeze(mut out: [f32], row: [f32], at: [u64], share: [f32], many: u64) {
+    for x in 0..out.len / 4 {
+        let k = x * 4
+        let sum = std.simd.f32x4.fma(std.simd.f32x4.load_slice(row, at[k] * 4), std.simd.f32x4.splat(share[k]), std.simd.f32x4.load_slice(row, at[k + 1] * 4) * std.simd.f32x4.splat(share[k + 1]))
+        if many > 2 { sum = std.simd.f32x4.fma(std.simd.f32x4.load_slice(row, at[k + 2] * 4), std.simd.f32x4.splat(share[k + 2]), std.simd.f32x4.fma(std.simd.f32x4.load_slice(row, at[k + 3] * 4), std.simd.f32x4.splat(share[k + 3]), sum)) }
+        std.simd.f32x4.store_slice(sum, mut out, x * 4)
+    }
+}
+/// Adds `k` times `b` to `a`.
+priv fn soft_more(mut a: [f32], b: [f32], k: f32) {
+    let (n, many) = (a.len / 8, v8(k))
+    for i in 0..n { std.simd.f32x8.store_slice(v8_mad(std.simd.f32x8.load_slice(b, i * 8), many, std.simd.f32x8.load_slice(a, i * 8)), mut a, i * 8) }
+    for i in n * 8..a.len { a[i] += b[i] * k }
+}
+
+/// How often a picture is halved.
+priv fn soft_levels(w: u64, h: u64) -> u64 { let (n, a, b): (u64, u64, u64) = (1, w, h); while n < 6 && a > 8 && b > 8 { a /= 2; b /= 2; n += 1 }; n }
+
+/// The glow of a picture at half its size. `bloom` is strength, radius and threshold.
+priv fn soft_glow(frame: [f32], w: u64, h: u64, bloom: [f32; 3]) -> (Vec<f32>, u64, u64) {
+    let (gw, gh) = (std.num.max<u64>(w / 2, 1), std.num.max<u64>(h / 2, 1))
+    let sizes: Vec<(u64, u64)> = [(gw, gh)]
+    let first = Vec.filled<f32>(gw * gh * 4, 0.0f32)
+    let half = soft_resize(w, h, gw, gh, [(-0.5, 0.5), (0.5, 0.5)])
+    for y in 0..gh { let row = y * gw * 4; soft_resized(mut half, frame, y, mut first.slice_mut(row, row + gw * 4), 1.0f32); soft_bright(mut first.slice_mut(row, row + gw * 4), std.f32.max(bloom[2], 0.0f32)) }
+    let levels: Vec<Vec<f32>> = [move first]
+    for i in 1..soft_levels(gw, gh) {
+        let (a, b) = sizes[i - 1]
+        let (c, d) = (std.num.max<u64>(a / 2, 1), std.num.max<u64>(b / 2, 1))
+        let next = Vec.filled<f32>(c * d * 4, 0.0f32)
+        let down = soft_resize(a, b, c, d, [(-1.0, 0.5), (1.0, 0.5)])
+        for y in 0..d { soft_resized(mut down, levels[i - 1].view_of(), y, mut next.slice_mut(y * c * 4, (y + 1) * c * 4), 1.0f32) }
+        sizes.push((c, d))
+        levels.push(move next)
+    }
+    let shares: [f32; 5] = [0.8f32, 0.6, 0.4, 0.2, 0.1]
+    while levels.len() > 1 {
+        let i = levels.len() - 1
+        let small = levels.pop() ?? []
+        let ((a, b), (c, d)) = (sizes[i], sizes[i - 1])
+        let power = std.f32.max(shares[i - 1] + (1.2f32 - 2.0f32 * shares[i - 1]) * bloom[1], 0.0f32)
+        let up = soft_resize(a, b, c, d, [(-1.0, 0.25), (0.0, 0.5), (1.0, 0.25)])
+        for y in 0..d { soft_resized(mut up, small.view_of(), y, mut levels[i - 1].slice_mut(y * c * 4, (y + 1) * c * 4), power) }
+    }
+    (levels.pop() ?? [], gw, gh)
+}
+/// Keeps what is brighter than `threshold`, with a soft start.
+priv fn soft_bright(mut row: [f32], threshold: f32) {
+    let knee = threshold * 0.5f32 + 1e-4f32
+    for x in 0..row.len / 4 {
+        let c = std.simd.f32x4.load_slice(row, x * 4)
+        let most = std.f32.max(std.simd.f32x4.lane(c, 0), std.f32.max(std.simd.f32x4.lane(c, 1), std.simd.f32x4.lane(c, 2)))
+        let soft = std.f32.clamp(most - threshold + knee, 0.0f32, 2.0f32 * knee)
+        let k = std.f32.max(std.f32.max(soft * soft / (4.0f32 * knee), most - threshold) / std.f32.max(most, 1e-4f32), 0.0f32)
+        std.simd.f32x4.store_slice(c * std.simd.f32x4.from_array([k, k, k, 0.0f32]), mut row, x * 4)
+    }
+}
+
+priv fn soft_aces(c: Three8) -> Three8 {
+    let k = v8(1.0f32 / 0.6f32)
+    let (r, g, b) = (c.x * k, c.y * k, c.z * k)
+    let v = Three8 { x: soft_three_of(r, g, b, 0.59719f32, 0.35458f32, 0.04823f32), y: soft_three_of(r, g, b, 0.07600f32, 0.90834f32, 0.01566f32), z: soft_three_of(r, g, b, 0.02840f32, 0.13383f32, 0.83777f32) }
+    let (x, y, z) = (soft_curve(v.x), soft_curve(v.y), soft_curve(v.z))
+    Three8 { x: soft_three_of(x, y, z, 1.60475f32, -0.53108f32, -0.07367f32), y: soft_three_of(x, y, z, -0.10208f32, 1.10813f32, -0.00605f32), z: soft_three_of(x, y, z, -0.00327f32, -0.07276f32, 1.07602f32) }
+}
+@inline(always) priv fn soft_three_of(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, x: f32, y: f32, z: f32) -> simd<f32, 8> { v8_mad(a, v8(x), v8_mad(b, v8(y), c * v8(z))) }
+@inline(always) priv fn soft_curve(v: simd<f32, 8>) -> simd<f32, 8> { v8_mad(v, v + v8(0.0245786f32), v8(-0.000090537f32)) / v8_mad(v, v8_mad(v8(0.983729f32), v, v8(0.432951f32)), v8(0.238081f32)) }
+
+priv fn soft_neutral(c: Three8) -> Three8 {
+    let (least, one) = (v8_min(c.x, v8_min(c.y, c.z)), v8(1.0f32))
+    let less = v8_pick(least < v8(0.08f32), least - v8(6.25f32) * least * least, v8(0.04f32))
+    let d = Three8 { x: c.x - less, y: c.y - less, z: c.z - less }
+    let most = v8_max(d.x, v8_max(d.y, d.z))
+    let high = most >= v8(0.76f32)
+    let new = one - v8(0.0576f32) / v8_max(most + v8(0.24f32 - 0.76f32), v8(1e-6f32))
+    let k = new / v8_max(most, v8(1e-6f32))
+    let t = one - one / v8_mad(v8(0.15f32), most - new, one)
+    v8_choose(high, v8_blend(v8_times(d, k), Three8 { x: new, y: new, z: new }, t), d)
+}
+/// The curve of sRGB, for numbers from 0 to 1. Above its straight part it is a polynomial of the fourth root, but for 2 millionths.
+@inline(always) priv fn soft_srgb(v: simd<f32, 8>) -> simd<f32, 8> {
+    let t = v8_root(v8_root(v))
+    let p = v8_mad(v8(-0.068146877f32), t, v8(0.28953174f32))
+    for k in [-0.57748133f32, 1.2554038f32, 0.16202644f32, -0.061340231f32] { p = v8_mad(p, t, v8(k)) }
+    v8_pick(v <= v8(0.0031308f32), v * v8(12.92f32), p)
+}
+
+/// Exposure, tones and sRGB for a row, then bytes multiplied by alpha, with a little pattern against bands. `y` counts from the top.
+@overflow(wrap) priv fn soft_finish(row: [f32], mut out: [u8], y: u64, exposure: f32, tone: u64) {
+    let (zero, one) = (v8(0.0f32), v8(1.0f32))
+    let pattern: [f32; 8] = [0.0f32; 8]
+    for x in 0u64..8 {
+        let fine = 2 * ((x & 1) ^ (y & 1)) + (y & 1)
+        let coarse = 2 * (((x >> 1u32) & 1) ^ ((y >> 1u32) & 1)) + ((y >> 1u32) & 1)
+        pattern[x] = (((4 * fine + coarse).to_f32() + 0.5f32) / 16.0f32 - 0.5f32) / 255.0f32
+    }
+    let dots = std.simd.f32x8.from_array(pattern)
+    let n = out.len / 4
+    for block in 0..(n + 7) / 8 {
+        let c: [simd<f32, 4>; 8] = [std.simd.f32x4.splat(0.0f32); 8]
+        let count = std.num.min<u64>(n - block * 8, 8)
+        for k in 0..count { c[k] = std.simd.f32x4.load_slice(row, (block * 8 + k) * 4) }
+        let v = v8_fours(c)
+        let light = v8(exposure)
+        let (r, g, b) = (v8_max(v.r, zero) * light, v8_max(v.g, zero) * light, v8_max(v.b, zero) * light)
+        // Light without a surface behind it becomes partly solid.
+        let a = v8_min(v8_max(v.a, v8_min(v8_max(r, v8_max(g, b)), one)), one)
+        let solid = v8_floor(v8_mad(a, v8(255.0f32), v8(0.5f32)))
+        if !(solid > zero).any() { continue }
+        let k = one / v8_max(a, v8(1e-9f32))
+        let m = Three8 { x: r * k, y: g * k, z: b * k }
+        if tone == 1 { m = soft_aces(m) } else if tone == 2 { m = soft_neutral(m) }
+        let byte = std.simd.u32x8.splat(8u32)
+        let px = v8_whole(solid)
+        for part in [m.z, m.y, m.x] { let s = v8_held((soft_srgb(v8_held(part, 0.0f32, 1.0f32)) + dots) * solid, 0.0f32, 255.0f32); px = (px << byte) | v8_whole(v8_floor(v8_min(s, solid) + v8(0.5f32))) }
+        let bytes = std.simd.u32x8.to_array(std.simd.u32x8.select(a > zero, px, std.simd.u32x8.splat(0u32)))
+        for i in 0..count { std.bytes.store_u32_le_slice(mut out, (block * 8 + i) * 4, bytes[i]) }
+    }
+}

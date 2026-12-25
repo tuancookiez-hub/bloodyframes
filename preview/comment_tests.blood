@@ -1,0 +1,43 @@
+/// Comments as the window hands them over.
+namespace bloodyframes
+
+test "a comment is read with the film it was made on" {
+    let given = "1920 1080 30 450 345 960 270 2 2\n0 360 Evening light\n330 450 The end\nline 1.5 2.0 30.9 40.0 50.0 60.0\nbox 100.0 200.0 50.0 80.0\nMove this\n\nbox 1 2 3 4"
+    let (c, info, times) = comment_read(7, given)
+    assert c.id == 7 && c.frame == 345 && c.anchor == (960, 270)
+    assert info.width == 1920 && info.height == 1080 && info.fps == 30 && info.frames == 450
+    assert times.scenes.len() == 2 && times.scenes[0].name == "Evening light" && times.scenes[1].start == 330 && times.scenes[1].end == 450
+    // Only as many marks as the first line says: words that look like one are words.
+    assert c.marks.len() == 2 && !c.marks[0].boxed && c.marks[0].points == [(1, 2), (30, 40), (50, 60)]
+    assert c.marks[1].boxed && review_bounds(c.marks[1]) == (50, 80, 50, 120)
+    assert c.text == "Move this\n\nbox 1 2 3 4"
+}
+
+test "line ends of Windows become plain ones, and words can be missing" {
+    let (c, _info, times) = comment_read(1, "100 50 25 10 3 5 6 0 0\nfirst\r\nsecond")
+    assert c.text == "first\nsecond" && c.marks.len() == 0 && times.scenes.len() == 0
+    let (drawn, _i, _t) = comment_read(2, "100 50 25 10 3 5 6 0 1\nline 1 2 3 4\n")
+    assert drawn.text == "" && drawn.marks.len() == 1
+}
+
+test "less than was promised is no crash" {
+    for given in ["", "100 50", "100 50 0 10 3 5 6 9 9\nbox 1", "x y z\n\n"] {
+        let (c, info, times) = comment_read(1, given)
+        assert info.fps > 0 && c.marks.len() == 0
+        assert std.json.Value.parse(review_json(c, "film", info, times))?.get_view("event") is .Some(_)
+    }
+}
+
+test "comments are told in words only on a terminal, and in colour only when it is wanted" {
+    let words: Vec<str> = []
+    let json: Vec<str> = ["--json"]
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TEMP", "C:\\Temp")
+        assert review_voice(Args.parse(words)?, false).json
+        let v = review_voice(Args.parse(words)?, true)
+        assert !v.json && v.color && v.folder == "C:/Temp/bloodyframes-review"
+        assert review_voice(Args.parse(json)?, true).json
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        assert !review_voice(Args.parse(words)?, true).color
+    }
+}

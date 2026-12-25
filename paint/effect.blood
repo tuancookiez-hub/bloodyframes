@@ -302,12 +302,12 @@ priv fn run_step(mut p: Painter, st: Step, source: Pixels, done: Vec<Pixels>, he
             let src = read_input(source, done, st.a, st.linear)
             let map = read_input(source, done, st.b, st.linear_b)
             let out = Vec.filled<u8>(w * h * 4, 0u8)
+            let (right, below) = (displaced(x), displaced(y))
             for py in 0..h {
                 for px in 0..w {
                     let (r, g, b, a) = straight(std.bytes.load_u32_le(map, (py * w + px) * 4))
                     let pick = [r, g, b, a]
-                    let sx = std.f64.floor(px.to_f64() + 0.5 + x * (pick[across.to_u64()].to_f64() / 255.0 - 0.5)).to_i64()
-                    let sy = std.f64.floor(py.to_f64() + 0.5 + y * (pick[down.to_u64()].to_f64() / 255.0 - 0.5)).to_i64()
+                    let (sx, sy) = (px.to_i64() + right[pick[across.to_u64()].to_u64()], py.to_i64() + below[pick[down.to_u64()].to_u64()])
                     if sx >= 0 && sy >= 0 && sx < w.to_i64() && sy < h.to_i64() { out.put_u32_le((py * w + px) * 4, std.bytes.load_u32_le(src, (sy.to_u64() * w + sx.to_u64()) * 4)) }
                 }
             }
@@ -320,6 +320,11 @@ priv fn run_step(mut p: Painter, st: Step, source: Pixels, done: Vec<Pixels>, he
             move s.canvas.pixels
         }
     }
+}
+
+/// How many pixels away a pixel is taken from, for each value of the channel that displaces it. A tie always goes the same way.
+priv fn displaced(scale: f64) -> Vec<i64> {
+    [std.f64.floor(std.f64.clamp(scale * (v.to_f64() / 255.0 - 0.5), -1.0e9, 1.0e9) + 0.5 + 1.0e-9).to_i64() for v in 0u64..256]
 }
 
 /// Slides a picture; a shift between pixels blends neighbours.

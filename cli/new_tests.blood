@@ -1,0 +1,28 @@
+namespace bloodyframes
+
+test "a new film has the size, the frame rate and the title that were asked for" {
+    for template in ["simple", "story"] {
+        let files = new_files(template, 1080, 1920, 60, "Say \"$$5\" \\")
+        let text = std.bytes.to_str(files[0].1) ?? ""
+        assert files[0].0 == "scene.blood" && text.contains("width: 1080, height: 1920, fps: 60")
+        assert text.count("\"Say \\\"$$$$5\\\" \\\\\"") == 1 && !text.contains("Hello, video")
+    }
+    assert new_size("1080x1920")? == (1080, 1920)
+    for wrong in ["1080", "0x10", "101x100", "axb", ""] { assert (new_size(wrong) ?? (0, 0)) == (0, 0) }
+}
+
+test "the words of the second starter can be read, and its music has the length of the film" {
+    let track = read_captions(STORY_WORDS, "words.json", usual_grouping(), false)?
+    assert track.cues.len() == 3
+    assert starter_music(10).len() == 44 + 10 * MUSIC_RATE * 4
+}
+
+test "captions that are written out are read again as they were" {
+    let source = "[{\"text\":\"Oh\",\"start\":0.5,\"end\":0.7},{\"text\":\",\",\"start\":0.7,\"end\":0.8,\"space_before\":false},{\"text\":\"well\",\"start\":0.9,\"end\":1.25,\"id\":\"w\",\"metadata\":{\"a\":1}}]"
+    let track = read_captions(source, "", usual_grouping(), false)?
+    for wide in [true, false] {
+        let again = read_captions(captions_json(track, wide), "", usual_grouping(), false)?
+        assert std.json.encode(again) == std.json.encode(track)
+    }
+    assert caption_phrase(track.cues[0]) == "Oh, well"
+}

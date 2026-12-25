@@ -1,0 +1,288 @@
+/// From shapes to triangles on the screen, for drawing without a graphics card: points are moved by morphs, bones and the place of their
+/// mesh, and seen by the camera. Triangles that face away or lie outside are left out, and every tile gets a list of those that touch it.
+namespace bloodyframes
+
+/// The bytes of a point, 16 floats: where it is from the camera and u, its normal and v, its colour, then x and y on the screen, how near
+/// it is (larger is nearer) and how far behind the nearest plane that can be seen. y grows upwards, as in OpenGL.
+priv const SOFT_POINT: u64 = 64
+/// Where the last four of these begin.
+priv const SOFT_SEEN_AT: u64 = 48
+/// The width and height of a tile.
+priv const SOFT_TILE: u64 = 32
+/// The material of a round dot. Its point says: x and y on the screen, radius, whether its light is added; the colour; and nearness.
+priv const SOFT_DOT: u32 = 0xFFFF_FFFF
+
+/// Who looks: the camera, or the camera in the mirror. What is in front of the mirror has a dot product above 0 with `plane`.
+priv struct SoftEye {
+    view: [f32; 16], camera: V3, forward: V3, flat: bool, mirrored: bool, plane: [f32; 4], wide: u64, high: u64,
+    /// Where in a pixel the samples lie: `samples` places out of `grid` by `grid` even steps, no two in one column or row.
+    samples: u64, grid: u64, across: [f32; 8], up: [f32; 8],
+    /// How near the farthest thing is that is seen.
+    least: f32,
+}
+
+/// Triangles in the order they are drawn, each as the bytes of its three points and its material, and the tiles it reaches: first and last
+/// column and row, a byte each. Those before `solid` hide what is behind them.
+priv struct SoftSeen { points: Vec<u8>, tris: Vec<u32>, reach: Vec<u32>, solid: u64 }
+
+/// Points and normals of a mesh after morphs and bones, or nothing when it has neither. The normals begin 4 bytes after the last point.
+priv fn soft_moved(s: SoftShape, m: SoftMesh, spec: [u8], now: SoftMoment) -> Vec<u8> {
+    let morphs = if m.weights < 0 { 0 } else { std.num.min<u64>(std.num.min<u64>(m.morphs, s.morphs), 64) }
+    if morphs == 0 && m.bones < 0 { return [] }
+    let out = Vec.filled<u8>(s.points * 24 + 8, 0u8)
+    let n = out.len()
+    soft_move(mut out.slice_mut(0, n), s, m, spec, now.weights + std.num.max<i64>(m.weights, 0).to_u64() * 4, morphs, now.bones + std.num.max<i64>(m.bones, 0).to_u64() * 48)
+    out
+}
+priv fn soft_move(mut out: [u8], s: SoftShape, m: SoftMesh, spec: [u8], weights: u64, morphs: u64, bones: u64) {
+    let zero = std.simd.f32x4.splat(0.0f32)
+    for i in 0..s.points {
+        let (p, n) = (std.simd.f32x4.load(s.b, SHAPE_AT + i * 12), std.simd.f32x4.load(s.b, s.normals + i * 12))
+        for k in 0..morphs {
+            let (at, w) = (s.moves + (k * s.points + i) * 24, std.simd.f32x4.splat(soft_real(spec, weights + k * 4)))
+            p = std.simd.f32x4.fma(std.simd.f32x4.load(s.b, at), w, p)
+            n = std.simd.f32x4.fma(std.simd.f32x4.load(s.b, at + 12), w, n)
+        }
+        if m.bones >= 0 {
+            let (x, y, z, t) = (zero, zero, zero, zero)
+            for k in 0u64..4 {
+                let (bone, pull) = (soft_whole(s.b, s.bones + (i * 4 + k) * 4), std.simd.f32x4.splat(soft_real(s.b, s.pulls + (i * 4 + k) * 4)))
+                if bone >= m.bone_count { continue }
+                let at = bones + bone * 48
+                x = std.simd.f32x4.fma(std.simd.f32x4.load(spec, at), pull, x)
+                y = std.simd.f32x4.fma(std.simd.f32x4.load(spec, at + 12), pull, y)
+                z = std.simd.f32x4.fma(std.simd.f32x4.load(spec, at + 24), pull, z)
+                t = std.simd.f32x4.fma(std.simd.f32x4.load(spec, at + 36), pull, t)
+            }
+            p = soft_placed(x, y, z, t, p)
+            n = soft_placed(x, y, z, zero, n)
+        }
+        std.simd.f32x4.store(p, mut out, i * 12)
+        std.simd.f32x4.store(n, mut out, s.points * 12 + 4 + i * 12)
+    }
+}
+/// `x * p.x + y * p.y + z * p.z + t`
+@inline(always) priv fn soft_placed(x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, t: simd<f32, 4>, p: simd<f32, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.fma(x, std.simd.f32x4.splat(std.simd.f32x4.lane(p, 0)), std.simd.f32x4.fma(y, std.simd.f32x4.splat(std.simd.f32x4.lane(p, 1)), std.simd.f32x4.fma(z, std.simd.f32x4.splat(std.simd.f32x4.lane(p, 2)), t)))
+}
+@inline(always) priv fn soft_put(mut b: [u8], at: u64, v: simd<f32, 4>) { std.simd.f32x4.store(v, mut b, at) }
+@inline(always) priv fn soft_four(p: V3, last: f64) -> simd<f32, 4> { std.simd.f32x4.from_array([p.x.to_f32(), p.y.to_f32(), p.z.to_f32(), last.to_f32()]) }
+
+/// Normals go with the inverse transpose. Up to a length, it is made of these.
+priv fn soft_turned(m: Pose) -> Pose {
+    let side = v3_dot(m.x, v3_cross(m.y, m.z))
+    let k = if side > 0.0 { 1.0f64 } else if side < 0.0 { -1.0 } else { 0.0 }
+    Pose { x: v3_times(v3_cross(m.y, m.z), k), y: v3_times(v3_cross(m.z, m.x), k), z: v3_times(v3_cross(m.x, m.y), k), at: v3(0.0, 0.0, 0.0) }
+}
+
+/// Where a place relative to the camera is on the screen, before the division.
+priv fn soft_clip(eye: SoftEye, p: V3, whole: bool) -> [f64; 4] {
+    let out: [f64; 4] = [0.0f64; 4]
+    for i in 0u64..4 { out[i] = eye.view[i].to_f64() * p.x + eye.view[4 + i].to_f64() * p.y + eye.view[8 + i].to_f64() * p.z + (if whole { eye.view[12 + i].to_f64() } else { 0.0 }) }
+    out
+}
+priv fn soft_clip4(eye: SoftEye, p: V3, whole: bool) -> simd<f32, 4> { let c = soft_clip(eye, p, whole); std.simd.f32x4.from_array([c[0].to_f32(), c[1].to_f32(), c[2].to_f32(), c[3].to_f32()]) }
+
+/// Whether all of a box is beyond the same edge of what the camera sees.
+priv fn soft_unseen(eye: SoftEye, b: SoftBox, m: Pose) -> bool {
+    let out: [u64; 6] = [0u64; 6]
+    for i in 0u64..8 {
+        let c = soft_clip(eye, pose_point(m, soft_corner(b, i)), true)
+        for k in 0u64..3 { if c[k] < -c[3] { out[k * 2] += 1 }; if c[k] > c[3] { out[k * 2 + 1] += 1 } }
+    }
+    for n in out { if n == 8 { return true } }
+    false
+}
+
+@inline(always) priv fn soft_screen(eye: SoftEye, c: [f32; 4]) -> simd<f32, 4> {
+    let k = if eye.flat { 1.0f32 } else { 1.0f32 / c[3] }
+    std.simd.f32x4.from_array([(c[0] * k * 0.5f32 + 0.5f32) * eye.wide.to_f32(), (c[1] * k * 0.5f32 + 0.5f32) * eye.high.to_f32(), if eye.flat { 0.5f32 - c[2] * 0.5f32 } else { k }, c[2] + c[3]])
+}
+
+/// Writes the points of a copy. `at` and `normals` are the bytes in `b` where its points and normals begin.
+priv fn soft_see(mut out: [u8], s: SoftShape, b: [u8], at: u64, normals: u64, place: Pose, turn: Pose, tint: [f32; 3], eye: SoftEye) {
+    let (x, y, z, t) = (soft_four(place.x, 0.0), soft_four(place.y, 0.0), soft_four(place.z, 0.0), soft_four(place.at, 0.0))
+    let (cx, cy, cz, ct) = (soft_clip4(eye, place.x, false), soft_clip4(eye, place.y, false), soft_clip4(eye, place.z, false), soft_clip4(eye, place.at, true))
+    let (nx, ny, nz, none) = (soft_four(turn.x, 0.0), soft_four(turn.y, 0.0), soft_four(turn.z, 0.0), std.simd.f32x4.splat(0.0f32))
+    let color = std.simd.f32x4.from_array([tint[0], tint[1], tint[2], 1.0f32])
+    for i in 0..s.points {
+        let (p, n) = (std.simd.f32x4.load(b, at + i * 12), std.simd.f32x4.load(b, normals + i * 12))
+        let (u, v) = if s.uvs > 0 { (soft_real(s.b, s.uvs + i * 8), soft_real(s.b, s.uvs + i * 8 + 4)) } else { (0.0f32, 0.0f32) }
+        let r = std.simd.f32x4.to_array(soft_placed(x, y, z, t, p))
+        let w = std.simd.f32x4.to_array(soft_placed(nx, ny, nz, none, n))
+        let to = i * SOFT_POINT
+        std.simd.f32x4.store(std.simd.f32x4.from_array([r[0], r[1], r[2], u]), mut out, to)
+        std.simd.f32x4.store(std.simd.f32x4.from_array([w[0], w[1], w[2], v]), mut out, to + 16)
+        std.simd.f32x4.store(if s.colors > 0 { std.simd.f32x4.load(s.b, s.colors + i * 16) * color } else { color }, mut out, to + 32)
+        std.simd.f32x4.store(soft_screen(eye, std.simd.f32x4.to_array(soft_placed(cx, cy, cz, ct, p))), mut out, to + SOFT_SEEN_AT)
+    }
+}
+
+/// Adds the triangles of a mesh, `sides` of them: 1 front, 2 back, 3 both.
+priv fn soft_add(mut o: SoftSeen, scene: SoftScene, now: SoftMoment, spec: [u8], m: SoftMesh, moved: Vec<u8>, sides: u64, eye: SoftEye) {
+    let s = scene.shapes[m.shape]
+    let (b, at, normals): ([u8], u64, u64) = if moved.len() > 0 { (moved.view_of(), 0, s.points * 12 + 4) } else { (s.b, SHAPE_AT, s.normals) }
+    let outer = Pose { at: v3_sub(m.pose.at, eye.camera), ..m.pose }
+    let turn = soft_turned(m.pose)
+    let paint = (m.look * 2 + (if m.receive { 1u64 } else { 0 })).to_u32()
+    let (n, from): (u64, u64) = if m.copies >= 0 { scene.copies[m.copies.to_u64()] } else { (1, 0) }
+    for i in 0..n {
+        let inner = if m.copies >= 0 { soft_pose(spec, from + i * 60) } else { pose_still() }
+        let tint: [f32; 3] = if m.copies >= 0 { [soft_real(spec, from + i * 60 + 48), soft_real(spec, from + i * 60 + 52), soft_real(spec, from + i * 60 + 56)] } else { [1.0f32, 1.0, 1.0] }
+        let place = pose_in(outer, inner)
+        if moved.len() == 0 && soft_unseen(eye, s.box, place) { continue }
+        let base = o.points.len()
+        o.points.resize_u8(base + s.points * SOFT_POINT, 0u8)
+        soft_see(mut o.points.slice_mut(base, base + s.points * SOFT_POINT), s, b, at, normals, place, pose_in(turn, soft_turned(inner)), tint, eye)
+        // Of a see-through thing with two sides, the far one comes first.
+        if m.blended && sides == 3 { soft_faces(mut o, s, base, paint, 2, m.turned != eye.mirrored, eye); soft_faces(mut o, s, base, paint, 1, m.turned != eye.mirrored, eye) }
+        else { soft_faces(mut o, s, base, paint, sides, m.turned != eye.mirrored, eye) }
+    }
+}
+priv fn soft_faces(mut o: SoftSeen, s: SoftShape, base: u64, paint: u32, sides: u64, turned: bool, eye: SoftEye) {
+    for i in 0..s.corners / 3 {
+        let at = s.index + i * 12
+        let (a, b, c) = (base + soft_whole(s.b, at) * SOFT_POINT, base + soft_whole(s.b, at + 4) * SOFT_POINT, base + soft_whole(s.b, at + 8) * SOFT_POINT)
+        let least = std.f32.min(soft_real(o.points.view_of(), a + 60), std.f32.min(soft_real(o.points.view_of(), b + 60), soft_real(o.points.view_of(), c + 60)))
+        if least > 0.0f32 && !eye.mirrored { soft_face(mut o, a, b, c, paint, sides, turned, eye) } else { soft_cut_face(mut o, a, b, c, paint, sides, turned, eye) }
+    }
+}
+
+/// The pixels that have something between `low` and `high` on a grid of `n` places in each, or an empty range.
+@inline(always) priv fn soft_range(low: f32, high: f32, n: u64, size: u64) -> (i64, i64) {
+    let k = n.to_f32()
+    let (a, b) = ((low * k - 0.5f32).ceil(), (high * k - 0.5f32).floor())
+    if !(a <= b) { return (0, -1) }
+    (std.num.max<i64>((a / k).floor().to_i64(), 0), std.num.min<i64>((b / k).floor().to_i64(), size.to_i64() - 1))
+}
+
+@inline priv fn soft_face(mut o: SoftSeen, a: u64, b: u64, c: u64, paint: u32, sides: u64, turned: bool, eye: SoftEye) {
+    let p = o.points.view_of()
+    let (x0, y0, x1, y1, x2, y2) = (soft_real(p, a + 48), soft_real(p, a + 52), soft_real(p, b + 48), soft_real(p, b + 52), soft_real(p, c + 48), soft_real(p, c + 52))
+    let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    let around = area > 0.0f32
+    if !(area != 0.0f32) || (sides != 3 && (around != turned) != (sides == 1)) { return }
+    let (left, right) = soft_range(std.f32.min(x0, std.f32.min(x1, x2)), std.f32.max(x0, std.f32.max(x1, x2)), eye.grid, eye.wide)
+    if left > right { return }
+    let (low, high) = soft_range(std.f32.min(y0, std.f32.min(y1, y2)), std.f32.max(y0, std.f32.max(y1, y2)), eye.grid, eye.high)
+    if low > high { return }
+    // Every triangle in the list goes around in the same way.
+    o.tris.push(a.to_u32())
+    o.tris.push((if around { b } else { c }).to_u32())
+    o.tris.push((if around { c } else { b }).to_u32())
+    o.tris.push(paint)
+    o.reach.push(soft_reach(left, right, low, high))
+}
+@inline(always) @overflow(wrap) priv fn soft_reach(left: i64, right: i64, low: i64, high: i64) -> u32 {
+    let n = SOFT_TILE.to_i64()
+    (left / n).to_u32() | ((right / n).to_u32() << 8u32) | ((low / n).to_u32() << 16u32) | ((high / n).to_u32() << 24u32)
+}
+
+/// How far a point lies on the side that is seen, of the nearest plane or of the mirror.
+priv fn soft_side(p: [u8], at: u64, eye: SoftEye, mirror: bool) -> f32 {
+    if !mirror { return soft_real(p, at + 60) }
+    soft_real(p, at) * eye.plane[0] + soft_real(p, at + 4) * eye.plane[1] + soft_real(p, at + 8) * eye.plane[2] + eye.plane[3]
+}
+/// Cuts off what lies on the wrong side, and gives the corners that are left. New points are added to the list.
+priv fn soft_cut(mut o: SoftSeen, ring: Vec<u64>, eye: SoftEye, mirror: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+        let (s, t) = (soft_side(o.points.view_of(), a, eye, mirror), soft_side(o.points.view_of(), b, eye, mirror))
+        if s >= 0.0f32 { out.push(a) }
+        if (s >= 0.0f32) == (t >= 0.0f32) { continue }
+        let k = std.simd.f32x4.splat(s / (s - t))
+        let to = o.points.len()
+        o.points.resize_u8(to + SOFT_POINT, 0u8)
+        for part in 0u64..3 {
+            let (p, q) = (std.simd.f32x4.load(o.points.view_of(), a + part * 16), std.simd.f32x4.load(o.points.view_of(), b + part * 16))
+            soft_put(mut o.points.slice_mut(to, to + SOFT_POINT), part * 16, std.simd.f32x4.fma(q - p, k, p))
+        }
+        let p = o.points.view_of()
+        let c = soft_clip4(eye, soft_v3([soft_real(p, to), soft_real(p, to + 4), soft_real(p, to + 8)]), true)
+        soft_put(mut o.points.slice_mut(to, to + SOFT_POINT), SOFT_SEEN_AT, soft_screen(eye, std.simd.f32x4.to_array(c)))
+        out.push(to)
+    }
+    out
+}
+@inline(never) priv fn soft_cut_face(mut o: SoftSeen, a: u64, b: u64, c: u64, paint: u32, sides: u64, turned: bool, eye: SoftEye) {
+    let ring: Vec<u64> = [a, b, c]
+    let p = o.points.view_of()
+    let (near, inside): (u64, u64) = (0, 0)
+    for at in ring { if soft_side(p, at, eye, false) > 0.0f32 { near += 1 }; if !eye.mirrored || soft_side(p, at, eye, true) >= 0.0f32 { inside += 1 } }
+    if near == 0 || inside == 0 { return }
+    if inside < 3 { ring = soft_cut(mut o, ring, eye, true) }
+    if near < 3 { ring = soft_cut(mut o, ring, eye, false) }
+    if ring.len() < 3 { return }
+    for i in 1..ring.len() - 1 { soft_face(mut o, ring[0], ring[i], ring[i + 1], paint, sides, turned, eye) }
+}
+
+/// Round dots. One smaller than a pixel is drawn larger and dimmer, so that it does not flicker.
+priv fn soft_add_dots(mut o: SoftSeen, d: SoftDots, now: SoftMoment, spec: [u8], eye: SoftEye) {
+    let order: Vec<(f64, u64)> = []
+    for i in 0..d.n {
+        let at = v3_sub(soft_v3([soft_real(spec, d.at + i * 32), soft_real(spec, d.at + i * 32 + 4), soft_real(spec, d.at + i * 32 + 8)]), eye.camera)
+        order.push((if d.additive { 0.0 } else { -v3_dot(at, eye.forward) }, i))
+    }
+    if !d.additive { order.sort_by { (a: (f64, u64), b: (f64, u64)) -> std.Ordering => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } } }
+    for (_far, i) in order {
+        let at = d.at + i * 32
+        let c = soft_clip(eye, v3_sub(soft_v3([soft_real(spec, at), soft_real(spec, at + 4), soft_real(spec, at + 8)]), eye.camera), true)
+        if !(c[3] > 0.0) || c[2] < -c[3] || c[2] > c[3] { continue }
+        let place = std.simd.f32x4.to_array(soft_screen(eye, [c[0].to_f32(), c[1].to_f32(), c[2].to_f32(), c[3].to_f32()]))
+        let r = soft_real(spec, at + 12) * now.scale * eye.high.to_f32() * 0.5f32 / (if eye.flat { 1.0f32 } else { c[3].to_f32() })
+        let radius = std.f32.max(r, 0.6f32)
+        let (share, alpha) = (r / radius * (r / radius), soft_real(spec, at + 28))
+        let (left, right) = soft_range(place[0] - radius - 1.0f32, place[0] + radius + 1.0f32, eye.grid, eye.wide)
+        let (low, high) = soft_range(place[1] - radius - 1.0f32, place[1] + radius + 1.0f32, eye.grid, eye.high)
+        if left > right || low > high { continue }
+        let to = o.points.len()
+        for v in [place[0], place[1], radius, if d.additive { 1.0f32 } else { 0.0f32 }, soft_real(spec, at + 16) * alpha * share, soft_real(spec, at + 20) * alpha * share, soft_real(spec, at + 24) * alpha * share, alpha * share, place[2]] { o.points.push_u32_le(v.to_bits()) }
+        o.points.resize_u8(to + SOFT_POINT, 0u8)
+        o.tris.push(to.to_u32())
+        o.tris.push(0u32)
+        o.tris.push(0u32)
+        o.tris.push(SOFT_DOT)
+        o.reach.push(soft_reach(left, right, low, high))
+    }
+}
+
+/// Everything the eye sees of a moment. `moved` has a list for every mesh, see `soft_moved`.
+priv fn soft_seen(scene: SoftScene, now: SoftMoment, spec: [u8], moved: Vec<Vec<u8>>, eye: SoftEye) -> SoftSeen {
+    let o = SoftSeen { points: [], tris: [], reach: [], solid: 0 }
+    let late: Vec<(f64, u64)> = []
+    for i in 0..now.meshes.len() {
+        let m = now.meshes[i]
+        let look = scene.looks[m.look]
+        if eye.mirrored && look.mirror > 0.0f32 { continue }
+        if m.blended { if m.away.is_finite() { late.push((-m.away, i)) }; continue }
+        soft_add(mut o, scene, now, spec, m, moved[i], match look.side { 0 => 1, 1 => 2, _ => 3 }, eye)
+    }
+    o.solid = o.reach.len()
+    if !eye.mirrored { for i in 0..now.dots.len() { if now.dots[i].away.is_finite() { late.push((-now.dots[i].away, now.meshes.len() + i)) } } }
+    // See-through things from far to near, dots among them.
+    late.sort_by { (a: (f64, u64), b: (f64, u64)) -> std.Ordering => if a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) { std.Ordering.Less } else { std.Ordering.Greater } }
+    for (_far, i) in late {
+        if i >= now.meshes.len() { soft_add_dots(mut o, now.dots[i - now.meshes.len()], now, spec, eye); continue }
+        let m = now.meshes[i]
+        soft_add(mut o, scene, now, spec, m, moved[i], match scene.looks[m.look].side { 0 => 1, 1 => 2, _ => 3 }, eye)
+    }
+    o
+}
+
+/// Which triangles touch each tile, in order: those of tile `i` are `items[first[i]..first[i + 1]]`.
+priv struct SoftBins { first: Vec<u32>, items: Vec<u32>, across: u64 }
+@overflow(wrap) priv fn soft_bins(o: SoftSeen, eye: SoftEye) -> SoftBins {
+    let across = (eye.wide + SOFT_TILE - 1) / SOFT_TILE
+    let first = Vec.filled<u32>(across * ((eye.high + SOFT_TILE - 1) / SOFT_TILE) + 2, 0u32)
+    for r in o.reach { for y in ((r >> 16u32) & 255u32).to_u64()..=(r >> 24u32).to_u64() { for x in (r & 255u32).to_u64()..=((r >> 8u32) & 255u32).to_u64() { first[y * across + x + 2] += 1u32 } } }
+    for i in 2..first.len() { first[i] += first[i - 1] }
+    let items = Vec.filled<u32>(first[first.len() - 1].to_u64(), 0u32)
+    for i in 0..o.reach.len() {
+        let r = o.reach[i]
+        for y in ((r >> 16u32) & 255u32).to_u64()..=(r >> 24u32).to_u64() {
+            for x in (r & 255u32).to_u64()..=((r >> 8u32) & 255u32).to_u64() { let t = y * across + x + 1; items[first[t].to_u64()] = i.to_u32(); first[t] += 1u32 }
+        }
+    }
+    SoftBins { first, items, across }
+}

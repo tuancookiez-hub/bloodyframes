@@ -4,16 +4,16 @@ namespace bloodyframes
 /// What has been read so far, by file name.
 priv struct Shelf { sounds: Vec<(str, Sound)>, facts: Vec<(str, str)> }
 
-pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips>, priv building: std.sync.Mutex<u64>, priv compiling: Compiling, priv captions: std.sync.Mutex<CaptionShelf>, priv lotties: std.sync.Mutex<Vec<LottieKept>> }
+pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips>, priv card_seen: std.sync.Atomic<u64>, priv building: std.sync.Mutex<u64>, priv compiling: Compiling, priv captions: std.sync.Mutex<CaptionShelf>, priv lotties: std.sync.Mutex<Vec<LottieKept>> }
 
 /// `dir` is the folder the scene's files are in, `ffmpeg` the program to read them with.
 pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media.for_scene(dir, ffmpeg, Compiling {}) }
 
 /// For a command that opens a scene, which is compiled as `compiling` says.
-pub fn Media.for_scene(dir: str, ffmpeg: str, compiling: Compiling) -> Media { Media { compiling: compiling.clone(), dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), building: std.sync.Mutex.new(0u64), captions: std.sync.Mutex.new(CaptionShelf { tracks: [], places: [] }), lotties: lottie_shelf() } }
+pub fn Media.for_scene(dir: str, ffmpeg: str, compiling: Compiling) -> Media { Media { compiling: compiling.clone(), dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), card_seen: std.sync.Atomic.new(0u64), building: std.sync.Mutex.new(0u64), captions: std.sync.Mutex.new(CaptionShelf { tracks: [], places: [] }), lotties: lottie_shelf() } }
 
 pub fn Media.close(move m: Media) needs { MediaSys, std.sys.Process } {
-    let Media { dir: _, ffmpeg: _, shelf, films, pool, building, compiling: _, captions, lotties } = move m
+    let Media { dir: _, ffmpeg: _, shelf, films, pool, card_seen: _, building, compiling: _, captions, lotties } = move m
     let _ = std.sync.Mutex.into_inner(move captions)
     std.sync.Mutex.into_inner<Vec<LottieKept>>(move lotties).drain_with { move k => lottie_let_go(move k) }
     let _ = std.sync.Mutex.into_inner(move building)
@@ -31,8 +31,9 @@ pub fn Media.forget(m: Media) needs { MediaSys, std.sys.Process } {
     m.pool.with { mut all => std.mem.replace(mut all, clip_pool()).close() }
 }
 
-/// Tells the shared decoders how many frames a second the film has, so that they leave out those of a clip that it never shows.
-pub fn Media.shown_at(m: Media, fps: u64) { m.pool.with { mut all => all.fps = fps } }
+/// Tells the shared decoders how many frames a second the film has, so that they leave out those of a clip that it never shows, and
+/// how many frames are in work at once, so that they keep no more than those.
+pub fn Media.shown_at(m: Media, fps: u64, window: u64) { m.pool.with { mut all => all.fps = fps; all.window = std.num.max<u64>(window, 2) } }
 
 /// Lets go of the shared decoders when nobody has used them since the last call, so that their files can be replaced.
 pub fn Media.rest(m: Media) needs { MediaSys, std.sys.Process } {
@@ -53,7 +54,7 @@ pub fn Media.clip(m: Media, file: str) -> ClipIndex needs { std.sys.Process } fa
 }
 
 /// Puts the sound of `file` on the shelf and gives its place there.
-priv fn shelve(mut s: Shelf, m: Media, file: str) -> u64 needs { std.sys.Process } fails { SceneError } {
+priv fn shelve(mut s: Shelf, m: Media, file: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     for i in 0..s.sounds.len() { if s.sounds[i].0 == file { return i } }
     let fresh = decode_sound(m.ffmpeg, "${m.dir}/$file")?
     s.sounds.push((file.clone(), move fresh))
@@ -63,17 +64,52 @@ priv fn shelve(mut s: Shelf, m: Media, file: str) -> u64 needs { std.sys.Process
 pub fn Media.has_file(m: Media, file: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${m.dir}/$file") ?? false }
 
 /// A copy of the decoded sound of `file`.
-pub fn Media.sound(m: Media, file: str) -> Sound needs { std.sys.Process } fails { SceneError } {
+pub fn Media.sound(m: Media, file: str) -> Sound needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     m.shelf.with { mut s =>
         let at = shelve(mut s, m, file)?
         s.sounds[at].1.clone()
     }
 }
 
+/// A copy of the decoded sound of `file`, or only of its first `seconds` when nobody has asked for all of it.
+priv fn Media.part_of_sound(m: Media, file: str, seconds: Option<f64>) -> Sound needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let there: Option<Sound> = m.shelf.with { mut s =>
+        let found: Option<Sound> = .None
+        for x in s.sounds { if x.0 == file { found = .Some(x.1.clone()) } }
+        found
+    }
+    if there is .Some(s) { return move s }
+    if seconds is .None { return m.sound(file)? }
+    decode_sound(m.ffmpeg, "${m.dir}/$file", seconds)?
+}
+
+/// How many seconds of `file` are needed for a film of `film` seconds, and one more. Nothing when it has to be all of it.
+priv fn part_played(tracks: Vec<AudioTrack>, file: str, film: f64) -> Option<f64> {
+    let most = 0.0
+    for t in tracks {
+        if t.file != file { continue }
+        // It goes back at its end.
+        if t.looping { return .None }
+        most = std.f64.max(most, t.offset + at_least(std.f64.min(t.end ?? film, film) - t.start, 0.0) * t.rate)
+    }
+    .Some(most + 1.0)
+}
+
 /// Length, size and sound of a file as JSON. The length is the picture's, if there is one.
-priv fn facts_of(mut s: Shelf, m: Media, file: str) -> str needs { std.sys.Process } fails { SceneError } {
+priv fn facts_of(mut s: Shelf, m: Media, file: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     for f in s.facts { if f.0 == file { return f.1.clone() } }
-    let video: Option<ClipIndex> = (try m.clip(file)).ok()
+    let name = std.text.ascii_lower_str(file)
+    if web_kind(name) == "picture" && !name.ends_with(".gif") {
+        let (wide, high) = picture_size(std.sys.Fs.read("${m.dir}/$file") ?? [])
+        if wide > 0.0 {
+            let out = "{\"seconds\":0,\"width\":${std.f64.round(wide).to_u64()},\"height\":${std.f64.round(high).to_u64()},\"fps\":0,\"sampleRate\":0,\"channels\":0}"
+            s.facts.push((file.clone(), out.clone()))
+            return out
+        }
+    }
+    // Files of these kinds have no moving picture to look for.
+    let heard = name.ends_with(".wav") || name.ends_with(".mp3") || name.ends_with(".flac") || name.ends_with(".aac") || name.ends_with(".opus")
+    let video: Option<ClipIndex> = if heard { .None } else { (try m.clip(file)).ok() }
     let out = match video {
         .Some(c) => {
             "{\"seconds\":${c.seconds},\"width\":${c.width},\"height\":${c.height},\"fps\":${json_number(c.fps())},\"sampleRate\":${c.sample_rate},\"channels\":${c.channels}}"
@@ -97,24 +133,25 @@ priv fn number_list(xs: Vec<f64>) -> str {
 }
 
 /// Answers what a scene asks about its files, JSON in and JSON out:
-/// `{"about":FILE}`, `{"spectrum":FILE,"frame","fps","size","smooth","window"}` or `{"samples":FILE,"from","count"}`.
-pub fn Media.ask(m: Media, question: str) -> str needs { std.sys.Process } fails { SceneError } {
+/// `{"about":FILE}`, `{"spectrum":FILE,"frame","fps","size","smooth","window"}` or `{"samples":FILE,"from","count","side"}`.
+pub fn Media.ask(m: Media, question: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     try { answered(m, question)? } catch {
         SceneError { message } => { fail SceneError { message } }
         _ => { fail SceneError { message: "This question about media cannot be read: $question" } }
     }
 }
 
-priv fn answered(m: Media, question: str) -> str needs { std.sys.Process } fails { SceneError, std.json.Bad } {
+priv fn answered(m: Media, question: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError, std.json.Bad } {
     let bytes = std.bytes.of_str(question)
     let c = std.json.Cursor.new(bytes.view_of())
     if c.opt_str("about")? is .Some(file) { return m.shelf.with { mut s => facts_of(mut s, m, file)? } }
     if c.opt_str("samples")? is .Some(file) {
         let (from, count) = (c.u64_or("from", 0)?, c.u64_or("count", 0)?)
+        let side = c.str_or("side", "")?
         return m.shelf.with { mut s =>
             let at = shelve(mut s, m, file)?
             let out = Vec.with_capacity<f64>(count)
-            for i in from..from + count { out.push(s.sounds[at].1.middle(i)) }
+            for i in from..from + count { out.push(s.sounds[at].1.sample(i, side)) }
             number_list(out)
         }
     }
@@ -131,20 +168,20 @@ priv fn answered(m: Media, question: str) -> str needs { std.sys.Process } fails
 
 /// A mixer for `tracks` with their files read. `film` is the length of the film in seconds; `first..last`
 /// is the part wanted, in samples at `rate`.
-pub fn Media.mixer(m: Media, tracks: Vec<AudioTrack>, film: f64, first: u64, last: u64, rate: u64, master: Master) -> Mixer needs { std.sys.Process } fails { SceneError } {
+pub fn Media.mixer(m: Media, tracks: Vec<AudioTrack>, film: f64, first: u64, last: u64, rate: u64, master: Master) -> Mixer needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     let names: Vec<str> = []
     let sounds: Vec<Sound> = []
     for t in tracks {
         if names.contains(t.file) { continue }
-        sounds.push(m.sound(t.file)?)
+        sounds.push(m.part_of_sound(t.file, part_played(tracks, t.file, film))?)
         names.push(t.file.clone())
     }
     Mixer.new(tracks, names, move sounds, film, first, last, rate, master)
 }
 
 /// The finished sound of a whole film of `seconds`: left and right in turn. `tracks` is the scene's JSON.
-pub fn film_sound(tracks: str, m: Media, seconds: f64, rate: u64) -> Vec<f32> needs { std.sys.Process } fails { SceneError } {
+pub fn film_sound(tracks: str, m: Media, seconds: f64, rate: u64) -> Vec<f32> needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     let total = samples_of(seconds, rate)
-    let mix = m.mixer(audio_tracks(tracks)?, seconds, 0, total, rate, Master {})?
+    let mix = m.mixer(audio_tracks(tracks)?, seconds, 0, total, rate, audio_master(tracks)?)?
     mix.read(total)
 }

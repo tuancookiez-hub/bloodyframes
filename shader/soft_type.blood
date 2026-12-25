@@ -1,0 +1,241 @@
+/// The types of GLSL as numbers, and the tree that soft_tree.blood makes of a shader.
+namespace bloodyframes
+
+// A scalar or vector is its base times 8 and its size, a matrix 64, its columns times 8 and its rows. Structs and lists count from
+// a number of their own.
+priv const GLSL_VOID: u32 = 0
+priv const GLSL_BOOL: u32 = 1
+priv const GLSL_INT: u32 = 2
+priv const GLSL_UINT: u32 = 3
+priv const GLSL_FLOAT: u32 = 4
+priv const GLSL_MATRIX: u32 = 64
+priv const GLSL_PICTURE: u32 = 120
+/// Pictures of other kinds, which nobody can give to a shader.
+priv const GLSL_ODD_PICTURE: u32 = 121
+priv const GLSL_STRUCT: u32 = 1000
+priv const GLSL_LIST: u32 = 1000000
+priv const GLSL_NO_TYPE: u32 = 0xFFFF_FFFF
+
+priv const GLSL_FLAG: u32 = 9
+priv const GLSL_WHOLE: u32 = 17
+priv const GLSL_REAL: u32 = 33
+
+priv fn glsl_vec(base: u32, size: u32) -> u32 { base * 8 + size }
+/// What the numbers in a type are, or 0 for structs, lists and pictures.
+priv fn glsl_base(ty: u32) -> u32 { if ty < 64 { ty / 8 } else if ty < GLSL_PICTURE { GLSL_FLOAT } else { 0 } }
+/// The size of a scalar or vector, or 0 for everything else.
+priv fn glsl_size(ty: u32) -> u32 { if ty < 64 { ty % 8 } else { 0 } }
+priv fn glsl_is_matrix(ty: u32) -> bool { ty > GLSL_MATRIX && ty < GLSL_PICTURE }
+priv fn glsl_columns(ty: u32) -> u32 { (ty - GLSL_MATRIX) / 8 }
+priv fn glsl_rows(ty: u32) -> u32 { ty % 8 }
+priv fn glsl_matrix(columns: u32, rows: u32) -> u32 { GLSL_MATRIX + columns * 8 + rows }
+priv fn glsl_is_struct(ty: u32) -> bool { ty >= GLSL_STRUCT && ty < GLSL_LIST }
+priv fn glsl_is_list(ty: u32) -> bool { ty >= GLSL_LIST && ty != GLSL_NO_TYPE }
+
+/// The type that GLSL calls `name`, or GLSL_NO_TYPE.
+priv fn glsl_type_named(name: str) -> u32 {
+    match name {
+        "void" => { return GLSL_VOID }
+        "bool" => { return GLSL_FLAG }
+        "int" => { return GLSL_WHOLE }
+        "uint" => { return glsl_vec(GLSL_UINT, 1) }
+        "float" => { return GLSL_REAL }
+        "sampler2D" => { return GLSL_PICTURE }
+        _ => {}
+    }
+    if name.starts_with("sampler") || name.starts_with("isampler") || name.starts_with("usampler") { return GLSL_ODD_PICTURE }
+    let s: [u8] = name
+    if s.len < 4 { return GLSL_NO_TYPE }
+    let last = s[s.len - 1]
+    if last < '2' || last > '4' { return GLSL_NO_TYPE }
+    let n = (last - '0').to_u32()
+    match name[0..s.len - 1].clone() {
+        "vec" => glsl_vec(GLSL_FLOAT, n), "ivec" => glsl_vec(GLSL_INT, n), "uvec" => glsl_vec(GLSL_UINT, n), "bvec" => glsl_vec(GLSL_BOOL, n),
+        "mat" => glsl_matrix(n, n), "mat2x" => glsl_matrix(2, n), "mat3x" => glsl_matrix(3, n), "mat4x" => glsl_matrix(4, n),
+        _ => GLSL_NO_TYPE,
+    }
+}
+
+/// What GLSL calls a type.
+priv fn glsl_type_name(t: GlslTree, ty: u32) -> str {
+    if glsl_is_list(ty) { let (of, many) = t.lists[(ty - GLSL_LIST).to_u64()]; return "${glsl_type_name(t, of)}[$many]" }
+    if glsl_is_struct(ty) { return t.structs[(ty - GLSL_STRUCT).to_u64()].name.clone() }
+    if glsl_is_matrix(ty) { let (c, r) = (glsl_columns(ty), glsl_rows(ty)); return if c == r { "mat$c" } else { "mat${c}x$r" } }
+    if ty == GLSL_PICTURE { return "sampler2D" }
+    if ty == GLSL_ODD_PICTURE { return "sampler" }
+    let n = glsl_size(ty)
+    match glsl_base(ty) {
+        GLSL_BOOL => if n == 1 { "bool" } else { "bvec$n" },
+        GLSL_INT => if n == 1 { "int" } else { "ivec$n" },
+        GLSL_UINT => if n == 1 { "uint" } else { "uvec$n" },
+        GLSL_FLOAT => if n == 1 { "float" } else { "vec$n" },
+        _ => "void",
+    }
+}
+
+/// The same as a sentence needs it: `a vec3`, `an int`.
+priv fn glsl_a(t: GlslTree, ty: u32) -> str { let name = glsl_type_name(t, ty); if name.starts_with("i") { "an $name" } else { "a $name" } }
+
+/// How many numbers a type has, with those of every thing in a list.
+priv fn glsl_numbers(t: GlslTree, ty: u32) -> u64 {
+    if glsl_is_list(ty) { let (of, many) = t.lists[(ty - GLSL_LIST).to_u64()]; return glsl_numbers(t, of) * std.num.max(many, 1) }
+    if glsl_is_struct(ty) { return t.structs[(ty - GLSL_STRUCT).to_u64()].numbers }
+    if glsl_is_matrix(ty) { (glsl_columns(ty) * glsl_rows(ty)).to_u64() } else if ty >= GLSL_PICTURE { 1 } else { glsl_size(ty).to_u64() }
+}
+
+/// Whether there is a picture in a type.
+priv fn glsl_pictured(t: GlslTree, ty: u32) -> bool {
+    if glsl_is_list(ty) { return glsl_pictured(t, t.lists[(ty - GLSL_LIST).to_u64()].0) }
+    if !glsl_is_struct(ty) { return ty == GLSL_PICTURE || ty == GLSL_ODD_PICTURE }
+    for f in t.structs[(ty - GLSL_STRUCT).to_u64()].fields { if glsl_pictured(t, f.1) { return true } }
+    false
+}
+
+/// One number of a type. `many` is 0, or how many there are when it is in a list.
+@derive(Copy)
+priv struct GlslLeaf { base: u32, many: u64 }
+
+/// The numbers that a value of this type consists of: those of a list of structs are lists themselves.
+priv fn glsl_leaves(t: GlslTree, ty: u32) -> Vec<GlslLeaf> {
+    let out: Vec<GlslLeaf> = []
+    glsl_push_leaves(t, ty, 0, mut out)
+    out
+}
+
+priv fn glsl_push_leaves(t: GlslTree, ty: u32, many: u64, mut out: Vec<GlslLeaf>) {
+    if glsl_is_list(ty) { let (of, n) = t.lists[(ty - GLSL_LIST).to_u64()]; return glsl_push_leaves(t, of, n * std.num.max(many, 1), mut out) }
+    if glsl_is_struct(ty) { for f in t.structs[(ty - GLSL_STRUCT).to_u64()].fields { glsl_push_leaves(t, f.1, many, mut out) }; return }
+    let n = if glsl_is_matrix(ty) { glsl_columns(ty) * glsl_rows(ty) } else if ty >= GLSL_PICTURE { 1 } else { glsl_size(ty) }
+    let base = if ty >= GLSL_PICTURE { GLSL_INT } else { glsl_base(ty) }
+    for _i in 0..n { out.push(GlslLeaf { base, many }) }
+}
+
+@derive(Copy, Eq)
+priv enum GlslOp {
+    Number, Var, Field, Swizzle, Index, Make, Minus, Not, Flip, Count, Two, Set, Pick, Comma, Call, Built,
+    Block, Let, Run, If, For, Do, Switch, Case, Default, Break, Next, Return, Discard,
+}
+
+/// A value or a statement. `list` are its parts, by their places in `GlslTree.nodes`.
+///
+///     Number   text: as C writes it, value              Field    n: which of the struct's
+///     Var      n: which of GlslTree.vars                 Swizzle  text: the places, "021" for .xzy
+///     Two      text: the sign                            Set      text: the sign before `=`, or nothing
+///     Count    text: + or -, n: 1 when it comes first    Call     n: which of GlslTree.funcs
+///     Built    text: the name of the function            Make     what a type written as a function makes
+///     Block    n: 1 with brackets of its own             Let      n: the variable, list: its first value or nothing
+///     If       condition, then, else or nothing          For      start, condition, step, body
+///     Switch   value, then its statements
+///
+/// `cost` says roughly how much work it is, and `deep` how many nodes are inside each other. `acts`: it changes something. `jumps`: it may
+/// not go on behind it, because of a `break`, a `continue` (`skips`), or because the function ends there (`gone`).
+priv struct GlslNode {
+    op: GlslOp, ty: u32, line: u64, list: Vec<u64> = [], text: str = "", n: u64 = 0, value: f64 = 0.0,
+    cost: u64 = 0, deep: u64 = 0, acts: bool = false, jumps: bool = false, skips: bool = false, gone: bool = false,
+}
+
+@derive(Copy, Eq)
+priv enum GlslStore { Local, In, Out, InOut, Global, Const, Uniform }
+
+/// `start` is the node of its first value, or NOWHERE. `known`: the numbers of a constant, where they are known. `sets`: how many places in
+/// the shader change it.
+priv struct GlslVar { name: str, ty: u32, store: GlslStore, line: u64, start: u64 = NOWHERE, known: Vec<Option<f64>> = [], sets: u64 = 0, used: bool = false }
+
+/// `body` is NOWHERE as long as only its heading is known. `own`: the shader has it, and not soft_call.blood.
+priv struct GlslFunc { name: str, ty: u32, params: Vec<u64>, line: u64, own: bool, body: u64 = NOWHERE, calls: Vec<u64> = [] }
+
+priv struct GlslStruct { name: str, fields: Vec<(str, u32)>, numbers: u64 = 0 }
+
+/// A whole shader. `globals` are the variables outside of functions, in their order, and `calls` the functions that their first values call.
+/// `coord` is gl_FragCoord, and `result` what the shader writes.
+priv struct GlslTree {
+    nodes: Vec<GlslNode>, vars: Vec<GlslVar>, funcs: Vec<GlslFunc>, structs: Vec<GlslStruct>, lists: Vec<(u32, u64)>, globals: Vec<u64>, calls: Vec<u64> = [],
+    coord: u64 = NOWHERE, result: u64 = NOWHERE, main: u64 = NOWHERE,
+}
+
+/// So many numbers may be in one type. They have to find room on the stack, see GLSL_ROOM.
+priv const GLSL_NUMBERS: u64 = GLSL_ROOM / 32
+
+/// The type of a list of `many` things.
+priv fn glsl_list_of(mut t: GlslTree, of: u32, many: u64, line: u64) -> u32 fails { GlslWrong } {
+    if glsl_numbers(t, of) * many > GLSL_NUMBERS { fail GlslWrong { line, what: "a list of ${glsl_numbers(t, of) * many} numbers is too much for the processor" } }
+    for i in 0..t.lists.len() { if t.lists[i].0 == of && t.lists[i].1 == many { return GLSL_LIST + i.to_u32() } }
+    t.lists.push((of, many))
+    GLSL_LIST + (t.lists.len() - 1).to_u32()
+}
+
+/// A constant as another kind of number, as drivers turn it: what does not fit into an int is the lowest one, and an unsigned one keeps the
+/// lowest 32 bits.
+priv fn glsl_as(from: u32, to: u32, v: f64) -> f64 {
+    match to {
+        GLSL_FLOAT => v.to_f32().to_f64(),
+        GLSL_INT => if from == GLSL_FLOAT && !(v > -2147483649.0 && v < 2147483648.0) { -2147483648.0 } else { v.to_i64().to_i32().to_f64() },
+        GLSL_UINT => if v.abs() < 9.0e18 { v.to_i64().to_u32().to_f64() } else { 0.0 },
+        _ => if v != 0.0 { 1.0 } else { 0.0 },
+    }
+}
+
+/// The value of a node that is always the same, or nothing.
+priv fn glsl_constant(t: GlslTree, at: u64) -> Option<f64> { if glsl_size(t.nodes[at].ty) == 1 { glsl_known(t, at, 0) } else { .None } }
+
+/// The same for number `k` of a vector, or for the one number that stands for all of them.
+priv fn glsl_known(t: GlslTree, at: u64, k: u64) -> Option<f64> {
+    let n = t.nodes[at]
+    let (base, size) = (glsl_base(n.ty), glsl_size(n.ty).to_u64())
+    if size == 0 || n.deep > GLSL_DEEP { return .None }
+    let k = if size == 1 { 0 } else { k }
+    match n.op {
+        .Number => .Some(n.value),
+        .Var => if k < t.vars[n.n].known.len() { t.vars[n.n].known[k] } else { .None },
+        .Swizzle => glsl_known(t, n.list[0], (n.text.byte(k) - '0').to_u64()),
+        .Index => glsl_known(t, n.list[0], glsl_constant(t, n.list[1])?.to_u64()),
+        .Pick => glsl_known(t, n.list[if glsl_constant(t, n.list[0])? != 0.0 { 1u64 } else { 2u64 }], k),
+        .Minus => .Some(glsl_as(base, base, -glsl_known(t, n.list[0], k)?)),
+        .Flip => .Some(glsl_as(base, base, -glsl_known(t, n.list[0], k)? - 1.0)),
+        .Not => .Some(1.0 - glsl_known(t, n.list[0], k)?),
+        .Make => {
+            let left = k
+            for i in n.list {
+                let own = glsl_size(t.nodes[i].ty).to_u64()
+                if own == 0 { return .None }
+                // One number alone stands for all of them.
+                if left >= own && n.list.len() > 1 { left -= own; continue }
+                return .Some(glsl_as(glsl_base(t.nodes[i].ty), base, glsl_known(t, i, left)?))
+            }
+            .None
+        }
+        .Two => {
+            let (x, y) = (n.list[0], n.list[1])
+            if (n.text == "==" || n.text == "!=") && glsl_size(t.nodes[x].ty) > 1 { return .None }
+            let (a, b) = (glsl_known(t, x, k)?, glsl_known(t, y, k)?)
+            if b == 0.0 && (n.text == "/" || n.text == "%") { return .None }
+            if glsl_base(t.nodes[x].ty) != GLSL_FLOAT {
+                let (i, j) = (a.to_i64(), b.to_i64())
+                let v = glsl_calculated_whole(n.text, i, if n.text == "<<" || n.text == ">>" { j & 31 } else { j })
+                return .Some(if base == GLSL_UINT { v.to_u32().to_f64() } else { v.to_i32().to_f64() })
+            }
+            let yes = match n.text { "==" => a == b, "!=" => a != b, "<" => a < b, ">" => a > b, "<=" => a <= b, _ => a >= b }
+            .Some(match n.text { "+" => glsl_as(base, base, a + b), "-" => glsl_as(base, base, a - b), "*" => glsl_as(base, base, a * b), "/" => glsl_as(base, base, a / b), _ => if yes { 1.0 } else { 0.0 } })
+        }
+        .Built => {
+            if n.list.len() == 0 || n.list.len() > 2 { return .None }
+            let a = glsl_known(t, n.list[0], k)?
+            let b = if n.list.len() == 2 { glsl_known(t, n.list[1], k)? } else { 0.0 }
+            match n.text {
+                "min" => .Some(std.f64.min(a, b)), "max" => .Some(std.f64.max(a, b)),
+                "floor" => .Some(a.floor()), "ceil" => .Some(a.ceil()), "sqrt" => .Some(glsl_as(base, base, a.sqrt())), "abs" => .Some(a.abs()),
+                _ => .None,
+            }
+        }
+        _ => .None,
+    }
+}
+
+/// Whether a value is made of numbers and constants only.
+priv fn glsl_plain(t: GlslTree, at: u64) -> bool {
+    let n = t.nodes[at]
+    let open = match n.op { .Set | .Count => true, .Var => !(t.vars[n.n].store is .Const), .Call => t.funcs[n.n].own, .Built => n.text.starts_with("tex"), _ => false }
+    if open { return false }
+    for i in n.list { if !glsl_plain(t, i) { return false } }
+    true
+}

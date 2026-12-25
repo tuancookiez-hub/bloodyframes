@@ -1,0 +1,163 @@
+/// Shaders on the processor, for computers whose graphics driver cannot draw them. soft_tree.blood reads the GLSL and soft_code.blood
+/// makes C of it. Here Clang turns that into a small library, which is kept beside the compiled scenes, and soft_run.c draws with it.
+namespace bloodyframes
+
+/// The part of a message that is text: the shader's file or nothing, its first and last line there, whether it follows Skia's
+/// rules, and the GLSL.
+priv struct GlslText { file: str, first: u64, last: u64, skia: bool, code: str }
+
+/// Draws what shade.c would: `spec` is the message described in shade_job.h.
+priv fn shader_soft(spec: [u8], w: u64, h: u64, m: Media) -> Picture needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let text = glsl_text_of(spec)?
+    let code = std.bytes.of_str(text.code)
+    let key = "${std.hash.wyhash(code.view_of(), 0)}"
+    // It only has to be read and compiled when this program sees it for the first time.
+    if glsl_choose(key).is_none() {
+        let dir = "${folder_of(m.dir)}.bloodyframes"
+        let path = glsl_library(text, dir, m.compiling.clang)?
+        if glsl_choose("$key\n$path").is_none() {
+            // It was cut short, for example when the power went out. Once more, then.
+            let _: Option<()> = try std.sys.Fs.remove(path)
+            let new = glsl_library(text, dir, m.compiling.clang)?
+            glsl_choose("$key\n$new") ?? { fail SceneError { message: "The library made from a shader could not be opened" } }
+        }
+    }
+    made_by(3i32, spec, w, h)?
+}
+
+/// Has soft_run.c draw with a library it knows, or with a new one: its key, and in a second line its path.
+priv fn glsl_choose(which: str) -> Option<()> needs { SceneSys } {
+    let bytes = std.bytes.of_str(which)
+    let none = Vec.filled<u8>(4, 0u8)
+    if SceneSys.made(2i32, bytes.view_of(), mut none.slice_mut(0, 4), 1u32, 1u32) == 0i32 { .Some(()) } else { .None }
+}
+
+/// Finds the text behind the pictures of a message.
+priv fn glsl_text_of(spec: [u8]) -> GlslText fails { SceneError } {
+    let damaged = SceneError { message: "The address of a shader is damaged" }
+    let at: u64 = 4
+    if spec.len < 4 { fail damaged }
+    for _i in 0..glsl_number_at(spec, 0) {
+        if at + 8 > spec.len { fail damaged }
+        at += 8 + glsl_number_at(spec, at) * glsl_number_at(spec, at + 4) * 4
+        if at > spec.len { fail damaged }
+    }
+    let text = std.text.from_utf8_slice(spec[at..spec.len]) ?? ""
+    let file = (text.find("\n\n") ?? { fail damaged }) + 2
+    let lines = (text.find_from("\n", file) ?? { fail damaged }) + 1
+    let code = (text.find_from("\n", lines) ?? { fail damaged }) + 1
+    let numbers = text[lines..code - 1].clone().split(" ")
+    let size = text[0..text.find("\n") ?? 0].clone().split(" ")
+    GlslText {
+        file: text[file..lines - 1].clone(), code: text[code..text.len()].clone(), skia: size.len() == 3 && size[2] == "2",
+        first: std.num.parse_u64(numbers[0]) ?? 1, last: if numbers.len() > 1 { std.num.parse_u64(numbers[1]) ?? 1 } else { 1 },
+    }
+}
+
+priv fn glsl_number_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16 | b[at + 3].to_u64() << 24 }
+
+/// A mistake in a shader with its place, in the words of `wrong` in shade_job.h.
+priv fn glsl_told(m: GlslText, wrong: GlslWrong) -> SceneError {
+    let (line, what) = (std.num.max(wrong.line, m.first), wrong.what.clone())
+    // What stands behind the shader calls it, so a mistake there is a wrong heading or a bracket left open.
+    if line >= 1000000 {
+        line = m.last
+        what = "$what. Is every bracket closed, and does it start with `${if m.skia { "half4 main(float2 coord)" } else { "void mainImage(out vec4 color, in vec2 coord)" }}`?"
+    }
+    SceneError { message: if m.file != "" { "Shader: $what (${m.file}:$line)" } else if line > m.first { "Shader, line $line: $what" } else { "Shader: $what" } }
+}
+
+/// What Clang is told. On Windows the last one names a linker that may be missing.
+priv fn glsl_flags() -> Vec<str> {
+    // Products and sums in one step, as cards have them; whole numbers that start over when they are too large.
+    let flags: Vec<str> = ["-O2", "-shared", "-w", "-ffp-contract=fast", "-fno-math-errno", "-fno-signed-zeros", "-fwrapv", "-fno-strict-aliasing", "-fbracket-depth=2048"]
+    if std.os.host_cpu() is .X86_64 { flags.push("-march=x86-64-v3") }
+    let more: Vec<str> = match std.os.target() {
+        // Its libraries are not needed, and looking for them takes longer than all the rest.
+        .Windows => ["-nostdlib", "-Wl,-noentry", "-Wl,-noimplib", "-fuse-ld=lld"], .MacOs => ["-Wl,-undefined,dynamic_lookup"], _ => ["-nostdlib", "-fPIC", "-fvisibility=hidden"],
+    }
+    for f in more { flags.push(f.clone()) }
+    flags
+}
+
+/// The path of the library for a shader, whose name says what it was made from and with. If there is none in `dir`, it is compiled first.
+/// `clang` is what the environment names, or nothing.
+priv fn glsl_library(m: GlslText, dir: str, clang: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let written = try { glsl_code(glsl_tree(m.code)?)? } catch { GlslWrong { line, what } => { fail glsl_told(m, GlslWrong { line, what }) } }
+    let ending = match std.os.target() { .Windows => ".dll", .MacOs => ".dylib", _ => ".so" }
+    let whole = std.bytes.of_str("// ${std.text.join(glsl_flags(), " ")}\n$GLSL_KIT#line 1 \"shader\"\n$written")
+    let made = "shader-${std.hash.wyhash(whole.view_of(), 0)}$ending"
+    if std.sys.Fs.exists("$dir/$made") ?? false { return "$dir/$made" }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        // Several workers and programs can want it at once. The others wait, and then find it.
+        std.sys.Fs.with_lock("$dir/shader-lock", .Exclusive) {
+            if !(std.sys.Fs.exists("$dir/$made") ?? false) {
+                glsl_clear_out(dir)?
+                std.sys.write_text("$dir/shader.c", whole.to_str() ?? "")?
+                glsl_compile(m, dir, "new-shader$ending", clang)?
+                std.sys.Fs.rename("$dir/new-shader$ending", "$dir/$made")?
+            }
+        }?
+    } catch {
+        std.sys.IoError { path: where, .. } => { fail SceneError { message: "Could not write $where, which a shader is compiled in" } }
+        SceneError { message } => { fail SceneError { message } }
+    }
+    "$dir/$made"
+}
+
+/// Runs Clang on shader.c in `dir`.
+priv fn glsl_compile(m: GlslText, dir: str, to: str, named: str) -> () needs { std.sys.Fs, std.sys.Process } fails { SceneError, std.sys.IoError } {
+    let flags = glsl_flags()
+    let said = ""
+    for clang in glsl_clangs(named) {
+        // Without the last one the linker is that of Visual Studio.
+        for without in 0u64..(if std.os.target() is .Windows { 2 } else { 1 }) {
+            let c = std.sys.command(clang)
+            for i in 0..flags.len() - without { c.args.push(flags[i].clone()) }
+            for a in ["shader.c", "-o", to.clone()] { c.args.push(a.clone()) }
+            c.cwd = dir.clone()
+            std.sys.timeout(mut c, 300000000000)
+            let ran: Option<std.sys.Output> = try std.sys.Process.run_status(c)
+            let done = ran ?? break
+            if done.status is .Code { code: 0u8 } { return }
+            said = "${done.stdout}\n${done.stderr}"
+        }
+        if said != "" { break }
+    }
+    if said == "" { fail SceneError { message: "The graphics driver of this computer has no OpenGL 3.3, so shaders are compiled for the processor, and `clang` could not be run. It has to be on the PATH, or named by BLOOD_CC" } }
+    // `shader:12:5: error: what` is not a mistake of the shader's author, but the line helps all the same.
+    for line in said.lines() {
+        let at = line.find(" error: ") ?? continue
+        let place = line[0..at].clone().split(":")
+        fail glsl_told(m, GlslWrong { line: if place[0] == "shader" && place.len() > 1 { std.num.parse_u64(place[1]) ?? 0 } else { 0 }, what: "this cannot be drawn on the processor (${line[at + 8..line.len()].trim()})" })
+    }
+    fail SceneError { message: "A shader could not be compiled for the processor: ${said.trim()}" }
+}
+
+/// Where Clang may be, in the order in which Blood looks for it.
+priv fn glsl_clangs(named: str) -> Vec<str> {
+    let out: Vec<str> = if named != "" { [named.clone()] } else { [] }
+    out.push("clang")
+    match std.os.target() {
+        .Windows => { out.push("C:/Program Files/LLVM/bin/clang.exe"); out.push("C:/Program Files (x86)/LLVM/bin/clang.exe") }
+        .MacOs => { out.push("/opt/homebrew/opt/llvm/bin/clang"); out.push("/usr/local/opt/llvm/bin/clang") }
+        _ => { for i in 0u64..8 { out.push("clang-${23 - i}") } }
+    }
+    out
+}
+
+/// How many libraries of shaders stay. They are small, and a film can have many of them.
+priv const GLSL_KEPT: u64 = 200
+
+/// Removes the oldest libraries. Windows keeps one that is in use.
+priv fn glsl_clear_out(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    let made = [(stamp("$dir/${e.name}").modified, e.name.clone()) for e in entries if e.name.starts_with("shader-") && e.name != "shader-lock"]
+    made.sort_by { a, b => a.0.cmp(b.0) }
+    for i in 0..made.len() {
+        let gone: Option<()> = if i + GLSL_KEPT <= made.len() { try std.sys.Fs.remove("$dir/${made[i].1}") } else { .None }
+        if gone.is_none() { break }
+    }
+    if !(std.sys.Fs.exists("$dir/.gitignore") ?? false) { std.sys.write_text("$dir/.gitignore", "*\n")? }
+}

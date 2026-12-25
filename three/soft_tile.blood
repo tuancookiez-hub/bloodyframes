@@ -1,0 +1,528 @@
+/// Drawing one tile of the picture without a graphics card. First every sample learns which triangle is nearest to the camera. Then each
+/// triangle that is seen is lit once per pixel, eight pixels of one material at a time. What lets light through comes last, from far to near.
+namespace bloodyframes
+
+/// What a thread needs for a tile, used again for the next one. Samples lie in rows of a tile's width: those of the first sample of the lowest
+/// pixels, then of their second one, and so on.
+priv struct SoftTile {
+    /// How near each sample is, and which triangle is there: its number in the list of the tile and one more.
+    near: Vec<f32>, id: Vec<u32>,
+    /// Sixteen numbers for each triangle, see `soft_plan`.
+    plans: Vec<f32>,
+    /// The colours: of every sample in tiles where something lets light through, or else the sum of each pixel. The same for nearness.
+    colors: Vec<f32>, keys: Vec<f32>,
+    /// Places to light, as triangle and as pixel with its samples, and lists of them by material.
+    ids: Vec<u32>, places: Vec<u32>, next: Vec<u32>, heads: Vec<u32>, used: Vec<u32>,
+    /// Those that wait to be lit together, and which samples they cover.
+    queue_id: Vec<u32>, queue_at: Vec<u32>, waiting: Vec<u8>,
+}
+priv const SOFT_PIXELS: u64 = 1024
+priv const SOFT_END: u32 = 0xFFFF_FFFF
+
+priv fn soft_tile(samples: u64, looks: u64) -> SoftTile {
+    let n = SOFT_PIXELS * samples
+    SoftTile {
+        near: Vec.filled(n, 0.0f32), id: Vec.filled(n, 0u32), plans: [], colors: Vec.filled(n * 4, 0.0f32), keys: Vec.filled(n, 0.0f32), ids: [], places: [], next: [],
+        // One more list for the environment behind everything.
+        heads: Vec.filled(looks * 2 + 1, SOFT_END), used: [], queue_id: [], queue_at: [], waiting: Vec.filled(SOFT_PIXELS, 0u8),
+    }
+}
+
+/// The parts of a view that stay the same from tile to tile.
+priv struct SoftView {
+    scene: view SoftScene, light: view SoftLight, eye: view SoftEye, seen: view SoftSeen, bins: view SoftBins, mirror: SoftSheet, mirrored: bool,
+    /// What is behind everything: 0 nothing, 1 a colour, 2 the environment, blurred. `back` leads from the screen to the scene.
+    ground: u64, ground_color: [f32; 3], blur: f32, back: [f32; 16], keyed: bool,
+}
+
+/// Writes how a triangle lies over the tile whose corner is at `x`, `y`: the factors of x, those of y and the rest for its three edges and
+/// its nearness, then how near its points are, and one over its size. An edge is above 0 on the side of the triangle.
+@inline(always) priv fn soft_plan(mut out: [f32], p: [u8], a: u64, b: u64, c: u64, x: f32, y: f32, flat: bool) -> (f32, f32) {
+    let (x0, y0, x1, y1, x2, y2) = (soft_real(p, a + 48) - x, soft_real(p, a + 52) - y, soft_real(p, b + 48) - x, soft_real(p, b + 52) - y, soft_real(p, c + 48) - x, soft_real(p, c + 52) - y)
+    let (n0, n1, n2) = (soft_real(p, a + 56), soft_real(p, b + 56), soft_real(p, c + 56))
+    let k = 1.0f32 / ((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0))
+    let (a0, a1, a2) = (y1 - y2, y2 - y0, y0 - y1)
+    let (b0, b1, b2) = (x2 - x1, x0 - x2, x1 - x0)
+    // Two triangles with a common edge get the same numbers for it, but for the sign, so that no sample is left out between them.
+    let (c0, c1, c2) = (x1 * y2 - x2 * y1, x2 * y0 - x0 * y2, x0 * y1 - x1 * y0)
+    let (na, nb) = ((a0 * n0 + a1 * n1 + a2 * n2) * k, (b0 * n0 + b1 * n1 + b2 * n2) * k)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([a0, a1, a2, na, b0, b1, b2, nb]), mut out, 0)
+    let one = 1.0f32
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array([c0, c1, c2, n0 - x0 * na - y0 * nb, if flat { one } else { n0 }, if flat { one } else { n1 }, if flat { one } else { n2 }, k]), mut out, 8)
+    (std.f32.min(n0, std.f32.min(n1, n2)), std.f32.max(n0, std.f32.max(n1, n2)))
+}
+
+/// The least that an edge must be. A sample exactly on it belongs to the triangle on one side only.
+@inline(always) priv fn soft_least(a: f32, b: f32) -> simd<f32, 8> { v8(if a > 0.0f32 || (a == 0.0f32 && b > 0.0f32) { 0.0f32 } else { 1e-30f32 }) }
+
+@inline(always) priv fn soft_steps() -> simd<f32, 8> { std.simd.f32x8.from_array([0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) }
+
+/// Puts a triangle in front of everything in the tile that is farther away.
+@inline(never) @overflow(wrap) priv fn soft_cover(mut near: [f32], mut id: [u32], q: [f32], low: f32, high: f32, eye: SoftEye, left: u64, right: u64, bottom: u64, top: u64, own: u32) {
+    let size = SOFT_TILE.to_f32()
+    let all = true
+    for i in 0u64..3 {
+        let (a, b, c) = (q[i], q[4 + i], q[8 + i])
+        if c + std.f32.max(a * size, 0.0f32) + std.f32.max(b * size, 0.0f32) < 0.0f32 { return }
+        if c + std.f32.min(a * size, 0.0f32) + std.f32.min(b * size, 0.0f32) <= 0.0f32 { all = false }
+    }
+    let (a0, a1, a2, an) = (v8(q[0]), v8(q[1]), v8(q[2]), v8(q[3]))
+    let (l0, l1, l2) = (soft_least(q[0], q[4]), soft_least(q[1], q[5]), soft_least(q[2], q[6]))
+    let (least, most, name) = (v8(low), v8(high), std.simd.u32x8.splat(own))
+    let (first, last) = (left / 8, right / 8)
+    for y in bottom..=top {
+        for s in 0..eye.samples {
+            let (across, up) = (eye.across[s], y.to_f32() + eye.up[s])
+            let (e0, e1, e2, en) = (v8(q[4] * up + q[8] + q[0] * across), v8(q[5] * up + q[9] + q[1] * across), v8(q[6] * up + q[10] + q[2] * across), v8(q[7] * up + q[11] + q[3] * across))
+            let row = (y * eye.samples + s) * SOFT_TILE
+            for block in first..=last {
+                let at = row + block * 8
+                let x = soft_steps() + v8((block * 8).to_f32())
+                let was = std.simd.f32x8.load_slice(near, at)
+                // Between the nearest and farthest corner, also where a thin triangle makes the numbers inexact.
+                let n = v8_max(v8_min(v8_mad(an, x, en), most), least)
+                let there = n >= was
+                if !all { there = there & (v8_mad(a0, x, e0) >= l0) & (v8_mad(a1, x, e1) >= l1) & (v8_mad(a2, x, e2) >= l2) }
+                if !there.any() { continue }
+                std.simd.f32x8.store_slice(v8_pick(there, n, was), mut near, at)
+                std.simd.u32x8.store_slice(std.simd.u32x8.select(there, name, std.simd.u32x8.load_slice(id, at)), mut id, at)
+            }
+        }
+    }
+}
+
+/// Which pixels of the tile a triangle or dot may touch: left, right, bottom, top.
+@inline(always) priv fn soft_part(low: f32, high: f32) -> (u64, u64) { (std.f32.clamp(low.floor(), 0.0f32, 31.0f32).to_u64(), std.f32.clamp(high.floor(), 0.0f32, 31.0f32).to_u64()) }
+@inline(always) priv fn soft_part_of(p: [u8], a: u64, b: u64, c: u64, at: u64, from: f32) -> (u64, u64) {
+    let (u, v, w) = (soft_real(p, a + at) - from, soft_real(p, b + at) - from, soft_real(p, c + at) - from)
+    soft_part(std.f32.min(u, std.f32.min(v, w)), std.f32.max(u, std.f32.max(v, w)))
+}
+
+@inline(always) priv fn soft_push(mut list: Vec<u32>, v: u32) { list.push(v) }
+
+/// Draws tile `i` of the row of tiles at `row` into `out`, which has the pixels of that row, and how near they are into `keys`.
+@overflow(wrap) priv fn soft_draw(w: SoftView, mut t: SoftTile, i: u64, row: u64, mut out: [f32], mut keys: [f32]) {
+    let eye = w.eye
+    let samples = eye.samples
+    let n = SOFT_PIXELS * samples
+    let (x, y) = ((i * SOFT_TILE).to_f32(), (row * SOFT_TILE).to_f32())
+    let tile = row * w.bins.across + i
+    let (first, last) = (w.bins.first[tile].to_u64(), w.bins.first[tile + 1].to_u64())
+    let points = w.seen.points.view_of()
+    let (most_x, most_y) = (std.num.min<u64>(SOFT_TILE, eye.wide - i * SOFT_TILE) - 1, std.num.min<u64>(SOFT_TILE, eye.high - row * SOFT_TILE) - 1)
+    soft_fill(mut t.near.slice_mut(0, n), eye.least)
+    soft_blank(mut t.id.slice_mut(0, n))
+    if t.plans.len() < (last - first) * 16 { t.plans = Vec.filled((last - first) * 24, 0.0f32) }
+
+    let late = first
+    while late < last {
+        let item = w.bins.items[late].to_u64()
+        if item >= w.seen.solid { break }
+        let (a, b, c) = (w.seen.tris[item * 4].to_u64(), w.seen.tris[item * 4 + 1].to_u64(), w.seen.tris[item * 4 + 2].to_u64())
+        let at = (late - first) * 16
+        let (low, high) = soft_plan(mut t.plans.slice_mut(at, at + 16), points, a, b, c, x, y, eye.flat)
+        let (left, right) = soft_part_of(points, a, b, c, 48, x)
+        let (bottom, top) = soft_part_of(points, a, b, c, 52, y)
+        soft_cover(mut t.near.slice_mut(0, n), mut t.id.slice_mut(0, n), t.plans.view_of()[at..at + 16], low, high, eye, left, std.num.min<u64>(right, most_x), bottom, std.num.min<u64>(top, most_y), (late - first + 1).to_u32())
+        late += 1
+    }
+    let through = late < last
+    let slots = if through { samples } else { 1 }
+    soft_fill(mut t.colors.slice_mut(0, SOFT_PIXELS * slots * 4), 0.0f32)
+    if w.keyed { soft_fill(mut t.keys.slice_mut(0, SOFT_PIXELS * slots), 0.0f32) }
+    let ground = std.simd.f32x4.from_array([w.ground_color[0], w.ground_color[1], w.ground_color[2], 1.0f32])
+    if w.ground == 1 && through { let m = SOFT_PIXELS * slots; soft_flood(mut t.colors.slice_mut(0, m * 4), ground) }
+
+    soft_sort(w, mut t, first, slots, most_x, most_y, x, y, if w.ground == 1 && !through { ground } else { std.simd.f32x4.splat(0.0f32) })
+    for k in 0..t.used.len() {
+        let look = t.used[k]
+        t.queue_id.clear()
+        t.queue_at.clear()
+        let f = t.heads[look.to_u64()]
+        t.heads[look.to_u64()] = SOFT_END
+        while f != SOFT_END { let g = f.to_u64(); t.queue_id.push(t.ids[g]); t.queue_at.push(t.places[g]); f = t.next[g] }
+        soft_paint(w, mut t, first, look, slots, x, y, false)
+    }
+    t.used.clear()
+
+    if through { soft_through(w, mut t, first, late, last, most_x, most_y, x, y) }
+    soft_leave(t, slots, mut out, mut keys, i * SOFT_TILE, eye.wide, w.keyed)
+}
+
+priv fn soft_fill(mut out: [f32], v: f32) { let many = v8(v); for i in 0..out.len / 8 { std.simd.f32x8.store_slice(many, mut out, i * 8) } }
+priv fn soft_blank(mut out: [u32]) { let many = std.simd.u32x8.splat(0u32); for i in 0..out.len / 8 { std.simd.u32x8.store_slice(many, mut out, i * 8) } }
+priv fn soft_flood(mut out: [f32], v: simd<f32, 4>) { for i in 0..out.len / 4 { std.simd.f32x4.store_slice(v, mut out, i * 4) } }
+
+/// Lights large triangles, and makes lists of all other places to light, one for each material. Samples without a triangle get the colour
+/// behind everything.
+@overflow(wrap) priv fn soft_sort(w: SoftView, mut t: SoftTile, first: u64, slots: u64, most_x: u64, most_y: u64, x0: f32, y0: f32, ground: simd<f32, 4>) {
+    t.ids.clear()
+    t.places.clear()
+    t.next.clear()
+    let samples = w.eye.samples
+    let full = (1u32 << samples.to_u32()) - 1u32
+    let behind = t.heads.len() - 1
+    let plain = std.simd.f32x4.reduce_add(ground) != 0.0f32
+    let (known, look): (u32, u64) = (0u32, behind)
+    let span = SoftSpan { id: 0u32, look: 0u32, near: 0.0f32, all: [0.0f32; 3], x: v8(0.0f32), y: v8(0.0f32), rest: v8(0.0f32), tint_x: std.simd.f32x4.splat(0.0f32), tint_y: std.simd.f32x4.splat(0.0f32), tint: std.simd.f32x4.splat(0.0f32) }
+    for y in 0..=most_y {
+        for block in 0..=most_x / 8 {
+            let at = y * samples * SOFT_TILE + block * 8
+            let own = std.simd.u32x8.load_slice(t.id.view_of(), at)
+            let same = own == own
+            for s in 1..samples { same = same & (std.simd.u32x8.load_slice(t.id.view_of(), at + s * SOFT_TILE) == own) }
+            let (whole, ids) = (same.bitmask(), std.simd.u32x8.to_array(own))
+            // Eight pixels of one triangle need no list.
+            if whole == 255u32 && ids[0] != 0u32 && most_x >= block * 8 + 7 && (own == std.simd.u32x8.splat(ids[0])).all() {
+                if ids[0] != span.id { span = soft_span(w, t.plans.view_of(), first, ids[0]) }
+                let (p, near) = soft_patch_row(span, w.eye, block * 8, y, x0, y0)
+                let paint = span.look
+                let colors = soft_colors(soft_shade(w.light, w.scene, w.scene.looks[(paint / 2u32).to_u64()], paint & 1u32 != 0u32, p, w.mirror, w.mirrored))
+                let to = (y * SOFT_TILE + block * 8) * slots
+                for lane in 0u64..8 { for s in 0..slots { put_four(mut t.colors.slice_mut((to + lane * slots + s) * 4, (to + lane * slots + s) * 4 + 4), 0, colors[lane]) } }
+                if w.keyed { let key = std.simd.f32x8.to_array(near); for lane in 0u64..8 { for s in 0..slots { t.keys[to + lane * slots + s] = key[lane] } } }
+                continue
+            }
+            for lane in 0u64..std.num.min<u64>(most_x + 1 - block * 8, 8) {
+                let rest = full
+                let px = (y * SOFT_TILE + block * 8 + lane).to_u32()
+                let id = ids[lane]
+                let mask = full
+                while true {
+                    if whole & (1u32 << lane.to_u32()) == 0u32 {
+                        // The first sample that is left, and all others with the same triangle.
+                        mask = 0u32
+                        id = SOFT_END
+                        for s in 0..samples {
+                            let bit = 1u32 << s.to_u32()
+                            if rest & bit == 0u32 { continue }
+                            let v = t.id[at + s * SOFT_TILE + lane]
+                            if id == SOFT_END { id = v }
+                            if v == id { mask |= bit }
+                        }
+                    }
+                    rest = rest ^ mask
+                    if id != known || id == 0u32 {
+                        known = id
+                        look = if id == 0u32 { behind } else { w.seen.tris[w.bins.items[first + id.to_u64() - 1].to_u64() * 4 + 3].to_u64() }
+                    }
+                    if id != 0u32 || w.ground == 2 {
+                        let f = t.ids.len().to_u32()
+                        t.ids.push(id)
+                        t.places.push(px | (mask << 16u32))
+                        t.next.push(t.heads[look])
+                        if t.heads[look] == SOFT_END { t.used.push(look.to_u32()) }
+                        t.heads[look] = f
+                    } else if plain { soft_gain(mut t.colors.slice_mut(px.to_u64() * 4, px.to_u64() * 4 + 4), ground, soft_portion(mask, samples)) }
+                    if rest == 0u32 { break }
+                }
+            }
+        }
+    }
+}
+@inline(always) priv fn soft_portion(mask: u32, samples: u64) -> f32 { mask.popcount().to_f32() / samples.to_f32() }
+@inline(always) priv fn soft_gain(mut out: [f32], c: simd<f32, 4>, share: f32) { std.simd.f32x4.store_slice(std.simd.f32x4.fma(c, std.simd.f32x4.splat(share), std.simd.f32x4.load_slice(out, 0)), mut out, 0) }
+
+/// Lights what waits in the queue, all of one material, and puts it on its samples or lets it cover them.
+@overflow(wrap) priv fn soft_paint(w: SoftView, mut t: SoftTile, first: u64, look: u32, slots: u64, x: f32, y: f32, over: bool) {
+    let n = t.queue_id.len()
+    let samples = w.eye.samples
+    let behind = look.to_u64() == t.heads.len() - 1
+    for from in 0..(n + 7) / 8 {
+        let (id, at): ([u32; 8], [u32; 8]) = ([0u32; 8], [0u32; 8])
+        let count = std.num.min<u64>(n - from * 8, 8)
+        // Places that are missing in the last eight repeat the first.
+        for k in 0u64..8 { let g = from * 8 + (if k < count { k } else { 0 }); id[k] = t.queue_id[g]; at[k] = t.queue_at[g] }
+        let near = v8(0.0f32)
+        let c = if behind { soft_behind(w, at, x, y) } else {
+            let (p, nearness) = soft_patch(w, t.plans.view_of(), first, id, at, x, y)
+            near = nearness
+            soft_shade(w.light, w.scene, w.scene.looks[(look / 2u32).to_u64()], look & 1u32 != 0u32, p, w.mirror, w.mirrored)
+        }
+        let colors = soft_colors(c)
+        let key = std.simd.f32x8.to_array(near * (if over { c.a } else if behind { v8(0.0f32) } else { v8(1.0f32) }))
+        let alpha = std.simd.f32x8.to_array(c.a)
+        for k in 0..count {
+            let (px, mask) = ((at[k] & 0xFFFFu32).to_u64(), at[k] >> 16u32)
+            // Pixels that have one place for all samples get the sum; everywhere else a solid thing replaces what is there.
+            if slots < samples && !over {
+                let share = soft_portion(mask, samples)
+                soft_gain(mut t.colors.slice_mut(px * 4, px * 4 + 4), colors[k], share)
+                if w.keyed { t.keys[px] += key[k] * share }
+                continue
+            }
+            let less = if over { 1.0f32 - alpha[k] } else { 0.0f32 }
+            for s in 0..samples {
+                if mask & (1u32 << s.to_u32()) == 0u32 { continue }
+                let to = px * samples + s
+                soft_mix(mut t.colors.slice_mut(to * 4, to * 4 + 4), colors[k], less)
+                if w.keyed { t.keys[to] = key[k] + t.keys[to] * less }
+            }
+        }
+    }
+}
+@inline(always) priv fn soft_mix(mut out: [f32], c: simd<f32, 4>, less: f32) { std.simd.f32x4.store_slice(std.simd.f32x4.fma(std.simd.f32x4.load_slice(out, 0), std.simd.f32x4.splat(less), c), mut out, 0) }
+
+/// Eight colours, one after the other.
+@inline(always) priv fn soft_colors(c: Four8) -> [simd<f32, 4>; 8] {
+    let (r, g, b, a) = (std.simd.f32x8.to_array(c.r), std.simd.f32x8.to_array(c.g), std.simd.f32x8.to_array(c.b), std.simd.f32x8.to_array(c.a))
+    let out: [simd<f32, 4>; 8] = [std.simd.f32x4.splat(0.0f32); 8]
+    for k in 0u64..8 { out[k] = std.simd.f32x4.from_array([r[k], g[k], b[k], a[k]]) }
+    out
+}
+
+/// Eight rows of eight, turned to eight columns.
+@inline(always) priv fn soft_across(rows: [simd<f32, 8>; 8]) -> [simd<f32, 8>; 8] {
+    let (a, b, c, d) = (std.simd.f32x8.to_array(rows[0]), std.simd.f32x8.to_array(rows[1]), std.simd.f32x8.to_array(rows[2]), std.simd.f32x8.to_array(rows[3]))
+    let (e, f, g, h) = (std.simd.f32x8.to_array(rows[4]), std.simd.f32x8.to_array(rows[5]), std.simd.f32x8.to_array(rows[6]), std.simd.f32x8.to_array(rows[7]))
+    let out: [simd<f32, 8>; 8] = [v8(0.0f32); 8]
+    for k in 0u64..8 { out[k] = std.simd.f32x8.from_array([a[k], b[k], c[k], d[k], e[k], f[k], g[k], h[k]]) }
+    out
+}
+
+/// Where eight triangles are looked at in the pixels at `x`, `y`: in the middle when one covers all samples, or else at the first that it
+/// covers, as graphics cards do. What hides parts of it does not count. `t` and `r` are their plans, `first` is a sample that each covers.
+@inline(always) priv fn soft_spots(eye: SoftEye, t: [simd<f32, 8>; 8], r: [simd<f32, 8>; 8], x: simd<f32, 8>, y: simd<f32, 8>, first: [u64; 8]) -> (simd<f32, 8>, simd<f32, 8>) {
+    let (across, up): ([f32; 8], [f32; 8]) = ([0.0f32; 8], [0.0f32; 8])
+    for k in 0u64..8 { across[k] = eye.across[first[k]]; up[k] = eye.up[first[k]] }
+    let (px, py) = (x + std.simd.f32x8.from_array(across), y + std.simd.f32x8.from_array(up))
+    if eye.samples == 1 { return (px, py) }
+    let zero = v8(0.0f32)
+    let all = zero == zero
+    for i in 0..eye.samples {
+        let s = eye.samples - 1 - i
+        let (sx, sy) = (x + v8(eye.across[s]), y + v8(eye.up[s]))
+        let there = (v8_mad(t[0], sx, v8_mad(t[4], sy, r[0])) >= zero) & (v8_mad(t[1], sx, v8_mad(t[5], sy, r[1])) >= zero) & (v8_mad(t[2], sx, v8_mad(t[6], sy, r[2])) >= zero)
+        all = all & there
+        px = v8_pick(there, sx, px)
+        py = v8_pick(there, sy, py)
+    }
+    (v8_pick(all, x + v8(0.5f32), px), v8_pick(all, y + v8(0.5f32), py))
+}
+/// The number of the lowest bit that is set.
+@inline(always) @overflow(wrap) priv fn soft_lowest(mask: u32) -> u64 { ((mask & (0u32 - mask)) - 1u32).popcount().to_u64() }
+
+/// A triangle as sums that grow evenly over the tile: what its corners know, times their share and how near they are. `x` and `y` are the
+/// steps from pixel to pixel and `rest` the values at the corner of the tile, `all` the same for the nearness alone. `near` brings that to
+/// one over the distance.
+priv struct SoftSpan { id: u32, look: u32, near: f32, all: [f32; 3], x: simd<f32, 8>, y: simd<f32, 8>, rest: simd<f32, 8>, tint_x: simd<f32, 4>, tint_y: simd<f32, 4>, tint: simd<f32, 4> }
+priv fn soft_span(w: SoftView, plans: [f32], first: u64, id: u32) -> SoftSpan {
+    let points = w.seen.points.view_of()
+    let item = w.bins.items[first + id.to_u64() - 1].to_u64() * 4
+    let (a, b, c) = (w.seen.tris[item].to_u64(), w.seen.tris[item + 1].to_u64(), w.seen.tris[item + 2].to_u64())
+    let at = (id.to_u64() - 1) * 16
+    let out = SoftSpan { id, look: w.seen.tris[item + 3], near: plans[at + 15], all: [0.0f32; 3], x: v8(0.0f32), y: v8(0.0f32), rest: v8(0.0f32), tint_x: std.simd.f32x4.splat(0.0f32), tint_y: std.simd.f32x4.splat(0.0f32), tint: std.simd.f32x4.splat(0.0f32) }
+    for (k, corner) in [(0u64, a), (1, b), (2, c)] {
+        let near = plans[at + 12 + k]
+        let (x, y, rest) = (plans[at + k] * near, plans[at + 4 + k] * near, plans[at + 8 + k] * near)
+        out.all[0] += x
+        out.all[1] += y
+        out.all[2] += rest
+        let (v, t) = (std.simd.f32x8.load(points, corner), std.simd.f32x4.load(points, corner + 32))
+        out.x = v8_mad(v, v8(x), out.x)
+        out.y = v8_mad(v, v8(y), out.y)
+        out.rest = v8_mad(v, v8(rest), out.rest)
+        out.tint_x = std.simd.f32x4.fma(t, std.simd.f32x4.splat(x), out.tint_x)
+        out.tint_y = std.simd.f32x4.fma(t, std.simd.f32x4.splat(y), out.tint_y)
+        out.tint = std.simd.f32x4.fma(t, std.simd.f32x4.splat(rest), out.tint)
+    }
+    out
+}
+/// Eight neighbouring pixels of one triangle, from column `x` of the tile on in row `y`.
+@inline(always) @overflow(wrap) priv fn soft_patch_row(s: SoftSpan, eye: SoftEye, x: u64, y: u64, x0: f32, y0: f32) -> (SoftPatch, simd<f32, 8>) {
+    let (px, py) = (soft_steps() + v8(x.to_f32() + 0.5f32), y.to_f32() + 0.5f32)
+    let all = v8_mad(v8(s.all[0]), px, v8(s.all[1] * py + s.all[2]))
+    let k = v8(1.0f32) / all
+    let (gx, gy, rest) = (std.simd.f32x8.to_array(s.x), std.simd.f32x8.to_array(s.y), std.simd.f32x8.to_array(v8_mad(s.y, v8(py), s.rest)))
+    let (dx, dy) = (v8(s.all[0]) * k, v8(s.all[1]) * k)
+    let (here, right, above): ([simd<f32, 8>; 8], [simd<f32, 8>; 8], [simd<f32, 8>; 8]) = ([v8(0.0f32); 8], [v8(0.0f32); 8], [v8(0.0f32); 8])
+    for i in 0u64..8 {
+        let v = v8_mad(v8(gx[i]), px, v8(rest[i])) * k
+        here[i] = v
+        right[i] = v8(gx[i]) * k - v * dx
+        above[i] = v8(gy[i]) * k - v * dy
+    }
+    let (tx, tint) = (std.simd.f32x4.to_array(s.tint_x), std.simd.f32x4.to_array(std.simd.f32x4.fma(s.tint_y, std.simd.f32x4.splat(py), s.tint)))
+    (SoftPatch {
+        rel: Three8 { x: here[0], y: here[1], z: here[2] }, px: Three8 { x: right[0], y: right[1], z: right[2] }, py: Three8 { x: above[0], y: above[1], z: above[2] },
+        n: Three8 { x: here[4], y: here[5], z: here[6] }, nx: Three8 { x: right[4], y: right[5], z: right[6] }, ny: Three8 { x: above[4], y: above[5], z: above[6] },
+        u: here[3], v: here[7], ux: right[3], vx: right[7], uy: above[3], vy: above[7],
+        tint: Four8 { r: v8_mad(v8(tx[0]), px, v8(tint[0])) * k, g: v8_mad(v8(tx[1]), px, v8(tint[1])) * k, b: v8_mad(v8(tx[2]), px, v8(tint[2])) * k, a: v8_mad(v8(tx[3]), px, v8(tint[3])) * k },
+        x: (px + v8(x0)) * v8(1.0f32 / eye.wide.to_f32()), y: v8((py + y0) / eye.high.to_f32()),
+    }, all * v8(s.near))
+}
+
+/// Eight places on triangles: everything that their corners know, mixed for the place and with its steps to the next pixel. Also how near
+/// they are.
+@inline(never) @overflow(wrap) priv fn soft_patch(w: SoftView, plans: [f32], first: u64, id: [u32; 8], at: [u32; 8], x: f32, y: f32) -> (SoftPatch, simd<f32, 8>) {
+    let points = w.seen.points.view_of()
+    let (xs, ys, seen): ([f32; 8], [f32; 8], [u64; 8]) = ([0.0f32; 8], [0.0f32; 8], [0u64; 8])
+    let (tops, rests): ([simd<f32, 8>; 8], [simd<f32, 8>; 8]) = ([v8(0.0f32); 8], [v8(0.0f32); 8])
+    for k in 0u64..8 {
+        xs[k] = (at[k] & 31u32).to_f32()
+        ys[k] = ((at[k] & 0xFFFFu32) >> 5u32).to_f32()
+        seen[k] = soft_lowest(at[k] >> 16u32)
+        let from = (id[k].to_u64() - 1) * 16
+        tops[k] = std.simd.f32x8.load_slice(plans, from)
+        rests[k] = std.simd.f32x8.load_slice(plans, from + 8)
+    }
+    let (t, r) = (soft_across(tops), soft_across(rests))
+    let (left, low) = (std.simd.f32x8.from_array(xs), std.simd.f32x8.from_array(ys))
+    let (px, py) = soft_spots(w.eye, t, r, left, low, seen)
+    // The shares of the corners, first on the screen and then in the scene, and how they change to the next pixel.
+    let (q0, q1, q2) = (v8_mad(t[0], px, v8_mad(t[4], py, r[0])) * r[4], v8_mad(t[1], px, v8_mad(t[5], py, r[1])) * r[5], v8_mad(t[2], px, v8_mad(t[6], py, r[2])) * r[6])
+    let all = q0 + q1 + q2
+    let k = v8(1.0f32) / all
+    let (s0, s1, s2) = (q0 * k, q1 * k, q2 * k)
+    let (x0, x1, x2) = (t[0] * r[4], t[1] * r[5], t[2] * r[6])
+    let (y0, y1, y2) = (t[4] * r[4], t[5] * r[5], t[6] * r[6])
+    let (dx, dy) = (x0 + x1 + x2, y0 + y1 + y2)
+    let shares: [[f32; 8]; 9] = [
+        std.simd.f32x8.to_array(s0), std.simd.f32x8.to_array(s1), std.simd.f32x8.to_array(s2),
+        std.simd.f32x8.to_array((x0 - s0 * dx) * k), std.simd.f32x8.to_array((x1 - s1 * dx) * k), std.simd.f32x8.to_array((x2 - s2 * dx) * k),
+        std.simd.f32x8.to_array((y0 - s0 * dy) * k), std.simd.f32x8.to_array((y1 - s1 * dy) * k), std.simd.f32x8.to_array((y2 - s2 * dy) * k),
+    ]
+    let (here, right, above): ([simd<f32, 8>; 8], [simd<f32, 8>; 8], [simd<f32, 8>; 8]) = ([v8(0.0f32); 8], [v8(0.0f32); 8], [v8(0.0f32); 8])
+    let tints: [simd<f32, 4>; 8] = [std.simd.f32x4.splat(0.0f32); 8]
+    for i in 0u64..8 {
+        let item = w.bins.items[first + id[i].to_u64() - 1].to_u64() * 4
+        let (a, b, c) = (w.seen.tris[item].to_u64(), w.seen.tris[item + 1].to_u64(), w.seen.tris[item + 2].to_u64())
+        let (u, v, s) = (std.simd.f32x8.load(points, a), std.simd.f32x8.load(points, b), std.simd.f32x8.load(points, c))
+        here[i] = v8_mad(u, v8(shares[0][i]), v8_mad(v, v8(shares[1][i]), s * v8(shares[2][i])))
+        right[i] = v8_mad(u, v8(shares[3][i]), v8_mad(v, v8(shares[4][i]), s * v8(shares[5][i])))
+        above[i] = v8_mad(u, v8(shares[6][i]), v8_mad(v, v8(shares[7][i]), s * v8(shares[8][i])))
+        tints[i] = std.simd.f32x4.fma(std.simd.f32x4.load(points, a + 32), std.simd.f32x4.splat(shares[0][i]), std.simd.f32x4.fma(std.simd.f32x4.load(points, b + 32), std.simd.f32x4.splat(shares[1][i]), std.simd.f32x4.load(points, c + 32) * std.simd.f32x4.splat(shares[2][i])))
+    }
+    let (h, g, v) = (soft_across(here), soft_across(right), soft_across(above))
+    let (one_x, one_y) = (v8(1.0f32 / w.eye.wide.to_f32()), v8(1.0f32 / w.eye.high.to_f32()))
+    (SoftPatch {
+        rel: Three8 { x: h[0], y: h[1], z: h[2] }, px: Three8 { x: g[0], y: g[1], z: g[2] }, py: Three8 { x: v[0], y: v[1], z: v[2] },
+        n: Three8 { x: h[4], y: h[5], z: h[6] }, nx: Three8 { x: g[4], y: g[5], z: g[6] }, ny: Three8 { x: v[4], y: v[5], z: v[6] },
+        u: h[3], v: h[7], ux: g[3], vx: g[7], uy: v[3], vy: v[7], tint: v8_fours(tints),
+        x: (left + v8(x + 0.5f32)) * one_x, y: (low + v8(y + 0.5f32)) * one_y,
+    }, all * r[7])
+}
+
+/// The environment behind everything, in eight pixels.
+@inline(never) @overflow(wrap) priv fn soft_behind(w: SoftView, at: [u32; 8], x: f32, y: f32) -> Four8 {
+    let (xs, ys): ([f32; 8], [f32; 8]) = ([0.0f32; 8], [0.0f32; 8])
+    for k in 0u64..8 {
+        xs[k] = ((at[k] & 31u32).to_f32() + x + 0.5f32) / w.eye.wide.to_f32() * 2.0f32 - 1.0f32
+        ys[k] = (((at[k] & 0xFFFFu32) >> 5u32).to_f32() + y + 0.5f32) / w.eye.high.to_f32() * 2.0f32 - 1.0f32
+    }
+    let (px, py, m) = (std.simd.f32x8.from_array(xs), std.simd.f32x8.from_array(ys), w.back)
+    // From a point on the nearest plane that is seen to one on the farthest.
+    let (ax, ay, az, aw) = (soft_line(m, 0, px, py, -1.0f32), soft_line(m, 1, px, py, -1.0f32), soft_line(m, 2, px, py, -1.0f32), soft_line(m, 3, px, py, -1.0f32))
+    let (bx, by, bz, bw) = (soft_line(m, 0, px, py, 1.0f32), soft_line(m, 1, px, py, 1.0f32), soft_line(m, 2, px, py, 1.0f32), soft_line(m, 3, px, py, 1.0f32))
+    let d = Three8 { x: bx / bw - ax / aw, y: by / bw - ay / aw, z: bz / bw - az / aw }
+    let c = soft_around(w.light, d, v8(w.blur))
+    Four8 { r: c.x, g: c.y, b: c.z, a: v8(1.0f32) }
+}
+@inline(always) priv fn soft_line(m: [f32; 16], i: u64, x: simd<f32, 8>, y: simd<f32, 8>, z: f32) -> simd<f32, 8> { v8_mad(x, v8(m[i]), v8_mad(y, v8(m[4 + i]), v8(m[8 + i] * z + m[12 + i]))) }
+
+/// What lets light through, in its order. Triangles wait in the queue until one covers a sample that is covered already.
+@overflow(wrap) priv fn soft_through(w: SoftView, mut t: SoftTile, first: u64, from: u64, last: u64, most_x: u64, most_y: u64, x: f32, y: f32) {
+    let points = w.seen.points.view_of()
+    let (eye, samples) = (w.eye, w.eye.samples)
+    let look = SOFT_END
+    t.queue_id.clear()
+    t.queue_at.clear()
+    for k in from..last {
+        let item = w.bins.items[k].to_u64() * 4
+        let (a, b, c, own) = (w.seen.tris[item].to_u64(), w.seen.tris[item + 1].to_u64(), w.seen.tris[item + 2].to_u64(), w.seen.tris[item + 3])
+        if own != look { soft_flush(w, mut t, first, look, x, y); look = own }
+        if own == SOFT_DOT { soft_dot(w, mut t, a, x, y); continue }
+        let at = (k - first) * 16
+        let (low, high) = soft_plan(mut t.plans.slice_mut(at, at + 16), points, a, b, c, x, y, eye.flat)
+        let (left, right) = soft_part_of(points, a, b, c, 48, x)
+        let (bottom, top) = soft_part_of(points, a, b, c, 52, y)
+        let q: [f32; 16] = [0.0f32; 16]
+        for i in 0u64..16 { q[i] = t.plans[at + i] }
+        let deep = w.scene.looks[(own / 2u32).to_u64()].deep
+        let (l0, l1, l2) = (soft_least(q[0], q[4]), soft_least(q[1], q[5]), soft_least(q[2], q[6]))
+        for py in bottom..=std.num.min<u64>(top, most_y) {
+            for block in left / 8..=std.num.min<u64>(right, most_x) / 8 {
+                let step = soft_steps() + v8((block * 8).to_f32())
+                let masks: [u32; 8] = [0u32; 8]
+                let any = 0u32
+                for s in 0..samples {
+                    let (across, up) = (eye.across[s], py.to_f32() + eye.up[s])
+                    let place = (py * samples + s) * SOFT_TILE + block * 8
+                    let was = std.simd.f32x8.load_slice(t.near.view_of(), place)
+                    let n = v8_max(v8_min(v8_mad(v8(q[3]), step, v8(q[7] * up + q[11] + q[3] * across)), v8(high)), v8(low))
+                    let there = (v8_mad(v8(q[0]), step, v8(q[4] * up + q[8] + q[0] * across)) >= l0) & (v8_mad(v8(q[1]), step, v8(q[5] * up + q[9] + q[1] * across)) >= l1) & (v8_mad(v8(q[2]), step, v8(q[6] * up + q[10] + q[2] * across)) >= l2) & (n >= was)
+                    masks[s] = there.bitmask()
+                    any |= masks[s]
+                    if deep && masks[s] != 0u32 { soft_set8(mut t.near.slice_mut(place, place + 8), v8_pick(there, n, was)) }
+                }
+                if any == 0u32 { continue }
+                for lane in 0u32..8 {
+                    if any & (1u32 << lane) == 0u32 { continue }
+                    let mask = 0u32
+                    for s in 0..samples { mask |= ((masks[s] >> lane) & 1u32) << s.to_u32() }
+                    let px = py * SOFT_TILE + block * 8 + lane.to_u64()
+                    if t.waiting[px].to_u32() & mask != 0u32 { soft_flush(w, mut t, first, look, x, y) }
+                    t.waiting[px] = t.waiting[px] | mask.to_u8()
+                    t.queue_id.push((k - first + 1).to_u32())
+                    t.queue_at.push(px.to_u32() | (mask << 16u32))
+                }
+            }
+        }
+    }
+    soft_flush(w, mut t, first, look, x, y)
+}
+@inline(always) priv fn soft_set8(mut out: [f32], v: simd<f32, 8>) { std.simd.f32x8.store_slice(v, mut out, 0) }
+
+priv fn soft_flush(w: SoftView, mut t: SoftTile, first: u64, look: u32, x: f32, y: f32) {
+    if t.queue_id.len() == 0 { return }
+    soft_paint(w, mut t, first, look, w.eye.samples, x, y, true)
+    for i in 0..t.queue_at.len() { t.waiting[(t.queue_at[i] & 0xFFFFu32).to_u64()] = 0u8 }
+    t.queue_id.clear()
+    t.queue_at.clear()
+}
+
+/// A round dot, soft towards its edge.
+@overflow(wrap) priv fn soft_dot(w: SoftView, mut t: SoftTile, at: u64, x: f32, y: f32) {
+    let p = w.seen.points.view_of()
+    let (mx, my, radius, near) = (soft_real(p, at) - x, soft_real(p, at + 4) - y, soft_real(p, at + 8), soft_real(p, at + 32))
+    let additive = soft_real(p, at + 12) > 0.0f32
+    let paint = std.simd.f32x4.load(p, at + 16)
+    let (left, right) = soft_part(mx - radius - 1.0f32, mx + radius + 1.0f32)
+    let (bottom, top) = soft_part(my - radius - 1.0f32, my + radius + 1.0f32)
+    let samples = w.eye.samples
+    for py in bottom..=top {
+        let dy = py.to_f32() + 0.5f32 - my
+        for px in left..=right {
+            let dx = px.to_f32() + 0.5f32 - mx
+            let a = 1.0f32 - std.f32.clamp(((dx * dx + dy * dy).sqrt() - radius * 0.3f32) / (radius * 0.7f32 + 0.5f32), 0.0f32, 1.0f32)
+            if a <= 0.0f32 { continue }
+            let c = paint * std.simd.f32x4.splat(a * a)
+            let less = if additive { 1.0f32 } else { 1.0f32 - std.simd.f32x4.lane(c, 3) }
+            if additive { c = c * std.simd.f32x4.from_array([1.0f32, 1.0, 1.0, 0.0]) }
+            for s in 0..samples {
+                if near < t.near[(py * samples + s) * SOFT_TILE + px] { continue }
+                let to = ((py * SOFT_TILE + px) * samples + s) * 4
+                soft_mix(mut t.colors.slice_mut(to, to + 4), c, less)
+            }
+        }
+    }
+}
+
+/// Takes the finished tile to the picture.
+@overflow(wrap) priv fn soft_leave(t: SoftTile, slots: u64, mut out: [f32], mut keys: [f32], left: u64, wide: u64, keyed: bool) {
+    let part = 1.0f32 / slots.to_f32()
+    let share = std.simd.f32x4.splat(part)
+    for y in 0..std.num.min<u64>(out.len / (wide * 4), SOFT_TILE) {
+        for x in 0..std.num.min<u64>(wide - left, SOFT_TILE) {
+            let (px, to) = ((y * SOFT_TILE + x) * slots, y * wide + left + x)
+            let sum = std.simd.f32x4.load_slice(t.colors.view_of(), px * 4)
+            for s in 1..slots { sum = sum + std.simd.f32x4.load_slice(t.colors.view_of(), (px + s) * 4) }
+            std.simd.f32x4.store_slice(sum * share, mut out, to * 4)
+            if keyed {
+                let key = 0.0f32
+                for s in 0..slots { key += t.keys[px + s] }
+                keys[to] = key * part
+            }
+        }
+    }
+}

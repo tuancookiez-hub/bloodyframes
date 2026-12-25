@@ -8,13 +8,42 @@ test "words and options come in any order" {
 }
 
 test "wrong options are named" {
-    for line in ["--sclae 2", "--scale", "--json=1"] {
+    for line in ["--sclae 2", "--scale", "--json=1", "--out --json"] {
         let text = try { Args.parse(line.split(" "))?; "" } catch { SceneError { message } => message }
         assert text.contains("--")
     }
+    let text = try { Args.parse(["film", "-y"])?; "" } catch { SceneError { message } => message }
+    assert text.contains("no option -y")
     let a = Args.parse(["--scale", "no", "--draw", "paper"])?
     assert (a.number("scale", 1.0) ?? -1.0) == -1.0
     assert (a.pick("draw", ["auto", "card"]) ?? "refused") == "refused"
+}
+
+test "a command refuses options of other commands" {
+    for (command, line) in [("svg", "--scale"), ("new", "--draft"), ("timeline", "--every"), ("inspect", "--dra")] {
+        let a = Args { words: [], options: [Attr { name: line[2..line.len()].clone(), value: "1" }] }
+        let text = try { only_known(command, a)?; "" } catch { SceneError { message } => message }
+        assert text == "$command has no option $line. `help $command` lists them."
+    }
+    only_known("render", Args.parse(["--crf", "18", "--preset", "slow", "--range", "1s..2s", "--json", "--alpha"])?)?
+    only_known("inspect", Args.parse(["--every-frame", "--every", "3"])?)?
+}
+
+test "a moment and a file follow a scene in any order, and nothing else does" {
+    for (line, when, out) in [("s", "", ""), ("s 1s", "1s", ""), ("s a.png 1s", "1s", "a.png"), ("s 1s --out b.png", "1s", "b.png"), ("s --at 2s a.png", "2s", "a.png")] {
+        assert after_scene(Args.parse(line.split(" "))?, "strip", ["png"])? == (when.clone(), out.clone())
+    }
+    for (line, words) in [("s 1s 2s", "no use for \"2s\""), ("s a.png b.png", "no use for \"b.png\""), ("s a.jpg", "strip cannot write a.jpg. It writes .png")] {
+        let (a, text) = (Args.parse(line.split(" "))?, "")
+        text = try { let _ = after_scene(a, "strip", ["png"])?; "" } catch { SceneError { message } => message }
+        assert text.contains(words)
+    }
+}
+
+test "several moments are chosen with commas" {
+    let t = SceneTimeline { fps: 30, frames: 300, scenes: [SceneRange { name: "One, two", start: 0, end: 90 }, SceneRange { name: "End", start: 90, end: 300 }] }
+    assert moments_of(t, "1s,End,End@1s,30")? == [30, 90, 120] && moments_of(t, "One, two")? == [0] && moments_of(t, "")? == [0]
+    assert moment_text(t, 105) == "frame 105, 3.50s, End"
 }
 
 test "a scene's name is its file, or its folder for scene.blood" {

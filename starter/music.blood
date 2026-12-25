@@ -1,0 +1,44 @@
+/// The music of a starter, made here so that the program need not carry a sound file.
+namespace bloodyframes
+
+priv const MUSIC_RATE: u64 = 22050
+
+/// A soft beat, twice a second, under chords of plucked notes that change every two seconds, as a WAV file.
+priv fn starter_music(seconds: u64) -> Vec<u8> {
+    let out = Vec.filled<f32>(seconds * MUSIC_RATE * 2, 0.0f32)
+    // A minor, F, C and G, in half tones from the A at 220 Hz.
+    let chords: [[f64; 4]; 4] = [[0.0, 3.0, 7.0, 12.0], [-4.0, 0.0, 3.0, 8.0], [-2.0, 3.0, 7.0, 10.0], [-2.0, 2.0, 5.0, 10.0]]
+    let order: [u64; 8] = [0, 1, 2, 3, 2, 3, 1, 2]
+    for step in 0..seconds * 4 {
+        let (at, chord) = (step.to_f64() / 4.0, chords[step / 8 % 4])
+        music_note(mut out, at, 220.0 * std.f64.pow(2.0, chord[order[step % 8]] / 12.0), 0.17, 3.5, if step % 2 == 0 { 0.35 } else { 0.65 })
+        if step % 4 == 0 { music_note(mut out, at, 55.0 * std.f64.pow(2.0, chord[0] / 12.0), 0.25, 2.5, 0.5) }
+        if step % 2 == 0 { music_beat(mut out, at) }
+    }
+    wav_of(out, MUSIC_RATE)
+}
+
+/// A plucked string of `hz` from second `at`, gone the sooner the larger `fade` is. `side` is 0 for left, 1 for right.
+priv fn music_note(mut out: Vec<f32>, at: f64, hz: f64, loud: f64, fade: f64, side: f64) {
+    let turn = 2.0 * std.f64.PI * hz
+    music_mix(mut out, at, 1.6, side) { t =>
+        loud * std.f64.min(t / 0.005, 1.0) * std.f64.exp(-t * fade) * (std.f64.sin(turn * t) + 0.3 * std.f64.sin(2.0 * turn * t) + 0.1 * std.f64.sin(3.0 * turn * t))
+    }
+}
+
+/// A drum: a low tone that falls.
+priv fn music_beat(mut out: Vec<f32>, at: f64) {
+    music_mix(mut out, at, 0.4, 0.5) { t => 0.42 * std.f64.min(t / 0.002, 1.0) * std.f64.exp(-t * 11.0) * std.f64.sin(2.0 * std.f64.PI * (46.0 * t + 2.6 * (1.0 - std.f64.exp(-t * 30.0)))) }
+}
+
+/// Adds `length` seconds of `wave` from second `at`.
+priv fn music_mix(mut out: Vec<f32>, at: f64, length: f64, side: f64, wave: (f64) -> f64) {
+    let from = (at * MUSIC_RATE.to_f64()).to_u64()
+    for i in 0..(length * MUSIC_RATE.to_f64()).to_u64() {
+        let place = (from + i) * 2
+        if place >= out.len() { return }
+        let x = wave(i.to_f64() / MUSIC_RATE.to_f64())
+        out[place] += (x * 2.0 * (1.0 - side)).to_f32()
+        out[place + 1] += (x * 2.0 * side).to_f32()
+    }
+}

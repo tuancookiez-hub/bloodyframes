@@ -5,6 +5,7 @@
 namespace bloodyframes
 
 pub struct Painter {
+    /// Has no pixels before the first `flush`: frames that the card draws and keeps never need them.
     pub canvas: svg.Canvas,
     // Kept beside the canvas, which is away while it is drawn on.
     priv canvas_w: u64,
@@ -16,6 +17,8 @@ pub struct Painter {
     priv scratch: svg.RasterScratch,
     priv back: u32,
     priv runs: Vec<Run>,
+    /// So many runs are on the canvas already, because a shader had to see them.
+    priv done: u64,
     priv waiting: Vec<Disc>,
     priv texts: Vec<svg.PathBuf>,
     priv covered: Vec<bool>,
@@ -28,6 +31,8 @@ pub struct Painter {
     priv mattes: Vec<Matte>,
     priv effects: Vec<Effect>,
     priv shades: Vec<Shade>,
+    /// Addresses of shaders that read what is below them, see shader/below.blood.
+    priv shaders: Vec<str>,
     priv luts: Vec<Vec<u32>>,
     priv album: Album,
     /// Runs before this one belong to an outer group, so new ones must not join them.
@@ -35,10 +40,11 @@ pub struct Painter {
     // Pixels of finished sheets, for the next one, and one row of colours.
     priv spare: Vec<Vec<u8>>,
     priv row: Vec<u8>,
-    // Finished filters of earlier frames, see paint/keep.blood.
+    // Finished filters of earlier frames, see paint/keep.blood, and how many frames there were.
     priv kept: Vec<KeptLayer>,
     priv clock: u64,
     priv card: CardSide,
+    priv memo: Memo<Outlines>,
 }
 
 @derive(Copy)
@@ -61,13 +67,14 @@ priv struct Run {
 priv const TILE: u64 = 16
 
 pub fn Painter.new(w: u64, h: u64) -> Painter fails { svg.Error } {
+    let _ = svg.validate_canvas_size(w, h)?
     Painter {
-        canvas: svg.canvas_try_new(w, h)?, canvas_w: w, canvas_h: h, view: svg.tf_identity(), cull: true,
+        canvas: svg.Canvas { width: w, height: h, pixels: [] }, canvas_w: w, canvas_h: h, view: svg.tf_identity(), cull: true,
         path: svg.path_buf_new(256), scratch: svg.raster_scratch_new(w, h),
-        back: 0u32, runs: [], waiting: [], texts: [], covered: [], keep: [],
+        back: 0u32, runs: [], done: 0, waiting: [], texts: [], covered: [], keep: [],
         cols: (w + TILE - 1) / TILE, rows: (h + TILE - 1) / TILE,
-        nested: [], layers: [], mattes: [], effects: [], shades: [], luts: [], album: Album.new(),
-        floor: 0, spare: [], row: [], kept: [], clock: 0, card: card_side(),
+        nested: [], layers: [], mattes: [], effects: [], shades: [], shaders: [], luts: [], album: Album.new(),
+        floor: 0, spare: [], row: [], kept: [], clock: 0, card: card_side(), memo: Memo.new<Outlines>(OUTLINES_ROOM),
     }
 }
 
@@ -82,6 +89,7 @@ pub fn Painter.clear(mut p: Painter, color: u32) {
 
 priv fn wipe(mut p: Painter) {
     p.runs.clear()
+    p.done = 0
     p.waiting.clear()
     p.texts.clear()
     p.nested.clear()
@@ -89,6 +97,7 @@ priv fn wipe(mut p: Painter) {
     p.mattes.clear()
     p.effects.clear()
     p.shades.clear()
+    p.shaders.clear()
     p.luts.clear()
     p.floor = 0
 }
@@ -97,6 +106,7 @@ priv fn wipe(mut p: Painter) {
 priv fn forget(mut p: Painter) {
     wipe(mut p)
     p.album.drop_lent()
+    forget_filters(mut p)
 }
 
 pub fn Painter.circle(mut p: Painter, cx: f64, cy: f64, r: f64, color: u32) {
@@ -212,12 +222,22 @@ priv fn lift_canvas(mut p: Painter) -> Sheet {
     Sheet { canvas: std.mem.replace(mut p.canvas, svg.Canvas { width: 0, height: 0, pixels: [] }), x: 0, y: 0 }
 }
 
+/// Gives the canvas its memory.
+priv fn need_pixels(mut p: Painter) { if p.canvas.pixels.len() == 0 { p.canvas.pixels = Vec.filled<u8>(p.canvas_w * p.canvas_h * 4, 0) } }
+
+/// Draws the first `to` runs onto `canvas`, those that are not there yet.
+priv fn paint_until(mut p: Painter, to: u64) {
+    if p.done == 0 { need_pixels(mut p); svg.canvas_clear(mut p.canvas, p.back) }
+    let s = lift_canvas(mut p)
+    for r in p.done..to { paint_run(mut p, p.runs[r], mut s) }
+    p.done = to
+    p.canvas = move s.canvas
+}
+
 /// Draws everything recorded onto `canvas`, on the processor.
 pub fn Painter.flush(mut p: Painter) {
-    svg.canvas_clear(mut p.canvas, p.back)
-    let s = lift_canvas(mut p)
-    for r in 0..p.runs.len() { paint_run(mut p, p.runs[r], mut s) }
-    p.canvas = move s.canvas
+    let all = p.runs.len()
+    paint_until(mut p, all)
     forget(mut p)
 }
 

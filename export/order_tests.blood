@@ -18,7 +18,8 @@ priv fn order_shown(n: u64) -> u64 { if n < 70 { n + 40 } else { n - 60 } }
 priv fn order_export(dir: str, scene: str, first: u64, frames: u64, options: Vec<str>) -> str needs { MediaSys, SceneSys, GpuSys, std.tasks.Tasks, std.sys.Fs, std.sys.Process } {
     try {
         let e = Export { width: 256, height: 32, fps: 30, first, frames, media: dir.clone(), jobs: 6, bitrate: "", options: options.clone(), matrix: .Bt601 }
-        export_film(e, scene, Fonts { list: [] }, "$dir/parts", "$dir/out.mp4")?
+        let fonts = Fonts { list: [] }
+        export_film(e, scene, mut fonts, "$dir/parts", "$dir/out.mp4")?
         ""
     } catch { SceneError { message } => message, std.sys.IoError { path, .. } => path }
 }

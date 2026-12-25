@@ -1,0 +1,81 @@
+/// How good a film becomes, or how large: a constant quality for every encoder that knows one, and a bitrate for the others.
+namespace bloodyframes
+
+/// How FFmpeg tells an encoder a quality: the word for it, one that is hard to tell from the original, and what goes along.
+/// `draft` is added to that for a film that only has to be quick.
+priv struct Quality { word: str, usual: f64, draft: f64 = 8.0, more: Vec<str> = [] }
+
+/// Nothing for encoders that only know a bitrate. The usual ones were chosen with VMAF, so that a film looks about the same from all of the
+/// common encoders.
+priv fn quality_of(codec: str) -> Option<Quality> {
+    match codec {
+        "libx264" | "libx264rgb" => .Some(Quality { word: "-crf", usual: 18.0 }),
+        "libx265" => .Some(Quality { word: "-crf", usual: 20.0 }),
+        "libsvtav1" => .Some(Quality { word: "-crf", usual: 22.0 }),
+        "libvpx" | "libvpx-vp9" | "libaom-av1" => .Some(Quality { word: "-crf", usual: 24.0, more: ["-b:v", "0"] }),
+        "h264_nvenc" => .Some(Quality { word: "-cq", usual: 19.0, more: ["-rc", "vbr", "-b:v", "0"] }),
+        "hevc_nvenc" => .Some(Quality { word: "-cq", usual: 21.0, more: ["-rc", "vbr", "-b:v", "0"] }),
+        "av1_nvenc" => .Some(Quality { word: "-cq", usual: 24.0, more: ["-rc", "vbr", "-b:v", "0"] }),
+        "mpeg4" | "mpeg2video" | "mpeg1video" | "msmpeg4" | "msmpeg4v2" | "wmv1" | "wmv2" | "flv" | "h263" | "h263p" | "mjpeg" => .Some(Quality { word: "-q:v", usual: 3.0, draft: 5.0 }),
+        // More is better only here.
+        "libtheora" => .Some(Quality { word: "-q:v", usual: 9.0, draft: -4.0 }),
+        _ => .None,
+    }
+}
+
+/// The number for the encoder, as asked for or the usual one.
+priv fn quality_in(e: Export, q: Quality) -> f64 { if e.crf >= 0.0 { e.crf } else if e.draft { q.usual + q.draft } else { q.usual } }
+
+/// Whether nothing but the picture and the format decides how large the film gets.
+priv fn sizes_itself(codec: str) -> bool {
+    match codec { "ffv1" | "png" | "qtrle" | "prores_ks" | "bmp" | "tiff" | "targa" => true, _ => false }
+}
+
+/// A generous bitrate, in bits a second: 8 million for 1920x1080 at 30 frames a second. Twice the picture takes twice as much, and twice the
+/// frames only half as much again, because they are more alike.
+pub fn usual_bits(w: u64, h: u64, fps: u64) -> u64 { std.num.clamp<u64>(8000000 * w * h / (1920 * 1080) * (30 + fps) / 60, 1000000, 400000000) }
+
+/// More than this no second of a film with a constant quality gets. Without a limit, noise on the whole picture takes any amount. H.265 and
+/// AV1 need less, and above 60 million a film of 4K would be marked as one for the largest players only.
+priv fn most_bits(e: Export, codec: str) -> u64 {
+    let most = usual_bits(e.width, e.height, e.fps) * 5 / 2
+    if !codec.starts_with("h264") && e.width * e.height <= 3840 * 2160 { std.num.min<u64>(most, 60000000) } else { most }
+}
+
+/// The settings that decide the size in an encoder's own way.
+priv const RATE_WORDS: str = " -crf -cq -qp -q -q:v -qscale -qscale:v -b -b:v -rc -global_quality -cqp -lossless -qp_i -quality -rate_control "
+
+/// What FFmpeg is told about it for the encoder `codec`.
+priv fn rate_words(e: Export, codec: str) -> Vec<str> {
+    if sizes_itself(codec) { return [] }
+    if e.bitrate != "" { return ["-b:v", e.bitrate.clone()] }
+    if e.crf < 0.0 { for o in e.options { if RATE_WORDS.contains(" $o ") { return [] } } }
+    // Of an encoder unknown here FFmpeg says itself whether it has such a scale.
+    let .Some(q) = quality_of(codec) else { return if e.crf >= 0.0 { ["-crf", short_number(e.crf)] } else { ["-b:v", "${usual_bits(e.width, e.height, e.fps)}"] } }
+    let out = q.more.clone()
+    out.push(q.word.clone())
+    out.push(short_number(quality_in(e, q)))
+    if codec.ends_with("_nvenc") { out.push("-maxrate"); out.push("${most_bits(e, codec)}") }
+    out
+}
+
+/// `18` and `17.5`.
+priv fn short_number(x: f64) -> str { if x >= 0.0 && x < 1000000.0 && x == std.f64.floor(x) { "${x.to_u64()}" } else { "$x" } }
+
+/// How much colour a pixel format of FFmpeg keeps, 0 to 3, and in how many bits: `yuv422p10le` and `p210le` are both 2 and 10.
+priv fn format_kind(format: str) -> (u64, u64) {
+    let short = format.replace("le", "").replace("be", "")
+    let from = short.len()
+    while from > 0 && short.byte(from - 1) >= 48u8 && short.byte(from - 1) <= 57u8 { from -= 1 }
+    let last: u64 = std.num.parse_u64(short[from..short.len()]) ?? 8
+    let colors: u64 = if is_rgb(format) || format.contains("444") || format.starts_with("p41") || format == "nv24" { 3 } else if format.contains("422") || format.starts_with("p21") || format == "nv16" { 2 } else if format.starts_with("gray") { 0 } else { 1 }
+    // The last digits of `p010` and `p210` are 10 as well.
+    let bits: u64 = if format.starts_with("nv") { 8 } else if last > 100 { last % 100 } else { last }
+    (colors, if bits < 9 || bits > 16 { 8 } else { bits })
+}
+
+/// Whether `got` keeps what `asked` does. FFmpeg takes another format without a word when an encoder does not know the one asked for.
+priv fn keeps_format(asked: str, got: str) -> bool {
+    let (a, g) = (format_kind(asked), format_kind(got))
+    asked == got || (g.0 >= a.0 && g.1 >= a.1 && (!keeps_alpha(asked) || keeps_alpha(got)))
+}

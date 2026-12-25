@@ -1,0 +1,43 @@
+/// `new`: a folder with a film in it to change.
+namespace bloodyframes
+
+/// `new NAME`.
+priv fn new_project(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, SceneError } {
+    if a.words.len() > 1 { fail SceneError { message: "new takes one name, and \"${a.words[1]}\" is one too many. Put a name with spaces in quotes" } }
+    let dir = if a.words.len() == 0 { "" } else { a.words[0].trim().replace("\\", "/") }
+    while dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+    if dir == "" { fail SceneError { message: "Which name? new NAME makes a folder with a film in it" } }
+    let (w, h) = new_size(a.get("size", "1920x1080"))?
+    let files = new_files(a.pick("template", ["simple", "story"])?, w, h, a.whole("fps", 30)?, a.get("title", "Hello, video"))
+    if !a.has("force") {
+        for f in files { if std.sys.Fs.exists("$dir/${f.0}") ?? false { fail SceneError { message: "$dir/${f.0} is already there. --force replaces it" } } }
+    }
+    std.sys.Fs.make_dir_all("$dir/media")?
+    for f in files { std.sys.Fs.write("$dir/${f.0}", f.1)? }
+    let list = std.text.join([std.json.encode("$dir/${f.0}") for f in files], ",")
+    let name = if dir.contains(" ") { "\"$dir\"" } else { dir.clone() }
+    std.sys.Stdio.write_out(if a.has("json") { "{\"scene\":${std.json.encode("$dir/scene.blood")},\"media\":${std.json.encode("$dir/media")},\"files\":[$list]}\n" } else {
+        "Made $dir/scene.blood\n\n  preview $name     see it, and change it while it plays\n  still $name 1s    one moment as a picture\n  render $name      make the film\n\nPut fonts, pictures and sounds in $dir/media.\n"
+    })?
+}
+
+/// `1080x1920`. Video needs even numbers.
+priv fn new_size(text: str) -> (u64, u64) fails { SceneError } {
+    let p = std.text.split_once(text.lower(), "x") ?? std.text.Pair { before: "", after: "" }
+    let (w, h) = (std.num.parse_u64(p.before) ?? 0, std.num.parse_u64(p.after) ?? 0)
+    if w == 0 || h == 0 || w % 2 == 1 || h % 2 == 1 { fail SceneError { message: "--size is a width and a height, both even, such as 1080x1920, not $text" } }
+    (w, h)
+}
+
+/// The files of a new film and what is in them. The starters work as they are, so what was asked for only takes the place of
+/// something in them.
+priv fn new_files(template: str, w: u64, h: u64, fps: u64, title: str) -> Vec<(str, Vec<u8>)> {
+    let words = title.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "$$$$").replace("\n", " ")
+    let filled = (if template == "story" { STORY } else { STARTER }).trim_start().replace("width: 1920, height: 1080, fps: 30", "width: $w, height: $h, fps: $fps").replace("\"Hello, video\"", "\"$words\"")
+    let out = [("scene.blood", std.bytes.of_str(filled))]
+    if template == "story" {
+        out.push(("media/words.json", std.bytes.of_str(STORY_WORDS.trim_start())))
+        out.push(("media/music.wav", starter_music(10)))
+    }
+    out
+}

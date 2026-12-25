@@ -1,19 +1,28 @@
-/// As much of HTTP/1.1 as the preview page needs: requests without a body, answers of a known length.
+/// As much of HTTP/1.1 as the preview page needs: requests with a short body or none, answers of a known length.
 namespace bloodyframes
 
+/// `key` is what the page was given to change something, `length` how many bytes of body follow, and `body` that text.
 @derive(Eq, Show)
-priv struct Ask { method: str, path: str, query: str, host: str, origin: str, page: bool, keep: bool }
+priv struct Ask { method: str, path: str, query: str, host: str, origin: str, key: str, keep: bool, length: u64 = 0, body: str = "" }
 
-/// The longest request that is read.
+/// The longest head of a request that is read, and the longest body.
 priv const ASK_LIMIT: u64 = 16384
+priv const ASK_BODY_LIMIT: u64 = 4 << 20
 
-/// Reads the first request in `text`, which ends with an empty line. Nothing when it is not one.
+/// Where the body of the request in `d` begins, or 0 when its head is not complete yet.
+priv fn ask_head_end(d: [u8]) -> u64 {
+    let at = std.bytes.find(d, 0, d.len, "\r\n\r\n")
+    if at < d.len { at + 4 } else { 0 }
+}
+
+/// Reads the head of a request, which ends with an empty line. Nothing when it is not one, or could be read in two ways.
 priv fn read_ask(text: str) -> Option<Ask> {
     let lines = text.split("\r\n")
     let first = lines[0].split(" ")
     if first.len() != 3 || !first[2].starts_with("HTTP/1.") || !first[1].starts_with("/") { return .None }
     let cut = first[1].find("?") ?? first[1].len()
-    let a = Ask { method: first[0].clone(), path: first[1][0..cut].clone(), query: if cut < first[1].len() { first[1][cut + 1..first[1].len()].clone() } else { "" }, host: "", origin: "", page: false, keep: first[2] == "HTTP/1.1" }
+    let a = Ask { method: first[0].clone(), path: first[1][0..cut].clone(), query: if cut < first[1].len() { first[1][cut + 1..first[1].len()].clone() } else { "" }, host: "", origin: "", key: "", keep: first[2] == "HTTP/1.1" }
+    let sized = false
     for i in 1..lines.len() {
         let colon = lines[i].find(":") ?? { continue }
         let name = std.text.ascii_lower_str(lines[i][0..colon].clone())
@@ -21,23 +30,67 @@ priv fn read_ask(text: str) -> Option<Ask> {
         match name {
             // Two hosts would let one be checked and the other be meant.
             "host" => { if a.host != "" { return .None }; a.host = value }
-            "origin" => a.origin = value
-            "x-bloodyframes" => a.page = true
+            "origin" => { if a.origin != "" { return .None }; a.origin = value }
+            "x-bloodyframes" => a.key = value
             "connection" => { if value.contains("close") { a.keep = false } }
-            "content-length" => { if value != "0" { return .None } }
+            "content-length" => {
+                if sized { return .None }
+                sized = true
+                a.length = ask_length(value)?
+            }
             "transfer-encoding" => { return .None }
             _ => {}
         }
     }
+    // Only what changes something brings a body.
+    if a.length > 0 && a.method != "POST" { return .None }
     .Some(a)
 }
 
+/// The length of a body, or nothing when it is no plain number or too large.
+priv fn ask_length(value: str) -> Option<u64> {
+    if value == "" || value.len() > 9 { return .None }
+    for i in 0..value.len() { if !is_digit(value.byte(i)) { return .None } }
+    let n = std.num.parse_u64(value) ?? { return .None }
+    if n > ASK_BODY_LIMIT { .None } else { .Some(n) }
+}
+
 /// Whether the request comes from a page of this program. Other web sites can reach a local port too: under a name of
-/// their own that leads here, which the host gives away, or with a plain form, which cannot send the extra header.
-priv fn welcome(a: Ask, port: u16) -> bool {
-    if a.host != "127.0.0.1:$port" && a.host != "localhost:$port" { return false }
+/// their own that leads here, which the host gives away, or blindly. So whatever changes something, or only sets the program
+/// to work, needs the key. It stands in the page, which they cannot read.
+priv fn welcome(a: Ask, port: u16, key: str) -> bool {
+    // Browsers leave out the port that every web site has.
+    let at = if port == 80u16 { "" } else { ":$port" }
+    if a.host != "127.0.0.1$at" && a.host != "localhost$at" { return false }
     if a.origin != "" && a.origin != "http://${a.host}" { return false }
-    a.method == "GET" || a.page
+    let page = a.path == "/" || a.path.ends_with(".css") || a.path.ends_with(".js")
+    (page && a.method == "GET") || (key != "" && a.key == key)
+}
+
+/// What has come in on a connection: only a part of a request, nothing this program knows, one that may not be made, or a whole one.
+priv enum Heard { Part, Broken, Unwelcome, Whole { ask: Ask } }
+
+priv fn hear(d: [u8], port: u16, key: str) -> Heard {
+    let head = ask_head_end(d)
+    if head == 0 { return if d.len > ASK_LIMIT { .Broken } else { .Part } }
+    if head > ASK_LIMIT { return .Broken }
+    let .Some(a) = read_ask(std.text.from_utf8_slice(d[0..head]) ?? "") else { return .Broken }
+    // Whoever may not ask is told so before a body is waited for.
+    if !welcome(a, port, key) { return .Unwelcome }
+    if d.len < head + a.length { return .Part }
+    // Browsers wait for an answer before they ask again.
+    if d.len > head + a.length { return .Broken }
+    a.body = std.text.from_utf8_slice(d[head..d.len]) catch { _ => { return .Broken } }
+    .Whole { ask: a }
+}
+
+/// The text called `name` in the query, or nothing. Characters written as `%20` are read, broken ones are nothing.
+priv fn ask_word(a: Ask, name: str) -> str {
+    for part in a.query.split("&") {
+        let pair = std.text.split_once(part, "=") ?? { continue }
+        if pair.before == name { return std.text.from_utf8_slice(plain_bytes(pair.after)) ?? "" }
+    }
+    ""
 }
 
 /// The number called `name` in the query.
@@ -61,23 +114,32 @@ priv fn answer_head(a: Answer, keep: bool) -> str {
     "HTTP/1.1 ${a.status} $word\r\nContent-Type: ${a.kind}\r\nContent-Length: ${a.body.len()}\r\nConnection: ${if keep { "keep-alive" } else { "close" }}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\r\n"
 }
 
-/// Left and right in turn as a WAV file of 16-bit samples.
+/// Left and right in turn as a WAV file: samples of 16 bits, or with `real` numbers of 32 bits, which lose nothing.
 @overflow(wrap)
-priv fn wav_of(samples: Vec<f32>, rate: u64) -> Vec<u8> {
-    let size = samples.len() * 2
-    let b = std.bytes.Bytes.with_capacity(44 + size)
+priv fn wav_of(samples: Vec<f32>, rate: u64, real: bool = false) -> Vec<u8> {
+    let (bytes, more): (u64, u64) = if real { (4, 14) } else { (2, 0) }
+    let size = samples.len() * bytes
+    let b = std.bytes.Bytes.with_capacity(44 + more + size)
     b.push_str("RIFF")
-    b.push_u32_le((36 + size).to_u32())
+    b.push_u32_le((36 + more + size).to_u32())
     b.push_str("WAVEfmt ")
-    b.push_u32_le(16u32)
-    b.push_u16_le(1u16)
+    b.push_u32_le(if real { 18u32 } else { 16u32 })
+    b.push_u16_le(if real { 3u16 } else { 1u16 })
     b.push_u16_le(2u16)
     b.push_u32_le(rate.to_u32())
-    b.push_u32_le((rate * 4).to_u32())
-    b.push_u16_le(4u16)
-    b.push_u16_le(16u16)
+    b.push_u32_le((rate * 2 * bytes).to_u32())
+    b.push_u16_le((2 * bytes).to_u16())
+    b.push_u16_le((8 * bytes).to_u16())
+    if real {
+        // Nothing follows about the format, but how many samples there are on each side.
+        b.push_u16_le(0u16)
+        b.push_str("fact")
+        b.push_u32_le(4u32)
+        b.push_u32_le((samples.len() / 2).to_u32())
+    }
     b.push_str("data")
     b.push_u32_le(size.to_u32())
+    if real { for s in samples { b.push_u32_le(std.f32.to_bits(s)) }; return b.into_vec() }
     for s in samples {
         let x = std.f64.clamp(s.to_f64(), -1.0, 1.0) * 32767.0
         // Shifted up so that the cut to a whole number rounds the same on both sides of zero.

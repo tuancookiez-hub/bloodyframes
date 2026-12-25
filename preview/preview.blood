@@ -3,20 +3,26 @@ namespace bloodyframes
 
 pub shareable extern service PreviewSys {
     priv fn open(title: [u8], flags: u32) -> i32 = "bf_preview_open";
-    priv fn wait(ms: u32) -> i32 = "bf_preview_wait";
+    /// 0 when no window could be made. Only to be asked when the preview is over.
+    priv fn opened() -> i32 = "bf_preview_opened";
+    priv fn wait(ms: u32, calm: u32) -> i32 = "bf_preview_wait";
     priv fn folder(path: [u8]) = "bf_preview_folder";
     priv fn scene(shape: [u32], names: [u8], mut job: [u32]) -> i32 = "bf_preview_scene";
     priv fn problem(text: [u8]) = "bf_preview_problem";
-    priv fn next(mut job: [u32], rested: i32) -> i32 = "bf_preview_next";
+    priv fn next(mut job: [u32], patience: u32, worker: i32, seat: i32) -> i32 = "bf_preview_next";
     priv fn done(job: [u32], pixels: [u8]) = "bf_preview_done";
     priv fn failed(job: [u32], text: [u8]) = "bf_preview_failed";
     priv fn say(text: [u8]) = "bf_preview_say";
     priv fn sound(samples: [f32], rate: u32) = "bf_preview_sound";
     priv fn no_sound(why: [u8]) = "bf_preview_no_sound";
+    priv fn tracks(list: [u8], waves: [u8]) = "bf_preview_tracks";
+    priv fn comment(id: u32, mut out: [u8]) -> u64 = "bf_preview_comment";
+    priv fn told(id: u32, line: [u8]) = "bf_preview_told";
+    priv fn terminal() -> i32 = "bf_preview_terminal";
 }
 
 /// `preview SCENE [TIME]`. Returns when the window closes.
-priv fn preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, SceneSys, PreviewSys } fails { SceneError } {
+priv fn preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, SceneSys, GpuSys, PreviewSys } fails { SceneError } {
     let path = scene_path(a, "preview SCENE [TIME]")?
     let cores = std.tasks.Tasks.width()
     if cores < 2 { fail SceneError { message: "The preview needs at least two processor threads" } }
@@ -31,20 +37,21 @@ priv fn preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdi
         _ => { fail SceneError { message: "The preview window did not open" } }
     }
     let start = if a.words.len() > 1 { a.words[1].clone() } else { a.get("at", "") }
-    let home = Home { path: path.clone(), ffmpeg: reading_ffmpeg(a), folders: font_folders() }
+    let home = Home { path: path.clone(), ffmpeg: reading_ffmpeg(a), folders: font_folders(), voice: review_voice(a, std.sys.Stdio.is_tty(1i32) || PreviewSys.terminal() == 1i32) }
     let wanted = std.sync.Channel.unbounded<Mix>()
     // One for all workers, so every file is examined once.
-    let media = Media.for_scene(media_of(path), home.ffmpeg, compiling(true))
+    let media = Media.for_scene(media_of(path), home.ffmpeg, compiling(a, true))
     defer media.close()
     // The sound comes last: with only two threads there is a picture and no sound, never the other way round.
     let lanes: Vec<u64> = []
     for n in 0..drawers + 2 { lanes.push(n) }
     let _ = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane =>
         if lane == 0 { watch(home, start, wanted, media); wanted.close() }
-        else if lane <= drawers { draw_on_request(home, media) }
+        else if lane <= drawers { draw_on_request(home, media, lane - 1) }
         else { mix_on_request(home, wanted) }
     }
     std.sync.Channel.release(move wanted)
+    if PreviewSys.opened() == 0i32 { fail SceneError { message: "The preview window did not open: Windows gave this program none. `preview --web` shows the film in the browser." } }
 }
 
 /// A file as it was when last looked at. A missing file has the largest length.
@@ -68,6 +75,7 @@ priv fn stamps_in(dir: str, mut out: Vec<Stamp>) needs { std.sys.Fs } {
     }
 }
 
+/// Every file of a film: its scene, others beside that, and all in `media`.
 priv fn look(files: Vec<str>, media: str) -> Vec<Stamp> needs { std.sys.Fs } {
     let out = [stamp(f) for f in files]
     // A new file beside a scene belongs to it too.
@@ -83,9 +91,11 @@ priv const TIDY_AFTER_MS: f64 = 1500.0
 priv const SOUND_RATE: u64 = 48000
 /// How long a file must rest before a mistake in it is believed: editors write in pieces.
 priv const REST_MS: u32 = 120
+/// Looking at the files takes one part in so many of the time at most, however many there are.
+priv const LOOK_SHARE: f64 = 25.0
 
 /// What does not change while the window is open.
-priv struct Home { path: str, ffmpeg: str, folders: Vec<str> }
+priv struct Home { path: str, ffmpeg: str, folders: Vec<str>, voice: Voice = Voice { json: true, color: false, folder: "" } }
 
 /// What one worker draws with besides the scene: the fonts and clips of its folder.
 priv linear struct Kit { fonts: Fonts, clips: Clips, seen: Vec<Stamp>, trouble: str }
@@ -113,7 +123,7 @@ priv fn refresh_kit(mut k: Kit, h: Home) needs { MediaSys, std.sys.Fs, std.sys.P
 }
 
 /// Loads the scene, shows its first picture, and does it again whenever a file changes.
-priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, PreviewSys } {
+priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, SceneSys, GpuSys, PreviewSys } {
     let path = h.path.clone()
     let kit = open_kit(h)
     defer close_kit(move kit)
@@ -122,6 +132,7 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
     let from = start.clone()
     // The mistake met last, waiting to be believed.
     let doubt = ""
+    let warned: Vec<str> = []
     let folder = std.bytes.of_str(folder_of(path))
     PreviewSys.folder(folder.view_of())
     while true {
@@ -138,10 +149,13 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
             if uncompiled(path) { say("Compiling") }
             let r = load_reel(id, path, mut kit.fonts, m)?
             files = r.files.clone()
-            show_scene(r, from, mut kit, m)
+            let seconds = r.info.frames.to_f64() / r.info.fps.to_f64()
+            let first = new_desk(move r, 0)?
+            show_scene(mut first, from, mut kit, m)
             from = ""
             let tracks = scene_sound(id, mut kit.fonts, m)?
-            let _ = wanted.send(Mix { tracks, seconds: r.info.frames.to_f64() / r.info.fps.to_f64() })
+            let _ = wanted.send(Mix { tracks, seconds })
+            warned = film_warnings(first.reel, mut kit.fonts, m, path, warned)
         } catch { SceneError { message } => {
             for f in scene_files(id) { if !files.contains(f) { files.push(f.clone()) } }
             problem = panelled(explain(message, scene_files(id), path))
@@ -157,18 +171,37 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
         let sure = rested || problem == doubt
         if problem != "" && sure { tell_problem(problem) }
         let unsure = problem != "" && !sure
-        let quiet_from = now_ms()
-        let tidy = false
-        while true {
-            let state = PreviewSys.wait(if unsure { REST_MS } else { LOOK_EVERY_MS })
-            if state == 0i32 { return }
-            if state == 2i32 || look(files, media) != seen { break }
-            let quiet = now_ms() - quiet_from
-            if unsure && quiet >= REST_MS.to_f64() { break }
-            if !tidy && quiet >= TIDY_AFTER_MS { m.rest(); tidy = true }
-        }
+        if !wait_for_change(files, media, seen, unsure, m) { return }
         doubt = problem
     }
+}
+
+/// Waits until the film has to be loaded again: a file is not as in `seen`, or somebody asked for it. With `unsure` that is after a
+/// moment in any case. False when the window has closed.
+priv fn wait_for_change(files: Vec<str>, media: str, seen: Vec<Stamp>, unsure: bool, m: Media) -> bool needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, PreviewSys } {
+    let from = now_ms()
+    let tidy = false
+    let shelf = look([], media)
+    // The files in `media` while somebody writes there. Most can only be read when they are whole.
+    let growing: Vec<Stamp> = []
+    let took = now_ms() - from
+    while true {
+        let calm = std.f64.clamp(took * LOOK_SHARE, 100.0, 5000.0).to_u32()
+        let state = PreviewSys.wait(if unsure || growing.len() > 0 { REST_MS } else { std.num.max(LOOK_EVERY_MS, calm) }, calm)
+        if state == 0i32 { return false }
+        if state == 2i32 { return true }
+        let began = now_ms()
+        let now = look(files, media)
+        took = now_ms() - began
+        if now != seen {
+            // A scene is shown at once, also when it was only saved in part.
+            if look([], media) == shelf || now == growing { return true }
+            growing = now
+        } else { growing.clear() }
+        if unsure && now_ms() - from >= REST_MS.to_f64() { return true }
+        if !tidy && now_ms() - from >= TIDY_AFTER_MS { m.rest(); tidy = true }
+    }
+    false
 }
 
 /// The sound a film should have now. `tracks` is the scene's JSON.
@@ -179,6 +212,8 @@ priv fn mix_on_request(h: Home, wanted: std.sync.Channel<Mix>) needs { MediaSys,
     let dir = media_of(h.path)
     // What the window has the sound of: the tracks, and their files as they were.
     let heard = ""
+    // The waves of the files, each by its name and how it was.
+    let known: Vec<(str, Vec<u8>)> = []
     while true {
         let mix = wanted.recv() catch { _ => { return } }
         while wanted.try_recv() is .Ok(newer) { mix = newer }
@@ -196,7 +231,52 @@ priv fn mix_on_request(h: Home, wanted: std.sync.Channel<Mix>) needs { MediaSys,
         } }
         m.close()
         heard = key
+        // After the sound itself, which somebody may be waiting for.
+        if wanted.len() == 0 { tell_tracks(audio_tracks(mix.tracks) catch { _ => [] }, h, dir, mix.seconds, mut known) }
     }
+}
+
+/// Tells the window where each track plays, and its wave there.
+priv fn tell_tracks(tracks: Vec<AudioTrack>, h: Home, dir: str, film: f64, mut known: Vec<(str, Vec<u8>)>) needs { MediaSys, std.sys.Fs, PreviewSys } {
+    let (list, waves): (str, Vec<u8>) = ("", [])
+    let kept: Vec<(str, Vec<u8>)> = []
+    for t in tracks {
+        let path = "$dir/${t.file}"
+        let key = "${stamp(path)} $path"
+        let wave: Option<Vec<u8>> = .None
+        for k in kept { if k.0 == key { wave = .Some(k.1.clone()) } }
+        for k in known { if wave is .None && k.0 == key { wave = .Some(k.1.clone()) } }
+        let whole = wave ?? { if web_sound_of(h.ffmpeg, path) is .Some(s) { s.wave.clone() } else { [] } }
+        let (from, loud) = track_wave(t, whole, film)
+        list.push("$from ${loud.len()} ${if t.voice { "1" } else { "0" }} ${t.file.replace("\n", " ")}\n")
+        for v in loud { waves.push(v) }
+        kept.push((key, whole))
+    }
+    known = kept
+    let b = std.bytes.of_str(list)
+    PreviewSys.tracks(b.view_of(), waves.view_of())
+}
+
+/// How loud a track is in every hundredth of a second of the film, from 0 to 255, and in which of them it begins. `wave` is the
+/// same for its whole file at its own speed.
+priv fn track_wave(t: AudioTrack, wave: Vec<u8>, film: f64) -> (u64, Vec<u8>) {
+    let rate = WEB_WAVE_RATE.to_f64()
+    let length = wave.len().to_f64() / rate
+    let end = std.f64.min(film, if t.end is .Some(e) { e } else if t.looping || length == 0.0 { film } else { t.start + at_least(length - t.offset, 0.0) / t.rate })
+    let (seconds, gain) = (at_least(end - t.start, 0.0), std.f64.pow(10.0, t.gain_db / 20.0))
+    let out: Vec<u8> = []
+    for i in 0..std.f64.ceil(seconds * rate - 0.001).to_u64() {
+        let at = i.to_f64() / rate
+        let place = t.offset + at * t.rate
+        // A loop goes back to where it began in the file.
+        if t.looping && length > t.offset { place = t.offset + (place - t.offset) % (length - t.offset) }
+        let (first, last) = ((place * rate + 0.001).to_u64(), std.f64.ceil((place * rate) + t.rate - 0.001).to_u64())
+        let loud: u64 = 0
+        for k in first..std.num.min(std.num.max(last, first + 1), wave.len()) { loud = std.num.max(loud, wave[k].to_u64()) }
+        let fade = std.f64.min(if t.fade_in > 0.0 { at / t.fade_in } else { 1.0 }, if t.fade_out > 0.0 { (seconds - at) / t.fade_out } else { 1.0 })
+        out.push(std.f64.clamp(loud.to_f64() * gain * std.f64.clamp(fade, 0.0, 1.0), 0.0, 255.0).to_u8())
+    }
+    ((t.start * rate + 0.001).to_u64(), out)
 }
 
 priv fn same_files(files: Vec<str>, seen: Vec<Stamp>, media: str) -> bool needs { std.sys.Fs } { look(files, media).len() == seen.len() }
@@ -218,19 +298,29 @@ priv fn say(text: str) needs { PreviewSys } {
 
 /// Tells the window about a loaded scene and draws the picture it waits for. `start` is where to begin, or nothing to
 /// stay where the film is.
-priv fn show_scene(r: Reel, start: str, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, PreviewSys } {
+priv fn show_scene(mut d: Desk, start: str, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, GpuSys, PreviewSys } {
     let from: u64 = std.u32.MAX.to_u64()
-    if start != "" { from = r.times.frame_at(start) catch { SceneError { message } => { say(message); 0 } } }
+    if start != "" { from = d.reel.times.frame_at(start) catch { SceneError { message } => { say(message); 0 } } }
     let names = ""
-    for s in r.times.scenes { names.push("${s.start} ${s.end} ${s.name}\n") }
+    for s in d.reel.times.scenes { names.push("${s.start} ${s.end} ${s.name.replace("\n", " ")}\n") }
     let b = std.bytes.of_str(names)
-    let shape: Vec<u32> = [r.info.width.to_u32(), r.info.height.to_u32(), r.info.fps.to_u32(), r.info.frames.to_u32(), from.to_u32()]
-    let job = Vec.filled<u32>(7, 0u32)
-    if PreviewSys.scene(shape.view_of(), b.view_of(), mut job.slice_mut(0, 7)) == 0i32 { return }
-    try {
-        let p = new_painter(job[3].to_u64(), job[4].to_u64())?
-        draw_picture(r.id, r.info, job, mut k, m, mut p)?
-    } catch { SceneError { message } => tell_failed(job, message, r.files, r.files[0]) }
+    let info = d.reel.info.clone()
+    let shape: Vec<u32> = [info.width.to_u32(), info.height.to_u32(), info.fps.to_u32(), info.frames.to_u32(), from.to_u32()]
+    let job = Vec.filled<u32>(JOB_WORDS, 0u32)
+    if PreviewSys.scene(shape.view_of(), b.view_of(), mut job.slice_mut(0, JOB_WORDS)) == 0i32 { return }
+    draw_shown(mut d, mut job, mut k, m) catch { SceneError { message } => tell_failed(job, message, d.reel.files, d.reel.files[0]) }
+    desk_off_card(mut d)
+}
+
+/// Draws the picture that `job` asks for and hands it to the window. What a job is stands at bf_preview_next.
+priv fn draw_shown(mut d: Desk, mut job: Vec<u32>, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, GpuSys, PreviewSys } fails { SceneError } {
+    let at = desk_painter(mut d, job[0] == 4u32, job[3].to_u64(), job[4].to_u64())?
+    if job[6] == 1u32 { desk_to_card(mut d) }
+    let (took, by_card) = desk_draw(mut d, at, job[2].to_u64(), if job[7] == 0u32 { std.f64.MAX } else { job[7].to_f64() }, mut k, m)?
+    job[6] = if by_card { 1u32 } else { 0u32 }
+    // An empty picture takes no time, but it was tried.
+    job[7] = if by_card && took == 0.0 { 0u32 } else { std.f64.clamp(std.f64.ceil(took), 1.0, 1000000.0).to_u32() }
+    PreviewSys.done(job.view_of(), d.painters[at].canvas.pixels.view_of())
 }
 
 priv fn tell_failed(job: Vec<u32>, message: str, files: Vec<str>, path: str) needs { std.sys.Fs, PreviewSys } {
@@ -238,19 +328,106 @@ priv fn tell_failed(job: Vec<u32>, message: str, files: Vec<str>, path: str) nee
     PreviewSys.failed(job.view_of(), b.view_of())
 }
 
+/// What one drawing worker keeps between frames, of the window or of the page in the browser. The scene is loaded when the first frame
+/// is asked for.
+priv struct Desk {
+    reel: Reel,
+    /// One for the picture and one for the small ones of the time line, so that neither has to be made anew for the other.
+    painters: Vec<Painter>,
+    /// Which of them has the pictures that were read from files. The other one gets them when it draws.
+    album_at: u64 = 0,
+    film: u64,
+    /// Its place on the graphics card, which keeps some memory there, or 0.
+    card: u64 = 0,
+    /// The card had no room or failed.
+    no_card: bool = false,
+}
+
+priv fn new_desk(move reel: Reel, film: u64) -> Desk fails { SceneError } { Desk { reel, painters: [new_painter(2, 2)?, new_painter(2, 2)?], film } }
+
+priv fn close_desk(mut d: Desk) needs { SceneSys, GpuSys } {
+    desk_off_card(mut d)
+    scene_close(d.reel.id)
+}
+
+/// The desk's painter for a picture of this size. What it has read from files stays, whatever the size.
+priv fn desk_painter(mut d: Desk, small: bool, wide: u64, high: u64) -> u64 needs { GpuSys } fails { SceneError } {
+    let at: u64 = if small { 1 } else { 0 }
+    if d.painters[at].canvas.width != wide || d.painters[at].canvas.height != high {
+        let fresh = new_painter(wide, high)?
+        // What the old one keeps on the card is of another size.
+        for k in d.painters[at].card.kept { GpuSys.sheet_free(d.card, k.slot) }
+        if d.album_at == at { fresh.album = std.mem.replace(mut d.painters[at].album, Album.new()) }
+        d.painters[at] = fresh
+    }
+    if d.album_at != at {
+        d.painters[at].album = std.mem.replace(mut d.painters[1 - at].album, Album.new())
+        d.album_at = at
+    }
+    at
+}
+
+/// Takes a place on the card for the desk, if there is one to be had.
+priv fn desk_to_card(mut d: Desk) needs { GpuSys } {
+    if d.card != 0 || d.no_card { return }
+    d.card = gpu_open(d.reel.info.width, d.reel.info.height) catch { _ => 0 }
+    d.no_card = d.card == 0
+}
+
+/// Gives it back, with everything the painters have there.
+priv fn desk_off_card(mut d: Desk) needs { GpuSys } {
+    if d.card == 0 { return }
+    for k in 0..d.painters.len() { d.painters[k].card = card_side() }
+    gpu_close(d.card)
+    d.card = 0
+}
+
+/// Draws a frame with painter `at` of the desk: on the card when the desk has a place there. Otherwise the processor begins, and when it
+/// takes longer than `most` milliseconds the card draws the frame instead, if it can. Returns how long the processor takes for the
+/// pixels, 0 when it did not try, and whether the card drew them.
+priv fn desk_draw(mut d: Desk, at: u64, frame: u64, most: f64, mut k: Kit, m: Media) -> (f64, bool) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, GpuSys } fails { SceneError } {
+    let (id, info) = (d.reel.id, d.reel.info.clone())
+    let took: f64 = 0.0
+    // The card takes frames of clips as they were decoded.
+    d.painters[at].card.used = d.card != 0
+    record_frame(id, info, frame, mut k.fonts, mut k.clips, m, mut d.painters[at])?
+    if d.card == 0 {
+        let (whole, done) = flush_within(mut d.painters[at], if d.no_card { std.f64.MAX } else { most })
+        if done { return (whole, false) }
+        took = whole
+        desk_to_card(mut d)
+    }
+    if d.card != 0 {
+        gpu_flush(d.card, mut d.painters[at]) catch { _ => { d.no_card = true } }
+        if !d.no_card { return (took, true) }
+        desk_off_card(mut d)
+    }
+    d.painters[at].flush()
+    (took, false)
+}
+
+/// `Painter.flush`, but it stops after `most` milliseconds. What is recorded stays then, to be drawn by somebody else. Returns how
+/// long the whole picture takes, and whether it is there.
+priv fn flush_within(mut p: Painter, most: f64) -> (f64, bool) needs { std.sys.Clock } {
+    need_pixels(mut p)
+    svg.canvas_clear(mut p.canvas, p.back)
+    let s = lift_canvas(mut p)
+    let began = now_ms()
+    let (took, done, all): (f64, u64, u64) = (0.0, 0, p.runs.len())
+    while done < all && took <= most {
+        paint_run(mut p, p.runs[done], mut s)
+        done += 1
+        took = now_ms() - began
+    }
+    p.canvas = move s.canvas
+    if done < all { return (took * all.to_f64() / done.to_f64(), false) }
+    forget(mut p)
+    (took, true)
+}
+
 priv fn new_painter(w: u64, h: u64) -> Painter fails { SceneError } {
     Painter.new(w, h) catch { _ => { fail SceneError { message: "There is not enough memory for a picture of $w x $h" } } }
 }
-
-/// Draws the frame `job` asks for and hands it to the window.
-priv fn draw_picture(id: u64, info: SceneInfo, job: Vec<u32>, mut k: Kit, m: Media, mut p: Painter) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, PreviewSys } fails { SceneError } {
-    record_frame(id, info, job[2].to_u64(), mut k.fonts, mut k.clips, m, mut p)?
-    p.flush()
-    PreviewSys.done(job.view_of(), p.canvas.pixels.view_of())
-}
-
-/// What one drawing worker keeps between frames.
-priv struct Desk { reel: Reel, painter: Painter, film: u32 }
 
 /// Loads the scene for a drawing worker. Its mistakes come as the engine tells them.
 priv fn load_again(path: str, mut k: Kit, m: Media) -> Reel needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
@@ -258,50 +435,69 @@ priv fn load_again(path: str, mut k: Kit, m: Media) -> Reel needs { SceneSys, st
     load_reel(id, path, mut k.fonts, m) catch { SceneError { message } => { scene_close(id); fail SceneError { message } } }
 }
 
-priv fn draw_on_request(h: Home, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, PreviewSys } {
+/// Numbers of a job, see bf_preview_next.
+priv const JOB_WORDS: u64 = 8
+
+/// Draws what the window asks for until it has closed, as worker number `n`.
+priv fn draw_on_request(h: Home, m: Media, n: u64) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, SceneSys, GpuSys, PreviewSys } {
     let path = h.path.clone()
     let kit = open_kit(h)
     defer close_kit(move kit)
-    let job = Vec.filled<u32>(7, 0u32)
+    let job = Vec.filled<u32>(JOB_WORDS, 0u32)
     // One desk, once the first job has come.
     let desk: Vec<Desk> = []
-    let rested = 0i32
+    // How often it has waited in vain since it last had work.
+    let idle: u64 = 0
     while true {
-        let state = PreviewSys.next(mut job.slice_mut(0, 7), rested)
+        let patience = match idle { 0 => 1500u32, 1 => 30000u32, _ => std.u32.MAX }
+        let seat = if desk.len() == 0 { 0i32 } else if desk[0].no_card { -1i32 } else if desk[0].card != 0 { 1i32 } else { 0i32 }
+        let state = PreviewSys.next(mut job.slice_mut(0, JOB_WORDS), patience, n.to_i32(), seat)
         if state == 0i32 { break }
-        rested = if state == 2i32 { 1i32 } else { 0i32 }
-        if state == 2i32 { m.rest(); continue }
-        try { draw_job(mut desk, h, job, mut kit, m)? } catch { SceneError { message } => {
+        if state == 2i32 {
+            idle += 1
+            // First what is quickly there again, and after a while the whole card.
+            if idle > 1 { GpuSys.rest(); continue }
+            m.rest()
+            if desk.len() > 0 { desk_off_card(mut desk[0]); desk[0].no_card = false }
+            continue
+        }
+        idle = 0
+        if job[0] == 3u32 { tell_comment(job, h, mut desk, mut kit, m); continue }
+        try { draw_job(mut desk, h, mut job, mut kit, m)? } catch { SceneError { message } => {
             let files: Vec<str> = if desk.len() > 0 { desk[0].reel.files.clone() } else { [path.clone()] }
-            if job[0] == 1u32 { tell_failed(job, message, files, path) } else { say("The still was not saved") }
+            if job[0] == 2u32 { say("The still was not saved") } else { tell_failed(job, message, files, path) }
         } }
     }
-    for d in desk { scene_close(d.reel.id) }
+    if desk.len() > 0 { close_desk(mut desk[0]) }
 }
 
-/// `job` is described at bf_preview_next.
-priv fn draw_job(mut desk: Vec<Desk>, h0: Home, job: Vec<u32>, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, PreviewSys } fails { SceneError } {
-    let path = h0.path.clone()
-    let (frame, w, h) = (job[2].to_u64(), job[3].to_u64(), job[4].to_u64())
-    if desk.len() == 0 || desk[0].film != job[1] {
-        // The first scene, a changed one, or one that uses files that changed. A new painter forgets the old pictures.
-        refresh_kit(mut k, h0)?
-        let next = Desk { painter: new_painter(w, h)?, reel: load_again(path, mut k, m)?, film: job[1] }
-        for d in desk { scene_close(d.reel.id) }
-        desk.clear()
-        desk.push(next)
-    }
-    if job[0] == 2u32 {
-        let p = new_painter(w, h)?
-        paint_frame(desk[0].reel, mut k.fonts, mut k.clips, m, mut p, frame)?
-        let out = "${name_of(path)}-${frame_digits(frame)}.png"
-        save_png(move p, out) catch { _ => { fail SceneError { message: "" } } }
-        say("Saved $out")
-        return
-    }
-    if desk[0].painter.canvas.width != w || desk[0].painter.canvas.height != h { desk[0].painter = new_painter(w, h)? }
-    let (id, info) = (desk[0].reel.id, desk[0].reel.info.clone())
-    draw_picture(id, info, job, mut k, m, mut desk[0].painter)?
+/// Puts the film that `job` asks for on the desk. `job` is described at bf_preview_next.
+priv fn set_desk(mut desk: Vec<Desk>, h: Home, job: Vec<u32>, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Process, SceneSys, GpuSys } fails { SceneError } {
+    if desk.len() > 0 && desk[0].film == job[1].to_u64() { return }
+    // The first scene, a changed one, or one that uses files that changed. A new painter forgets the old pictures.
+    refresh_kit(mut k, h)?
+    let next = new_desk(move load_again(h.path, mut k, m)?, job[1].to_u64())?
+    if desk.len() > 0 { close_desk(mut desk[0]); desk.clear() }
+    desk.push(next)
+}
+
+priv fn draw_job(mut desk: Vec<Desk>, h0: Home, mut job: Vec<u32>, mut k: Kit, m: Media) needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, GpuSys, PreviewSys } fails { SceneError } {
+    set_desk(mut desk, h0, job, mut k, m)?
+    if job[0] != 2u32 { return draw_shown(mut desk[0], mut job, mut k, m)? }
+    let frame = job[2].to_u64()
+    let p = new_painter(job[3].to_u64(), job[4].to_u64())?
+    paint_frame(desk[0].reel, mut k.fonts, mut k.clips, m, mut p, frame)?
+    let out = still_name(name_of(h0.path), frame)
+    save_png(move p, out) catch { _ => { fail SceneError { message: "" } } }
+    say("Saved $out")
+}
+
+/// A name for a still that no file has yet: `film-00012.png`, then `film-00012-2.png`.
+priv fn still_name(film: str, frame: u64) -> str needs { std.sys.Fs } {
+    let stem = "$film-${frame_digits(frame)}"
+    let (out, n): (str, u64) = ("$stem.png", 1)
+    while std.sys.Fs.exists(out) ?? false { n += 1; out = "$stem-$n.png" }
+    out
 }
 
 priv fn frame_digits(n: u64) -> str {

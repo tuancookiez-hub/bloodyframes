@@ -5,8 +5,8 @@ named as they are in the `media` folder beside the scene: `"logo.png"`.
 
 [A film](#a-film) · [The language](#the-language-in-two-minutes) · [Film and scenes](#film-and-scenes) · [The picture](#the-picture) ·
 [Movement](#movement) · [Text](#text-and-fonts) · [Colours and transforms](#colours-transforms-chance) · [Pictures and clips](#pictures-and-clips) ·
-[Sound](#sound) · [Shaders](#shaders) · [Captions](#captions) · [Lottie](#lottie) · [3D](#3d) · [Files and messages](#files-and-messages) ·
-[Traps](#traps) · [Commands](#commands)
+[Sound](#sound) · [Shaders](#shaders) · [Captions](#captions) · [Lottie](#lottie) · [3D](#3d) · [Files and messages](#files-and-messages) · [Options](#options-of-a-film) ·
+[Traps](#traps) · [Commands](#commands) · [Comments](#comments) · [Looking closer](#looking-closer-and-listening)
 
 ## A film
 
@@ -86,6 +86,8 @@ bf.svg"$rows<rect y='400' width='${size * 4.0}' height='8' fill='#fff'/>"
 | `background` | `"black"` | a colour; `"transparent"` with `render --alpha` makes a see-through film. `"none"` is black |
 | `audio` | `[]` | a list of `bf.Track` |
 | `scenes` | `[]` | a list of `bf.Scene`, one after another |
+| `export` | `bf.Export {}` | how `render` makes the file, see [Commands](#commands) |
+| `master` | `bf.Master {}` | the finished sound as a whole, see [Sound](#sound) |
 
 | `bf.Scene` | Default | |
 |---|---|---|
@@ -127,6 +129,7 @@ pub fn around(f: bf.Frame, scenes: bf.Svg) -> bf.Svg {
 | `f.film_index`, `f.film_frames` | the same frame, and the length, counted in the film |
 | `f.fps`, `f.width`, `f.height` | of the film, as counts |
 | `f.place_of("End").start` | the first frame of a scene; `.end` is the one after its last |
+| `f.preview` | true while somebody watches in `bf preview`; false in a film, a still or a strip |
 
 `film` can ask too, so that a voice sets the length:
 
@@ -230,6 +233,8 @@ bf.svg"""
 | `italic` | `false` | |
 | `spacing` | `0.0` | added after each letter |
 | `stretch` | `100.0` | percent, for fonts with narrow or wide letters |
+| `axes` | `[]` | any axis of a variable font by its name: `[("GRAD", 80.0), ("wdth", 75.0)]`; wins over `weight` and `stretch` |
+| `features` | `[]` | features of the font by their names: `[("tnum", 1)]` figures of one width, `[("smcp", 1)]` small capitals, `[("kern", 0)]` no kerning |
 
 | Call | Gives |
 |---|---|
@@ -240,9 +245,14 @@ bf.svg"""
 | `font.metrics()` | `ascent`, `descent`, `x_height`, `cap_height` |
 
 Fonts in `media` are found by their family name, not by the name of the file. System fonts work too, but may be missing on another
-computer. `text-anchor='middle'` centres a line on its `x`. `\u{a0}` between two words keeps them on one line. Emoji are drawn in colour, with the
-system's emoji font. `font-size` and `fill-opacity` count for them, `fill` and `stroke` do not. On Windows flags are two letters: put a font with
-flags and `COLR` colours into `media` for them.
+computer. `text-anchor='middle'` centres a line on its `x`. `\u{a0}` between two words keeps them on one line.
+
+Emoji are drawn in colour, with the first such font of the style, then of `media`, then of the system: with one in `media`, such as
+`NotoColorEmoji.ttf`, a film looks the same on every computer and has flags on Windows too. `font-size` and `fill-opacity` count for emoji,
+`fill` and `stroke` do not.
+
+Text from top to bottom: `<text x='900' y='80' writing-mode='vertical-rl' $font>縦書き ABC</text>`. `x` is the middle of the line. Chinese and
+Japanese stand, Latin lies on its side, and `text-orientation='upright'` lets all stand. `font.width` is how long the line is.
 
 ## Colours, transforms, chance
 
@@ -284,10 +294,19 @@ Pictures can be png, jpeg, webp, gif or svg. Give an `<image>` its `width` and `
 | `speed` | `1.0` | `2.0` is twice as fast |
 | `loops` | `false` | |
 | `backwards` | `false` | from `to` back to `from`; needs `to` |
-| `width` | `0` | reads it this many pixels wide, a count, which is quicker for a large film shown small |
+| `width` | `0` | reads it this many pixels wide, a count. For a large film shown small this is quicker in the preview and on the processor; an NVIDIA card exports quicker without it |
 
 `clip.seconds()` is how long it plays, for the `seconds` of a scene. The sound of a clip is a track of its own: put the same file in `audio`, with
 the clip's `from` as `offset`.
+
+`bf.pixels` is a picture that the scene works out pixel by pixel. It stands wherever the name of a picture can, also in `bf3.Texture.file` and as the input
+of a shader. It can have 8 million pixels, but every one is written into the text of the frame: keep it small and let the picture enlarge it.
+`image-rendering='pixelated'` keeps the pixels square.
+
+```blood
+let clouds = bf.pixels(240, 135) { x, y => bf.BLACK.mix(bf.hex("#4a78b0"), 0.5 + 0.5 * (x.to_f64() * 0.1 + f.seconds).sin()) }
+bf.svg"<image href='$clouds' width='1920' height='1080'/>"
+```
 
 ## Sound
 
@@ -324,6 +343,16 @@ pub fn film() -> bf.Film {
 **Effects:** `.Highpass { hz }`, `.Lowpass { hz }`, `.LowShelf { hz, db }`, `.HighShelf { hz, db }`, `.Peak { hz, db, q }`,
 `.Compress { threshold_db, ratio, attack, release, knee_db, makeup_db }` (all can be left out), `.Width(0.5)`, `.Normalize(-16.0)`.
 
+The finished sound, in `bf.Film { master: bf.Master { ... } }`:
+
+| `bf.Master` | Default | |
+|---|---|---|
+| `gain_db` | `0.0` | everything louder or quieter |
+| `ceiling_db` | `-1.0` | nothing gets louder than this |
+| `lookahead`, `release` | `0.005`, `0.08` | seconds: how long before a peak it gets quieter, and how long it takes to come back |
+| `limit` | `true` | `false` cuts off what is too loud |
+| `declick` | `true` | very short fades wherever a track is cut |
+
 Pictures that follow the sound:
 
 ```blood
@@ -336,7 +365,14 @@ bf.svg"$bars<polyline points='${std.text.join(line, " ")}' fill='none' stroke='#
 
 `f.spectrum(file)` gives 128 numbers, low notes first. Its settings are `size` (256, a power of two; half as many numbers come out), `smooth` (4 frames to each side) and
 `window` (`.Hann`, `.Hamming`, `.Plain`). `f.samples(file, count)` gives the wave from now on, -1 to 1. Both follow the file's track in `audio`, and are
-silent when it is. A file without a track runs from the start of the film.
+silent when it is. A file without a track runs from the start of the film. `f.samples(file, count, .Left)` and `.Right` give one side. With the
+low notes in the middle:
+
+```blood
+let bars = f.spectrum("music.mp3", size: 128)
+let mid = bars.len() / 2 - 1
+let middle = [bars[if n <= mid { (mid - n) * 2 } else { (n - mid) * 2 - 1 }] for n in 0..bars.len()]
+```
 
 ## Shaders
 
@@ -367,13 +403,37 @@ const ZOOM: str = """
 | `width`, `height` | as large as the film | |
 | `density` | `1.0` | pixels for each unit; `0.5` is quicker, `2.0` is finer |
 | `transparent` | `false` | uses the alpha that `mainImage` writes |
+| `reach` | the whole film | for a shader that reads what is below it: how far outside of its own rectangle it looks. A small number is quicker |
 
 - The code is Shadertoy's `void mainImage(out vec4 color, in vec2 coord)` as it is, or Skia's `half4 main(float2 coord)`. `iTime`, `iResolution`, `iFrame` and the
   others are set.
 - Values for your own `uniform`s: `.number(name, 2.0)`, `.numbers(name, [1.0, 2.0])`, `.color(name, color)`, `.colors(name, [...])`.
-- `.input(name, picture)` takes a file, `clip.href(f)` or another shader's `href(f)`. Settings: `filter` (`.Linear`, `.Nearest`, `.Mipmap`) and `wrap` (`.Clamp`, `.Repeat`).
+- `.input(name, picture)` takes a file, `clip.href(f)`, another shader's `href(f)`, or `bf.BACKDROP`. Settings: `filter` (`.Linear`, `.Nearest`, `.Mipmap`),
+  `wrap` (`.Clamp`, `.Repeat`) and `blur`.
+- **What is drawn before the shader** is there as `uBackdrop`, to bend, blur or colour it: `uniform shader uBackdrop;` and `uBackdrop.eval(p)` in Skia's
+  form, `texture(uBackdrop, coord / iResolution.xy)` in Shadertoy's. For pasted code that reads iChannel0: `.input("iChannel0", bf.BACKDROP)`. It sees through
+  the `<g>` it is in, so it can be faded, turned and cut. The film should have a background there.
 - To fade, turn or cut the picture, put it in a `<g>`. `silk.href(f)` is the address for an `<image>` of your own.
-- Shaders and 3D need a graphics driver with OpenGL 3.3.
+- In Skia's code `unpremul(color)` works too.
+- Shaders and 3D are drawn by any graphics card with OpenGL 3.3, and by the processor where there is none: the same picture, but slower.
+
+### Glass
+
+```blood
+let pane = bf.Glass { x: 200.0, y: 150.0, width: 640.0, height: 360.0 }
+let lens = bf.Glass { x: f.move_to(0.0, 3.0, 200.0, 900.0), y: 300.0, width: 300.0, height: 300.0, radius: 150.0, blur: 0.0, zoom: 1.7, bevel: 60.0, tint: bf.TRANSPARENT }
+bf.svg"<text x='240' y='400' font-size='200'>Behind</text>${pane.draw(f)}${lens.draw(f)}<text x='240' y='230'>On the glass</text>"
+```
+
+| `bf.Glass` | Default | |
+|---|---|---|
+| `x`, `y`, `width`, `height` | as large as the film | |
+| `radius` | `32.0` | of the corners |
+| `blur` | `12.0` | how frosted it is; `0.0` is clear |
+| `bevel` | `28.0` | how far from the edge it gets round and bends the picture; `0.0` is flat |
+| `zoom` | `1.0` | above 1 it is a magnifying glass |
+| `tint` | white, alpha 0.1 | lies over the picture |
+| `shine`, `shadow` | `1.0`, `0.35` | light on the edge, shadow around it |
 
 ## Captions
 
@@ -461,8 +521,8 @@ bf.svg"${scene.image(f, camera, samples: 8, bloom: .Some(bf3.Bloom { strength: 0
 
 | Part | What there is |
 |---|---|
-| `bf3.Node` | `mesh(geometry, material)`, `group()`, `light(light)`, `model("robot.glb")`, `instanced(geometry, material, places)`, `particles(list)`; then `.at(x, y, z)`, `.euler(x, y, z)`, `.with_position`, `.with_rotation`, `.scaled(2.0)`, `.scaled3(x, y, z)`, `.look_at(point)`, `.shadows(cast, receive)`, `.named("lid")`, `.hidden()` |
-| `bf3.Geometry` | `cuboid`, `rounded_box`, `sphere`, `dome`, `cylinder`, `cone`, `capsule`, `torus`, `plane` (upright), `floor` (flat), `circle`, `ring`, `icosahedron`, `lathe`, `tube`, `extrude`, `extrude_path`, `text`, `stl`, `obj`, `custom`, `merge`; then `.translate`, `.rotate`, `.rotate_x`, `.rotate_y`, `.rotate_z`, `.scale`, `.smooth()`, `.flat()`, `.with_color`, `.bounds()` |
+| `bf3.Node` | `mesh(geometry, material)`, `group()`, `light(light)`, `model("robot.glb")`, `instanced(geometry, material, places)`, `particles(list)`, `scene(other)`; then `.at(x, y, z)`, `.euler(x, y, z)`, `.with_position`, `.with_rotation`, `.scaled(2.0)`, `.scaled3(x, y, z)`, `.look_at(point)`, `.shadows(cast, receive)`, `.named("lid")`, `.hidden()` |
+| `bf3.Geometry` | `cuboid`, `rounded_box`, `sphere`, `dome`, `cylinder`, `cone`, `capsule`, `torus`, `plane` (upright), `floor` (flat), `circle`, `ring`, `icosahedron`, `lathe`, `tube`, `extrude`, `extrude_path`, `text`, `letters`, `stl`, `obj`, `custom`, `merge`; then `.translate`, `.rotate`, `.rotate_x`, `.rotate_y`, `.rotate_z`, `.scale`, `.smooth()`, `.flat()`, `.with_color`, `.bounds()` |
 | `bf3.Material` | `standard(color)`, `metal(color, roughness)`, `unlit(color)`, `glow(color, intensity)`, `shadow_catcher(opacity)`, `normals()`; then `.roughness`, `.metalness`, `.opacity`, `.emissive(color, intensity)`, `.clearcoat`, `.reflection`, `.env_intensity`, `.double_sided()`, `.flat()`, `.no_fog()`, `.map(texture)`, `.normal_map`, `.metal_rough_map`, `.emissive_map`, `.ao_map` |
 | `bf3.Texture` | `file("wood.jpg")`, `file(clip.href(f))` for a film, `draw(picture, 512, 512)` for SVG; then `.repeat(2.0, 2.0)`, `.offset` |
 | `bf3.Light` | `sun(color, intensity, from)` with soft shadows, `directional`, `point(color, intensity)`, `spot(color, intensity, angle)`, `ambient`, `hemisphere(sky, ground)`. At most 16 lamps, 2 of them suns. Aim a spot with `node.aim(point)` |
@@ -488,6 +548,54 @@ bf.svg"${scene.image(f, bf3.Camera.perspective(35.0).orbit(bf3.vec3(0.0, 0.6, 0.
 ```
 
 `bf3.model_info("robot.glb")` has the `clips` of a model, the names of its `parts`, and `bounds()`. A clip can also be named by its number: `"#0"`.
+
+A line break in the words of `text` and `letters` starts a new line, `line_height: 1.1` sizes below.
+
+Letters one after another. Each turns and grows around its own middle, and `l.index`, `l.word` and `l.line` count from 0:
+
+```blood
+for l in bf3.Geometry.letters("Anton-Regular.ttf", "FLY IN", 0.6, 0.15, 0.01, align: .Center) {
+    let late = l.index.to_f64() * 0.1
+    let n = scene.add(l.node(bf3.Material.metal("#e0a458")))
+    scene.nodes[n].position.y += f.move_to(late, late + 0.5, 3.0, 0.0, .EaseOut)
+}
+```
+
+A scene inside another, a clip of keyframes that moves nodes by their names, and the box around a node with all that is in it:
+
+```blood
+let toy = scene.add(bf3.Node.scene(robot()).at(-1.4, 0.0, 0.0).scaled(0.8))
+let nod = bf3.Clip {}
+    .rotation("head", [(0.0, bf3.euler(0.0, 0.0, 0.0)), (0.4, bf3.euler(0.5, 0.0, 0.0)), (1.0, bf3.euler(0.0, 0.0, 0.0))])
+    .position("hat", [(0.0, bf3.vec3(0.0, 0.85, 0.0)), (0.5, bf3.vec3(0.0, 1.2, 0.0)), (1.0, bf3.vec3(0.0, 0.85, 0.0))], .EaseInOut)
+scene.play(nod, f.seconds)
+let box = scene.bounds(toy)
+```
+
+- Node `n` of `robot()` is `toy + 1 + n` here. Its lamps come along; environment, background, fog and reflector do not.
+- A clip starts again when it is over, `bf3.Clip { loops: false }` stays at its end. `scene.play(clip, seconds, 0.5)` goes half of the way from where the nodes are.
+  Two keys at the same time make a jump. Turns go the short way round, so a full one needs keys in between.
+- `f.mix<bf3.Vec3>(...)` and `f.animate_as<bf3.Rotation>(...)` move places and turns.
+
+A shape of your own that bends and changes its form:
+
+```blood
+let leaf = bf3.Triangles {
+    positions: [bf3.vec3(-0.2, 0.0, 0.0), bf3.vec3(0.2, 0.0, 0.0), bf3.vec3(0.0, 1.0, 0.0)],
+    bones: [[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0]],
+    weights: [[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+    morphs: [[bf3.vec3(-0.2, 0.0, 0.0), bf3.vec3(0.2, 0.0, 0.0), bf3.ZERO]],
+}
+let root = scene.add(bf3.Node.group())
+let tip = scene.add_to(root, bf3.Node.group().at(0.0, 1.0, 0.0))
+let plant = scene.add(bf3.Node.mesh(bf3.Geometry.custom(leaf), bf3.Material.standard("#5bd06a").double_sided()))
+scene.bind(plant, [root, tip])
+scene.nodes[tip].position.x += f.seconds.sin() * 0.3
+scene.nodes[plant].morph = [0.5]
+```
+
+`bones` are places in the list for `bind`, up to four for each position. Bind while everything stands at rest; what moves the bones later bends the mesh, and
+moving the mesh itself does nothing any more.
 
 Motion blur draws several moments around the frame into one picture:
 
@@ -520,11 +628,24 @@ pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
 ```
 
 - `bf.read(file)` is a file's text, and `bf.read_json<T>(file)` what a JSON file holds, for a struct with `@derive(std.Json)`. Other fields in the file do no harm.
-- `bf.media_info(file)` has `seconds`, `width`, `height`, `fps`, `sample_rate` and `channels`; `bf.seconds_of(file)` is the length alone.
+- `bf.media_info(file)` has `seconds`, `width`, `height`, `fps`, `sample_rate` and `channels`; `bf.seconds_of(file)` is the length alone. It works for
+  pictures too. A photo taken with the camera on its side is shown upright, and this is the size of the upright picture.
 - `bf.say(words)` prints a line in the terminal. `bf.stop(why)` ends the picture with a mistake in your own words, and `bf.stopped(why)` does it where a
   value is expected: `text.find("x") ?? bf.stopped("There is no x")`.
 
 A mistake in a scene is told with its file, line and what to write instead. A frame may take 10 seconds and 2 GB; then its scene is stopped.
+
+## Options of a film
+
+```blood
+let title = bf.option("title", "Take one")
+let size: f64 = bf.option("size", 90.0)
+let names: Vec<str> = bf.option("names", ["Ann", "Ben"])
+```
+
+`bf render NAME --with title="Take two" --with names=Cleo,Dan` makes another version. Every command that opens a film takes `--with`, `film()` can ask as well,
+and the scene is not compiled again. The second value is the usual one, and says what the option is: text, a number, `true` or `false`, or a list. Numbers
+and lists need their type written down, as above. A name that the film never asks for is refused.
 
 ## Traps
 
@@ -539,39 +660,94 @@ A mistake in a scene is told with its file, line and what to write instead. A fr
 | `a top-level value is a const` | there are no globals; pass values to functions |
 | a syntax error at `while bf.Font { ... }` | put the struct in brackets: `while (bf.Font { size }).width(words) < 300.0 { ... }` |
 | `is not closed before </svg>` | end the tag with `/>`, or write its closing tag |
-| the wrong font | `bf inspect` names it: the family is neither in `media` nor on this computer, or is spelled in another way. `still` and `strip` say nothing |
+| the wrong font | `bf inspect` names it: the family is neither in `media` nor on this computer, or is spelled in another way |
 | a function cannot be put into a `let` or a struct | functions are only written where they are used, as in `draw_with(f) { w, drawn => ... }` |
 
 ## Commands
 
 ```sh
-bf new NAME                             # a folder with a small scene and an empty media folder
-bf still NAME Intro@1.5s shot.png       # one frame; --scale 2
-bf strip NAME 2s..4s --out sheet.png    # many frames on one sheet; --count 12, --columns 4, --width 480
+bf new NAME                             # a small film to change; --template story, --size 1080x1920, --fps 60, --title "..."
+bf still NAME Intro@1.5s shot.png       # one frame, and what is wrong in it; 1s,2s,Intro@0.5s for several; --scale 2
+bf strip NAME 2s..4s sheet.png          # many frames on one sheet, or chosen ones: 1s,2s,Intro@0.5s; --count 12, --columns 4, --width 480, --crop
 bf svg NAME 1.5s                        # the SVG of a frame, as text
-bf timeline NAME                        # size, length and scenes; --json
-bf inspect NAME                         # look for mistakes; --every 250ms, --every-frame, --json
+bf timeline NAME                        # size, length, scenes, and each sound: when, how loud, of which scene
+bf captions NAME                        # the words and their times; captions talk.srt talk.json makes a file that is easy to change
+bf inspect NAME                         # look for mistakes; --every 250ms, --every-frame, --fail-on warning
+bf preview NAME                         # watch it, and write on it; --web, --json, --fps 12
 bf render NAME out.mp4                  # the film
 ```
 
-`bf preview NAME` opens a window that follows every save (Windows), and `--web` does it in the browser on every system. `NAME` is a folder with a
-`scene.blood`, or any `.blood` file with a film in it. A second film in the same folder needs a namespace of its own.
+With `--json` every command but `preview` and `bench` answers with a line of JSON on standard output, and everything else goes to standard error. A
+mistake is `{"error":"...","file":"NAME/scene.blood","line":12}`, with `null` when the place is not known. The exit status is 1 after a mistake, and 2
+when `inspect` found what `--fail-on` names (`error`, or `warning`, `never`).
+
+What `inspect` finds is in `findings`, what `still` and `strip` find in `problems`: `severity`, `kind`, `message`, `frame`, `seconds`, `scene`, `last`,
+`count`, `file`, `line`. `kind` is one of `crash`, `file`, `sound`, `shader`, `number`, `tag`, `attribute`, `color`, `font`, `character`, `cut`,
+`outside`, `empty`, `unchecked`, and with `--pops` `appears`, `vanishes`, `shows`, `hides`, `jumps`, `resizes`, `changes`.
+
+`NAME` is a folder with a `scene.blood`, or any `.blood` file with a film in it. A second film in the same folder needs a namespace of its own.
+An option that a command does not have is refused. `bf help COMMAND` lists them all.
 
 **Times:** `120` is a frame; also `3.2s`, `500ms`, `1:05`, `50%`, `start`, `end`, `Intro`, `Intro@2s`. **Ranges:** `1s..2s`, `30..`, `..50%`, `Intro`, `all`.
 
-**`render`:** the ending chooses the file: `.mp4`, `.mov`, `.mkv`, `.webm`, `.gif`, `.webp`, or `.png` for numbered pictures.
+**`render`:** the ending chooses the file: `.mp4`, `.mov`, `.mkv`, `.webm`, `.gif`, `.webp`, numbered `.png` or `.jpg` pictures, or any other kind that FFmpeg
+writes.
 
 | Option | |
 |---|---|
 | `--range Intro` | only this part |
-| `--draft`, `--scale 0.5` | half size, or any other |
+| `--fps 60` | another frame rate; the film stays as long as it is |
+| `--draft`, `--scale 0.5` | half size, quick and coarse; or any other size |
 | `--codec auto` | or `h264`, `h265`, `av1`, `vp9`, `prores`, `ffv1` |
-| `--bitrate 8M` | or `--crf 18 --preset slow` |
+| `--encoder auto` | the graphics card when it can; or `processor`, `nvenc` (NVIDIA), `amf` (AMD), `qsv` (Intel), `mf` (Windows), `vaapi` (Linux), `videotoolbox` (Mac), or any encoder of FFmpeg by its name |
+| `--crf 18` | the quality on the scale of the encoder, smaller is better. Without it, one that is hard to tell from the original |
+| `--bitrate 8M` | a size instead |
+| `--preset slow`, `--set tune=grain` | settings of the encoder. `--set` takes any that FFmpeg has for it, as often as needed |
+| `--format yuv444p` | or `yuv422p10le`, `yuv420p10le` and so on |
+| `--gop 30` | frames from one keyframe to the next, otherwise 60 |
+| `--colors auto` | `bt709` for 720 lines and more, `bt601` below |
+| `--audio-codec`, `--audio-bitrate`, `--audio-rate` | `aac`, `192k`, `44100`; also `opus`, `mp3`, `flac`, `pcm` |
 | `--alpha` | keeps a see-through background, not in `.mp4` |
 | `--silent` | without sound |
-| `--encoder auto` | the graphics card when it can; or `nvenc`, `x264` |
-| `--draw auto` | draws on the NVIDIA card when it encodes there; or `card`, `processor` |
-| `--jobs N`, `--ffmpeg PATH` | frames at once; which FFmpeg to use |
+| `--draw auto` | draws on the graphics card when it encodes there; or `card`, `processor` |
+| `--jobs N`, `--temp DIR`, `--ffmpeg PATH` | frames at once; where unfinished files lie; which FFmpeg to use |
+| `--json` | progress on standard error, `{"event":"progress","frame":84,"frames":836,"left":3.2}`, and at the end one line on standard output: `event` (`done`), `file`, `width`, `height`, `fps`, `frames`, `seconds`, and `took`, the seconds it took |
+| `-v` | what FFmpeg is told, and what it says |
+
+A film can say the same itself, and the command line wins:
+
+```blood
+bf.Film {
+    seconds: 6.0,
+    export: bf.Export { file: "final.mov", codec: "h265", crf: 20.0, set: ["tune=grain"], audio_rate: 48000 },
+}
+```
+
+`bf.Export` has `file`, `codec`, `encoder`, `crf`, `bitrate`, `preset`, `set`, `format`, `gop`, `colors`, `alpha`, `audio_codec`, `audio_bitrate` and
+`audio_rate`. When the command line names another kind of file, such as `x.gif`, the settings of the encoders are left out.
+
+To look into trouble with a graphics card: `BF_CARD=vulkan` or `BF_CARD=cuda` in the environment takes only that way to it, and
+`BF_NO_OPENGL=1` draws shaders and 3D on the processor.
+
+## Comments
+
+`bf preview NAME` opens a window that follows every save (Windows). `--web` opens an editor in the browser, on every system: the time line, the
+text of the scene, the files in `media` and comments. It answers this computer only. `--no-focus` opens no browser, and `--port N` keeps the address
+the same.
+
+Under the picture is a time line with small pictures, the scenes and the sounds. Pointing at it shows a frame, dragging goes through the film, and `T`
+hides it. `0` to `9` go to that tenth of the film. `--fps 12` previews at another frame rate; frame numbers in comments are then of that rate, and
+`seconds` stays right.
+
+A right click on the picture writes a comment, dragging with the right button draws first, with Shift a box. Each one is printed at once: in
+words in a terminal, and as one line of JSON with `--json` or when a program reads the output.
+
+```json
+{"event":"bloodyframes.review","text":"Lighter, and a boat here","frame":126,"image_path":"C:/Temp/bloodyframes-review/my-film-1798162179643328700.png","id":1,"video":"my-film","scenes":[{"name":"Harbour","index":0,"local_frame":126}],"timecode":"00:00:04:06","fps":30,"seconds":4.200,"width":1920,"height":1080,"coordinates":"video_pixels_top_left","anchor":[1240,180],"annotations":[{"type":"rect","x":1240,"y":180,"width":420,"height":300},{"type":"stroke","bounds":{"x":300,"y":700,"width":260,"height":60}}]}
+```
+
+`anchor` is where the comment was started. `annotations` are the places of what was drawn, and `image_path` is the frame with the drawing on it; it is
+missing when nothing was drawn. All places are pixels of the film.
 
 ## Looking closer and listening
 
@@ -583,6 +759,7 @@ bf inspect NAME --pops                  # also what appears, vanishes, jumps or 
 bf audio NAME                           # how loud it is, in whole and per scene, and what to do about it; --json
 bf audio NAME Intro --waveform w.png    # wave, loudness, scenes, where tracks start; --width 1600
 bf audio NAME 3.2s --out moment.wav     # the second before and after a moment, and which tracks play there
+bf audio NAME sound.wav --float         # numbers of 32 bits, for editing it further
 bf audio NAME --out sound.mp3           # the sound alone: .wav, .mp3, .m4a, .flac; --bitrate 192k
 ```
 

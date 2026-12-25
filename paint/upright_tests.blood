@@ -1,0 +1,21 @@
+namespace bloodyframes
+
+test "how a photo lies is read from JPEG, PNG and WebP, whichever end numbers start at" {
+    let big: Vec<u8> = []
+    puts(mut big, [0x4D4D, 42, 0, 8, 2, 0x10F, 2, 0, 1, 0, 0, 0x112, 3, 0, 1, 6, 0])
+    let small: Vec<u8> = [0x49u8, 0x49u8, 42u8, 0u8, 8u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0x12u8, 1u8, 3u8, 0u8, 1u8, 0u8, 0u8, 0u8, 8u8, 0u8, 0u8, 0u8]
+    let jpeg: Vec<u8> = []
+    puts(mut jpeg, [0xFFD8, 0xFFE0, 4, 0, 0xFFE1, 8 + big.len(), 0x4578, 0x6966, 0])
+    for b in big { jpeg.push(b) }
+    assert photo_lies(jpeg.view_of()) == 6
+    let png: Vec<u8> = []
+    puts(mut png, [0x8950, 0x4E47, 0x0D0A, 0x1A0A, 0, 2, 0x4948, 0x4452, 7, 0, 0, 0, small.len(), 0x6558, 0x4966])
+    for b in small { png.push(b) }
+    assert photo_lies(png.view_of()) == 8
+    let webp: Vec<u8> = []
+    puts(mut webp, [0x5249, 0x4646, 0, 0, 0x5745, 0x4250, 0x5650, 0x3858, 0x0100, 0, 0, 0x4558, 0x4946, small.len() << 8, 0])
+    for b in small { webp.push(b) }
+    assert photo_lies(webp.view_of()) == 8
+    for i in 0..jpeg.len() { let _ = photo_lies(jpeg.view_of()[0..i]) }
+    assert photo_lies(small.view_of()) == 1
+}

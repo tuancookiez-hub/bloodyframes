@@ -1,0 +1,119 @@
+# Builds bloodyframes on a fresh computer, runs its tests and makes a film.
+name: check
+on:
+  push:
+    branches: [main, macos]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BLOOD: 0.0.22
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Blood
+        run: |
+          file=blood-$BLOOD-macos-arm64.tar.gz
+          from=https://github.com/anomalyco/blood/releases/download/v$BLOOD
+          mkdir -p "$RUNNER_TEMP/get" "$HOME/.local/blood"
+          cd "$RUNNER_TEMP/get"
+          curl -fsSL --retry 3 -O "$from/$file" -O "$from/SHA256SUMS.txt"
+          grep "  $file\$" SHA256SUMS.txt | shasum -a 256 -c -
+          tar -xzf "$file" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      - name: FFmpeg
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install --quiet ffmpeg
+      - name: What there is
+        run: |
+          blood --version
+          clang --version | head -1
+          ffmpeg -version | head -1
+          sw_vers -productVersion
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+      - name: Build
+        run: |
+          blood pkg fetch
+          blood build -o bf
+      - name: Tests
+        run: blood test
+      - name: A new film
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          ./bf new "$RUNNER_TEMP/film"
+          ./bf inspect "$RUNNER_TEMP/film"
+          ./bf still "$RUNNER_TEMP/film" 1s "$RUNNER_TEMP/out/film.png"
+          /usr/bin/time -l ./bf render "$RUNNER_TEMP/film" "$RUNNER_TEMP/out/film.mp4" 2>&1 | grep -E "real|maximum resident|error|Error" || true
+          ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of compact "$RUNNER_TEMP/out/film.mp4"
+      - name: Apple's encoder
+        continue-on-error: true
+        run: |
+          ./bf render "$RUNNER_TEMP/film" "$RUNNER_TEMP/out/apple.mp4" --encoder videotoolbox -v
+          ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration:stream_tags=encoder -of compact "$RUNNER_TEMP/out/apple.mp4"
+      - name: The examples
+        run: |
+          for name in captions dots hello lottie scenes shaders text three; do
+            ./bf still examples/$name 1s "$RUNNER_TEMP/out/$name.png" || { echo "::warning::$name failed"; failed=1; }
+          done
+          /usr/bin/time -l ./bf render examples/text "$RUNNER_TEMP/out/text.mp4" 2>&1 | grep -E "real|maximum resident|error|Error" || true
+          exit ${failed:-0}
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Blood
+        shell: pwsh
+        run: |
+          curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1
+          powershell -ExecutionPolicy Bypass -File install.ps1 -Version $env:BLOOD
+          Remove-Item install.ps1
+          Get-ChildItem $env:LOCALAPPDATA -Filter *blood* | Select-Object FullName
+      - name: FFmpeg
+        run: choco install ffmpeg --no-progress -y | tail -3
+      - name: What there is
+        run: |
+          B=$(cygpath "$LOCALAPPDATA"); find "$B" -maxdepth 4 -iname "blood.exe" 2>/dev/null
+          D=$(dirname "$(find "$B" -maxdepth 4 -iname blood.exe | head -1)"); cygpath -w "$D" >> "$GITHUB_PATH"
+          "$D/blood" --version; clang --version | head -1; which lld-link; ffmpeg -version | head -1
+      - name: Build
+        run: |
+          blood pkg fetch
+          blood build -o bf.exe
+      - name: Tests
+        run: blood test
+      - name: A new film
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          ./bf.exe new "$RUNNER_TEMP/film"
+          ./bf.exe inspect "$RUNNER_TEMP/film"
+          ./bf.exe render "$RUNNER_TEMP/film" "$RUNNER_TEMP/out/film.mp4"
+          ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of compact "$RUNNER_TEMP/out/film.mp4"
+      - name: The examples
+        run: |
+          for name in captions dots hello lottie scenes shaders text three; do
+            ./bf.exe still examples/$name 1s "$RUNNER_TEMP/out/$name.png" || { echo "::warning::$name failed"; failed=1; }
+          done
+          exit ${failed:-0}
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore

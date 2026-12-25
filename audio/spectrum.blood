@@ -45,6 +45,12 @@ pub fn Sound.middle(s: Sound, i: u64) -> f64 {
     if s.right.len() == 0 { s.left[i].to_f64() } else { (s.left[i].to_f64() + s.right[i].to_f64()) * 0.5 }
 }
 
+/// Sample `i` of the `left` or the `right` side, or of both averaged. Silent past the end.
+pub fn Sound.sample(s: Sound, i: u64, side: str) -> f64 {
+    if side == "" || s.right.len() == 0 { return s.middle(i) }
+    if i >= s.left.len() { 0.0 } else if side == "left" { s.left[i].to_f64() } else { s.right[i].to_f64() }
+}
+
 /// Magnitudes of `size / 2` frequencies for the samples from the start of `frame` on. A window that
 /// runs past the end of the sound is silent, as in fframes.
 priv fn magnitudes(s: Sound, frame: u64, fps: u64, size: u64, window: Window) -> Vec<f64> {

@@ -1,0 +1,10 @@
+namespace bloodyframes
+
+test "pixels that a scene works out arrive as they are" {
+    // Written as text, this green begins with NaN.
+    let name = bf.pixels(2, 2) { x, y => bf.rgba(53.0, 163.0, 64.0 + x.to_f64(), if y == 0 { 1.0 } else { 0.5 }) }
+    let (w, h, pixels) = pixels_of(name)?
+    assert !name.contains("NaN") && w == 2 && h == 2 && pixels == [53u8, 163, 64, 255, 53, 163, 65, 255, 53, 163, 64, 128, 53, 163, 65, 128]
+    assert (bf.noted_in(bf.pixels(8000, 8000) { _, _ => bf.BLACK }) ?? "").starts_with("bf.pixels cannot make a picture of 8000 x 8000")
+    assert (bf.noted_in(bf.pixels(3, 1) { x, _ => if x == 2 { bf.hex("green") } else { bf.BLACK } }) ?? "").starts_with("Pixel 2, 0 of bf.pixels: \"green\" is not a colour")
+}

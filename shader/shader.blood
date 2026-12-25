@@ -4,62 +4,84 @@ namespace bloodyframes
 /// A shader from its address without `bf-shader:`, with pictures from `media/`, clips and other shaders. Files stay in the album of `p`.
 priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> Picture needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let bytes = plain_bytes(spec)
-    let head = shader_head(bytes)?
+    let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+    let size = text[0..text.find("\n") ?? 0].clone().split(" ")
+    let (w, h): (u64, u64) = if size.len() == 3 { (std.num.parse_u64(size[0]) ?? 0, std.num.parse_u64(size[1]) ?? 0) } else { (0, 0) }
+    if w == 0 || h == 0 || w > 65536 || h > 65536 { fail SceneError { message: "A shader cannot be ${w}x$h" } }
+    let inputs = shader_inputs(text)
     let out = std.bytes.Bytes.with_capacity(bytes.len() + 64)
-    out.push_u32_le(head.inputs.len().to_u32())
-    for name in head.inputs {
-        if name == "" { push_empty(mut out); continue }
-        if name.starts_with("bf-shader:") {
-            let pic = shader_layer(name[10..name.len()].clone(), m, mut clips, mut p)?
-            push_picture(mut out, pic.width, pic.height, pic.pixels)
-            continue
-        }
-        if name.starts_with("bf-3d:") {
-            let pic = three_picture(name[6..name.len()].clone(), m)?
-            push_picture(mut out, pic.width, pic.height, pic.pixels)
-            continue
-        }
-        if clip_name(name) is .Some(_) {
-            match clips.picture(m, name)? {
-                .Some(f) => { push_picture(mut out, f.width, f.height, f.pixels); clips.reuse(move f.pixels) }
-                .None => push_empty(mut out),
-            }
-            continue
-        }
-        if !p.has_picture(name) {
-            let data = std.sys.Fs.read("${m.dir}/$name") catch { _ => { fail SceneError { message: "A shader reads $name, which is not in ${m.dir}" } } }
-            if !keep_file(mut p, name, data) { p.keep_picture(name, Picture { width: 0, height: 0, pixels: [] }) }
-        }
-        let at = p.album.names.lookup(name) ?? NOWHERE
-        if at == NOWHERE || p.album.list[at].width == 0 { fail SceneError { message: "A shader cannot read $name. It takes pictures such as PNG and JPEG, and films as a Clip" } }
-        push_picture(mut out, p.album.list[at].width, p.album.list[at].height, p.album.list[at].pixels)
-    }
+    out.push_u32_le(inputs.len().to_u32())
+    let _ = push_inputs(mut out, inputs, m, mut clips, mut p)?
     out.push_bytes(bytes)
-    made_by(0i32, out.view_of(), head.width, head.height) catch { SceneError { message } => {
-        fail SceneError { message: shader_told(message, std.text.from_utf8_slice(bytes.view_of()) ?? "", folder_of(m.dir)) }
-    } }
+    shader_made(out.view_of(), text, w, h, m)?
 }
 
-/// Size of the picture, and what the shader reads: names of files, addresses, or nothing for an empty picture.
-priv struct ShaderHead { width: u64, height: u64, inputs: Vec<str> }
+/// Draws the message described in shade_job.h. `text` is the last part of it.
+priv fn shader_made(spec: [u8], text: str, w: u64, h: u64, m: Media) -> Picture needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    try {
+        if gl_there() { made_by(0i32, spec, w, h)? } else { shader_soft(spec, w, h, m)? }
+    } catch { SceneError { message } => { fail SceneError { message: shader_told(message, text, folder_of(m.dir)) } } }
+}
 
-priv fn shader_head(bytes: Vec<u8>) -> ShaderHead fails { SceneError } {
-    let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
-    let end = text.find("\n\n") ?? 0
-    let lines = text[0..end].clone().split("\n")
-    let size = lines[0].split(" ")
-    let out = ShaderHead { width: 0, height: 0, inputs: [] }
-    if size.len() == 3 { out.width = std.num.parse_u64(size[0]) ?? 0; out.height = std.num.parse_u64(size[1]) ?? 0 }
-    if out.width == 0 || out.height == 0 || out.width > 65536 || out.height > 65536 { fail SceneError { message: "A shader cannot be ${out.width}x${out.height}" } }
-    for l in lines {
+/// A picture that a shader reads: the name of a file, an address, or nothing for an empty one, and how much it is blurred first.
+priv struct ShaderInput { name: str, blur: f64 = 0.0 }
+
+priv fn shader_inputs(text: str) -> Vec<ShaderInput> {
+    let out: Vec<ShaderInput> = []
+    for l in text[0..text.find("\n\n") ?? 0].clone().split("\n") {
+        // The line after a picture.
+        if l.starts_with("b ") && out.len() > 0 { let last = out.len() - 1; out[last].blur = std.num.parse_f64(l[2..l.len()]) ?? 0.0; continue }
         if !l.starts_with("i ") { continue }
         // i NAME FILTER WRAP FILE, and a file may have spaces.
         let words = l.split(" ")
         let before: u64 = 0
         for n in 0u64..std.num.min<u64>(words.len(), 4) { before += words[n].len() + 1 }
-        out.inputs.push(if before < l.len() { l[before..l.len()].clone() } else { "" })
+        out.push(ShaderInput { name: if before < l.len() { l[before..l.len()].clone() } else { "" } })
     }
     out
+}
+
+/// Adds the pictures of `inputs` to a message, and gives their sizes.
+priv fn push_inputs(mut out: std.bytes.Bytes, inputs: Vec<ShaderInput>, m: Media, mut clips: Clips, mut p: Painter) -> Vec<(u64, u64)> needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let sizes: Vec<(u64, u64)> = []
+    for i in inputs {
+        let pic = shader_picture(i.name, m, mut clips, mut p)?
+        // One without pixels is in the album.
+        let at = if pic.width > 0 && pic.pixels.len() == 0 { p.album.names.lookup(i.name) ?? NOWHERE } else { NOWHERE }
+        sizes.push((pic.width, pic.height))
+        if i.blur > 0.0 {
+            let whole = Sheet { canvas: svg.Canvas { width: pic.width, height: pic.height, pixels: if at == NOWHERE { move pic.pixels } else { p.album.list[at].pixels.clone() } }, x: 0, y: 0 }
+            let soft = softened(mut p, whole, whole.area(), i.blur)
+            push_picture(mut out, pic.width, pic.height, soft.canvas.pixels)
+            give_back(mut p, move soft)
+        } else if at == NOWHERE { push_picture(mut out, pic.width, pic.height, pic.pixels); clips.reuse(move pic.pixels) }
+        else { push_picture(mut out, pic.width, pic.height, p.album.list[at].pixels) }
+    }
+    sizes
+}
+
+/// One picture for a shader. That of a file stays in the album, and here has only its size.
+priv fn shader_picture(name: str, m: Media, mut clips: Clips, mut p: Painter) -> Picture needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let empty = Picture { width: 1, height: 1, pixels: Vec.filled<u8>(4, 0u8) }
+    // Nobody knows here what is below the shader. That is only so when its code is checked.
+    if name == "" || name == BACKDROP { return empty }
+    if name.starts_with("bf-shader:") { return shader_layer(name[10..name.len()].clone(), m, mut clips, mut p)? }
+    if name.starts_with("bf-3d:") { return three_picture(name[6..name.len()].clone(), m)? }
+    if name.starts_with("bf-pixels:") { return pixels_picture(name)? }
+    if name.starts_with(BELOW) { fail SceneError { message: "A shader that reads what is below it is drawn where it lies in the film, so it cannot be a picture for another one" } }
+    if clip_name(name) is .Some(_) {
+        match clips.picture(m, name)? {
+            .Some(f) => { return Picture { width: f.width, height: f.height, pixels: move f.pixels } }
+            .None => { return empty }
+        }
+    }
+    if !p.has_picture(name) {
+        let data = std.sys.Fs.read("${m.dir}/$name") catch { _ => { fail SceneError { message: "A shader reads $name, which is not in ${m.dir}" } } }
+        if !keep_file(mut p, name, data) { p.keep_picture(name, Picture { width: 0, height: 0, pixels: [] }) }
+    }
+    let at = p.album.names.lookup(name) ?? NOWHERE
+    if at == NOWHERE || p.album.list[at].width == 0 { fail SceneError { message: "A shader cannot read $name. It takes pictures such as PNG and JPEG, and films as a Clip" } }
+    Picture { width: p.album.list[at].width, height: p.album.list[at].height, pixels: [] }
 }
 
 priv fn push_picture(mut out: std.bytes.Bytes, w: u64, h: u64, pixels: Vec<u8>) {
@@ -67,5 +89,3 @@ priv fn push_picture(mut out: std.bytes.Bytes, w: u64, h: u64, pixels: Vec<u8>) 
     out.push_u32_le(h.to_u32())
     out.push_bytes(pixels)
 }
-
-priv fn push_empty(mut out: std.bytes.Bytes) { push_picture(mut out, 1, 1, Vec.filled<u8>(4, 0u8)) }

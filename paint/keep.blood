@@ -1,7 +1,7 @@
 /// Finished filters, kept from frame to frame: a shadow that does not change is blurred once.
 namespace bloodyframes
 
-/// `key` is everything the pixels depend on, so equal keys mean equal pixels.
+/// `key` is everything the pixels depend on, so equal keys mean equal pixels. `used` is the painter's last frame that had it.
 priv struct KeptLayer { key: Vec<u64>, sheet: Sheet, used: u64 }
 
 /// Bytes of pixels one painter keeps.
@@ -11,7 +11,6 @@ priv const KEEP_BYTES: u64 = 48 << 20
 priv fn remembered(mut p: Painter, l: Layer, area: Area) -> Sheet {
     let key: Vec<u64> = [area.x0.cast_unsigned(), area.y0.cast_unsigned(), area.x1.cast_unsigned(), area.y1.cast_unsigned()]
     if !runs_key(p, l.from, l.to, mut key) || !effects_key(p, l, mut key) { return paint_effects(mut p, l, area) }
-    p.clock += 1
     for i in 0..p.kept.len() {
         if p.kept[i].key == key { p.kept[i].used = p.clock; return p.kept[i].sheet.clone() }
     }
@@ -28,6 +27,13 @@ priv fn remembered(mut p: Painter, l: Layer, area: Area) -> Sheet {
     }
     p.kept.push(KeptLayer { key, sheet: body.clone(), used: p.clock })
     body
+}
+
+/// Ends a frame: what neither it nor the one before had is not kept any longer.
+priv fn forget_filters(mut p: Painter) {
+    let now = p.clock
+    p.kept.retain({ k => k.used + 1 >= now })
+    p.clock += 1
 }
 
 priv fn view_key(mut k: Vec<u64>, v: svg.Transform) { for n in [v.a, v.b, v.c, v.d, v.e, v.f] { k.push(std.f64.to_bits(n)) } }

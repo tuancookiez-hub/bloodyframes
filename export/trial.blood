@@ -1,0 +1,161 @@
+/// Asks FFmpeg before a film is drawn: two black frames and silence go the way that the real ones will take. So every encoder, setting and
+/// kind of file that FFmpeg knows can be used, and what it says against one is told at once.
+namespace bloodyframes
+
+/// `wrong` is what FFmpeg complains about, or nothing. `video`, `audio` and `format` are the encoders and the pixel format it took, and
+/// `kind` is what the pictures are in the file, such as `h264`.
+priv struct Trial { wrong: str, video: str = "", audio: str = "", format: str = "", kind: str = "" }
+
+/// Files that `recipe_for` knows by itself. All others are written by FFmpeg.
+priv const OWN_KINDS: str = " mp4 m4v mov mkv webm ts m2ts mts flv f4v 3gp gif webp png jpg jpeg bmp tif tiff tga "
+
+priv fn foreign(end: str) -> bool { !OWN_KINDS.contains(" $end ") }
+
+/// Files that are always encoded in the same way.
+priv fn one_way(end: str) -> bool { " gif webp png jpg jpeg bmp tif tiff tga ".contains(" $end ") }
+
+/// Tries the film with its settings and writes it `to` where these words say. With `free` FFmpeg chooses the encoders.
+priv fn tried(e: Export, r: Recipe, to: Vec<str>, free: bool = false) -> Trial needs { MediaSys, std.sys.Process } {
+    let args: Vec<str> = ["-y", "-nostdin", "-hide_banner", "-loglevel", "level+info"]
+    // What is encoded twice can only go wrong the second time.
+    let twice = r.again.len() > 0
+    let length = 2.0 / e.fps.to_f64()
+    if !free { for a in card_words(r.codec, e.matrix).before { args.push(a.clone()) } }
+    for a in ["-f", "lavfi", "-i", "color=black:s=${e.width}x${e.height}:r=${e.fps}:d=$length,format=${if planar(r) { "yuv420p" } else { "rgba" }}"] { args.push(a.clone()) }
+    let heard = free || (e.sound != "" && r.part != "" && !twice)
+    if heard { for a in ["-f", "lavfi", "-i", "anullsrc=r=${sound_rate(e, r)}:cl=stereo"] { args.push(a.clone()) } }
+    if twice { for a in r.again { args.push(a.clone()) } } else if !free {
+        if heard { for a in ["-map", "0:v", "-map", "1:a"] { args.push(a.clone()) }; for a in sound_words(e, r) { args.push(a.clone()) } }
+        for a in encoder_settings(e, r) { args.push(a.clone()) }
+    }
+    for a in ["-t", "$length"] { args.push(a.clone()) }
+    for a in to { args.push(a.clone()) }
+    let (good, said) = ffmpeg_said(e.ffmpeg, args)
+    if good { trial_of(said) } else { Trial { wrong: complaint_in(said) } }
+}
+
+/// The setting that FFmpeg left out because the encoder does not have it, or nothing. It only warns about that:
+/// `Codec AVOption tune (Set the encoding tuning) has not been used for any stream.`
+priv fn unused_setting(line: str) -> str {
+    if !line.contains("has not been used for any stream") { return "" }
+    let from = (line.find("AVOption ") ?? 0) + 9
+    if from > line.len() { "" } else { line[from..line.len()].clone().split(" ")[0].clone() }
+}
+
+/// Runs FFmpeg for a moment: whether it went well, and all it said.
+priv fn ffmpeg_said(ffmpeg: str, args: Vec<str>) -> (bool, str) needs { MediaSys, std.sys.Process } {
+    let c = std.sys.command(ffmpeg)
+    for a in loud_args(ffmpeg, args) { c.args.push(a.clone()) }
+    std.sys.timeout(mut c, 15000000000)
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(c)
+    let .Some(o) = ran else { return (false, "FFmpeg did not answer") }
+    say_loudly(o.stderr)
+    (o.status is .Code { code: 0u8 }, "${o.stdout}\n${o.stderr}")
+}
+
+/// Reads what FFmpeg says it does:
+/// `Stream #0:0 -> #0:0 (rawvideo (native) -> h264 (libx264))`, and below `Output #0`: `Stream #0:0: Video: h264, yuv420p(tv), 64x36`.
+priv fn trial_of(said: str) -> Trial {
+    let t = Trial { wrong: "" }
+    let output = false
+    let unused = ""
+    for line in said.lines() {
+        if unused == "" { unused = unused_setting(line) }
+        if line.contains("Output #0") { output = true }
+        if line.contains("Stream #0:0 -> #0") { t.video = taken_encoder(line) }
+        if line.contains("Stream #1:0 -> #0") { t.audio = taken_encoder(line) }
+        if output && t.kind == "" && line.contains(": Video: ") {
+            // `h264 (High 4:4:4 Predictive) (avc1 / 0x31637661), yuv444p(tv, bt709), ...`
+            let parts = line.split(", ")
+            if parts.len() > 1 { t.format = parts[1].split("(")[0].trim().clone() }
+            t.kind = video_kind(line)
+        }
+    }
+    if unused != "" { t.wrong = "${t.video} has no setting \"$unused\"" }
+    t
+}
+
+/// `h264` in `Stream #0:0: Video: h264 (High), yuv420p, 64x36`.
+priv fn video_kind(line: str) -> str {
+    let from = (line.find(": Video: ") ?? 0) + 9
+    if from > line.len() { "" } else { line[from..line.len()].clone().split(" ")[0].replace(",", "") }
+}
+
+/// The encoder after the arrow. FFmpeg's own are `native` and called like what they encode.
+priv fn taken_encoder(line: str) -> str {
+    let words = line[(line.rfind("-> ") ?? 0) + 3..line.len()].clone().replace("(", " ").replace(")", " ").trim().split(" ")
+    let own = words[words.len() - 1].clone()
+    if own == "native" { words[0].clone() } else { own }
+}
+
+/// `e` as FFmpeg can make it into the film `out`. Fails with what FFmpeg says when it cannot. `dir` is for the files it tries.
+priv fn tried_film(e: Export, out: str, dir: str) -> Export needs { GpuSys, MediaSys, std.sys.Process, std.sys.Fs } fails { SceneError, std.sys.IoError } {
+    let end = ending_of(out)
+    std.sys.Fs.make_dir_all(dir)?
+    let film = e.clone()
+    if foreign(end) {
+        // What belongs into such a file.
+        let t = tried(film, recipe_for(film, out)?, ["$dir/try.$end"], true)
+        if t.wrong.contains("Unable to choose an output format") { fail SceneError { message: "FFmpeg knows no kind of file that ends in .$end" } }
+        if film.codec == "" {
+            if t.wrong == "" && t.video == "" { fail SceneError { message: ".$end files have no picture. `audio SCENE --out FILE` writes the sound of a film" } }
+            if t.wrong != "" { fail SceneError { message: "FFmpeg cannot make a .$end file of this film: ${t.wrong}" } }
+            film.codec = t.video.clone()
+        }
+        if film.audio_codec == "" && t.wrong == "" { if t.audio == "" { film.sound = "" } else { film.audio_codec = t.audio.clone() } }
+    }
+    let r = recipe_for(film, out)?
+    let to: Vec<str> = [if r.part == "" { "$dir/try-%05d.$end" } else { "$dir/try.$end" }]
+    let t = tried(film, r, to)
+    if t.wrong != "" && without_ffmpeg(film, r) {
+        // FFmpeg's own way to the card can be missing, or want a newer driver, and is not needed. The rest is tried with the processor's
+        // encoder in its place.
+        let other = Recipe { codec: on_processor(r.codec), ..r.clone() }
+        t = tried(film, other, to)
+        if t.wrong.contains("'${other.codec}'") { return film }
+    }
+    if t.wrong != "" { fail SceneError { message: no_such_encoder(film, r, t.wrong) } }
+    if foreign(end) {
+        // Some kinds of files take everything, and then nobody can read it.
+        let (_, said) = ffmpeg_said(e.ffmpeg, ["-nostdin", "-hide_banner", "-loglevel", "level+info", "-i", "$dir/try.$end"])
+        for line in said.lines() {
+            if !line.contains(": Video: ") || video_kind(line) == t.kind { continue }
+            fail SceneError { message: "A .$end file cannot hold ${t.kind}: FFmpeg writes it, and then takes it for ${video_kind(line)}" }
+        }
+    }
+    if film.format != "" && !keeps_format(film.format, t.format) { fail SceneError { message: "${t.video} cannot encode ${film.format}, only ${t.format} or less" } }
+    // Better converted from the drawn picture at once than by way of 4:2:0.
+    if film.format == "" && planar(r) && t.format != "" && !keeps_format(t.format, r.format) { film.format = t.format.clone() }
+    film
+}
+
+/// What FFmpeg says, and for an encoder it does not have those that are called nearly the same.
+priv fn no_such_encoder(e: Export, r: Recipe, wrong: str) -> str needs { MediaSys, std.sys.Process } {
+    if !wrong.contains("Unknown encoder") { return "FFmpeg cannot make this film: $wrong" }
+    let quoted = wrong.split("'")
+    let name = if quoted.len() > 1 { quoted[1].clone() } else { r.codec.clone() }
+    let (_, list) = ffmpeg_said(e.ffmpeg, ["-hide_banner", "-loglevel", "error", "-encoders"])
+    let near = near_names(name, encoders_in(list, if name == audio_codec(e, r) { "A" } else { "V" }))
+    "FFmpeg has no encoder $name.${if near.len() == 0 { "" } else { " Near it are ${std.text.join(near, ", ")}" }}"
+}
+
+/// The encoders of a `kind`, V or A, in FFmpeg's list with lines such as ` V....D libx264   H.264 ...`.
+priv fn encoders_in(list: str, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in list.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() > 1 && words[0].len() == 6 && words[0].starts_with(kind) && words[1] != "=" { out.push(words[1].clone()) }
+    }
+    out
+}
+
+/// Up to four of `names` that look like `name`: those in which it stands, and those with few other letters.
+priv fn near_names(name: str, names: Vec<str>) -> Vec<str> {
+    let found: Vec<(u64, str)> = []
+    for n in names {
+        let apart = std.text.damerau_levenshtein(name, n, 3)
+        if apart is .Some(d) { found.push((d, n.clone())) } else if name.len() > 2 && n.contains(name) { found.push((4, n.clone())) }
+    }
+    found.sort_by { a, b => a.0.cmp(b.0) }
+    [found[i].1.clone() for i in 0..std.num.min<u64>(found.len(), 4)]
+}

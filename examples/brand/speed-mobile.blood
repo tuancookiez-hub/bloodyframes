@@ -1,4 +1,4 @@
-/// The speed chart for narrow screens.
+/// The chart for narrow screens.
 namespace speed_mobile
 
 pub fn film() -> bf.Film { tall().film() }
@@ -6,12 +6,12 @@ pub fn draw(f: bf.Frame) -> bf.Svg { tall().draw() }
 
 fn tall() -> speed.Chart {
     speed.Chart {
-        width: 720, height: 740, left: 28.0, x: 244.0, scale: 17.0, bar: 56.0, gap: 10.0, text: 28.0, big: 44.0,
-        title: "SECONDS, SHORTER IS BETTER",
+        width: 720, height: 800, left: 28.0, x: 244.0, bar: 54.0, gap: 10.0, text: 28.0, big: 42.0,
+        title: "LESS OF YOUR COMPUTER",
         groups: [
-            speed.Group { words: "a real film,", more: "encoded on the graphics card", y: 172.0, times: numbers.GPU },
-            speed.Group { words: "the same film,", more: "encoded with x264", y: 400.0, times: numbers.PROCESSOR },
+            speed.Group { words: "processor time, all cores", y: 144.0, scale: 330.0 / numbers.WORK.hyper, use: numbers.WORK, unit: "s" },
+            speed.Group { words: "most memory", y: 404.0, scale: 330.0 / numbers.MEMORY.hyper, use: numbers.MEMORY, unit: "GB" },
         ],
-        notes: [("the film: 28 s, 1080x1920, 836 frames,", 580.0), ("with captions, footage and sound.", 614.0), ("middle of seven runs on a", 662.0), ("desktop PC with an RTX 3070.", 696.0)],
+        notes: [("the same film of 28 s, made on the", 644.0), ("graphics card. each program was held", 680.0), ("to a quarter of the processor.", 716.0), ("middle of three runs.", 752.0)],
     }
 }

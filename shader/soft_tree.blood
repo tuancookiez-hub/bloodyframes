@@ -1,0 +1,469 @@
+/// From the words of a shader to its tree: declarations and statements. soft_expression.blood reads values. Every name is looked up
+/// on the way and every type is checked, so a mistake is told with its line, as a graphics driver does.
+namespace bloodyframes
+
+/// A name that is known at this point: a variable, or with `kind` a struct. `depth`: how many brackets are open around it.
+priv struct GlslName { name: str, kind: bool, n: u64, depth: u64 }
+
+/// `func` is the function that is read now, or NOWHERE. `loops` and `switches` are open around this point. `own` is false while
+/// something is read that the shader does not have itself.
+/// `deep` counts the statements and values that are being read inside each other.
+priv struct GlslParser { words: Vec<GlslWord>, at: u64, t: GlslTree, names: Vec<GlslName>, depth: u64, func: u64, loops: u64, switches: u64, own: bool, deep: u64 = 0 }
+
+/// Goes one step further in. Who calls it goes back with `p.deep -= 1`.
+priv fn glsl_in(mut p: GlslParser) fails { GlslWrong } {
+    p.deep += 1
+    if p.deep > GLSL_DEEP { fail GlslWrong { line: glsl_line(p), what: GLSL_TOO_DEEP } }
+}
+
+/// What a fragment shader has without declaring it.
+priv const GLSL_GIVEN: str = "vec4 gl_FragCoord; float gl_FragDepth; const bool gl_FrontFacing = true; const vec2 gl_PointCoord = vec2(0.0); const int gl_PrimitiveID = 0;"
+
+/// Reads a whole shader in GLSL 3.30.
+priv fn glsl_tree(source: str) -> GlslTree fails { GlslWrong } {
+    let p = GlslParser { words: glsl_words(GLSL_GIVEN)?, at: 0, t: GlslTree { nodes: [], vars: [], funcs: [], structs: [], lists: [], globals: [] }, names: [], depth: 0, func: NOWHERE, loops: 0, switches: 0, own: false }
+    glsl_outside(mut p)?
+    p.t.coord = 0
+    p.words = glsl_words(source)?
+    p.at = 0
+    p.own = true
+    glsl_outside(mut p)?
+    for i in 0..p.t.funcs.len() { if p.t.funcs[i].name == "main" && p.t.funcs[i].body != NOWHERE { p.t.main = i } }
+    if p.t.main == NOWHERE || p.t.result == NOWHERE { fail GlslWrong { line: glsl_line(p), what: "the shader has no `main` that writes a colour" } }
+    for n in p.t.nodes { if n.deep > GLSL_DEEP * 3 { fail GlslWrong { line: n.line, what: GLSL_TOO_DEEP } } }
+    let seen: Vec<u64> = [0 for _i in 0..p.t.funcs.len()]
+    for f in p.t.calls { let _ = glsl_circle(p.t, f, 0, mut seen)? }
+    let _ = glsl_circle(p.t, p.t.main, 0, mut seen)?
+    p.t
+}
+
+priv const GLSL_TOO_DEEP: str = "too much is inside of each other here"
+
+/// Looks for a function that calls itself, and gives how many nodes are inside each other in this one and those it calls. `above` are
+/// around it already. `seen` is NOWHERE while its calls are looked at, and then what was found.
+priv fn glsl_circle(t: GlslTree, at: u64, above: u64, mut seen: Vec<u64>) -> u64 fails { GlslWrong } {
+    let f = t.funcs[at]
+    if seen[at] == NOWHERE { fail GlslWrong { line: f.line, what: "the function ${f.name} calls itself, and a shader cannot do that" } }
+    if f.body == NOWHERE { fail GlslWrong { line: f.line, what: "the function ${f.name} has a heading and no body" } }
+    let own = t.nodes[f.body].deep
+    if above + std.num.max(own, seen[at]) > GLSL_DEEP * 10 { fail GlslWrong { line: f.line, what: "too many functions call each other up to ${f.name}" } }
+    if seen[at] > 0 { return seen[at] }
+    seen[at] = NOWHERE
+    let most: u64 = 0
+    for c in f.calls { most = std.num.max(most, glsl_circle(t, c, above + own, mut seen)?) }
+    seen[at] = own + most
+    own + most
+}
+
+/// The word `k` places further on.
+priv fn glsl_text(p: GlslParser, k: u64) -> view str { p.words[std.num.min(p.at + k, p.words.len() - 1)].text }
+priv fn glsl_is_name(p: GlslParser, k: u64) -> bool { p.words[std.num.min(p.at + k, p.words.len() - 1)].kind is .Name }
+priv fn glsl_line(p: GlslParser) -> u64 { p.words[p.at].line }
+priv fn glsl_over(p: GlslParser) -> bool { p.words[p.at].kind is .End }
+
+/// Whether `word` is one of those in `list`, which have blanks between them.
+priv fn glsl_among(word: str, list: str) -> bool { word != "" && " $list ".contains(" $word ") }
+
+/// Goes past `sign` if it comes next.
+priv fn glsl_try(mut p: GlslParser, sign: str) -> bool {
+    if glsl_text(p, 0) != sign || glsl_over(p) { return false }
+    p.at += 1
+    true
+}
+
+/// Goes past `sign`, which has to come next.
+priv fn glsl_want(mut p: GlslParser, sign: str) fails { GlslWrong } {
+    if glsl_try(mut p, sign) { return }
+    let line = glsl_line(p)
+    // What is missing at the end of a line is told with that line, and not with the next one.
+    if p.at > 0 && p.words[p.at - 1].line < line && line < 1000000 { fail GlslWrong { line: p.words[p.at - 1].line, what: "`$sign` is missing behind `${p.words[p.at - 1].text}`" } }
+    fail GlslWrong { line, what: if glsl_over(p) { "`$sign` is missing at the end" } else { "`$sign` is missing before `${glsl_text(p, 0)}`" } }
+}
+
+/// Goes past a new name, which has to come next.
+priv fn glsl_new_name(mut p: GlslParser) -> str fails { GlslWrong } {
+    let word = glsl_text(p, 0)
+    if !glsl_is_name(p, 0) || glsl_type_named(word) != GLSL_NO_TYPE || glsl_among(word, "if else for while do switch case default break continue return discard const in out inout uniform struct true false") {
+        fail GlslWrong { line: glsl_line(p), what: "a name is missing before `$word`" }
+    }
+    p.at += 1
+    p.words[p.at - 1].text.clone()
+}
+
+/// Adds a node, with what its parts say about it.
+priv fn glsl_add(mut t: GlslTree, move n: GlslNode) -> u64 {
+    n.acts = n.op is .Set | .Count | .Call
+    n.gone = n.op is .Return | .Discard
+    n.skips = n.op is .Next
+    n.jumps = n.op is .Break | .Next | .Return | .Discard
+    n.cost = match n.op { .Call | .For | .Do | .Switch => GLSL_LONG, .Built => glsl_work(n.text), .Number | .Var | .Block => 0, _ => std.num.max(glsl_size(n.ty), 1).to_u64() }
+    n.deep = 1
+    for i in n.list {
+        if i == NOWHERE { continue }
+        n.deep = std.num.max(n.deep, t.nodes[i].deep + 1)
+        n.cost += t.nodes[i].cost
+        n.acts = n.acts || t.nodes[i].acts
+        n.jumps = n.jumps || t.nodes[i].jumps
+        n.skips = n.skips || t.nodes[i].skips
+        n.gone = n.gone || t.nodes[i].gone
+    }
+    // What only leaves a loop or a choice goes on behind it.
+    if n.op is .For | .Do { n.skips = false; n.jumps = n.gone }
+    if n.op is .Switch { n.jumps = n.gone || n.skips }
+    t.nodes.push(move n)
+    t.nodes.len() - 1
+}
+
+/// Reads all that is outside of functions.
+priv fn glsl_outside(mut p: GlslParser) fails { GlslWrong } {
+    while !glsl_over(p) {
+        if glsl_try(mut p, ";") { continue }
+        if glsl_try(mut p, "precision") { while !glsl_over(p) && !glsl_try(mut p, ";") { p.at += 1 }; continue }
+        let (ty, store) = glsl_kind(mut p, .Global)?
+        if glsl_try(mut p, ";") { continue }
+        let line = glsl_line(p)
+        if glsl_is_name(p, 0) && glsl_text(p, 1) == "(" { let name = glsl_new_name(mut p)?; glsl_function(mut p, ty, name, line)?; continue }
+        let list: Vec<u64> = []
+        glsl_variables(mut p, ty, store, mut list)?
+        for i in list {
+            let v = p.t.nodes[i].n
+            p.t.globals.push(v)
+            // The one thing a shader of ours writes.
+            if store is .Out { p.t.vars[v].store = .Global; if p.t.result == NOWHERE { p.t.result = v } }
+        }
+    }
+}
+
+/// Whether a declaration begins here.
+priv fn glsl_declares(p: GlslParser) -> bool {
+    if glsl_among(glsl_text(p, 0), "const highp mediump lowp precise struct") { return true }
+    if glsl_type_here(p) == GLSL_NO_TYPE { return false }
+    if glsl_is_name(p, 1) { return true }
+    // `float[3] a`, but not `float[3](1.0, 2.0, 3.0)`.
+    let k: u64 = 1
+    if glsl_text(p, 1) == "[" { while glsl_text(p, k) != "]" { if p.at + k >= p.words.len() { return false }; k += 1 } }
+    k > 1 && glsl_is_name(p, k + 1)
+}
+
+/// The type that the next word names, or GLSL_NO_TYPE.
+priv fn glsl_type_here(p: GlslParser) -> u32 {
+    if !glsl_is_name(p, 0) { return GLSL_NO_TYPE }
+    let i = p.names.len()
+    while i > 0 {
+        i -= 1
+        if p.names[i].name == glsl_text(p, 0) { return if p.names[i].kind { GLSL_STRUCT + p.names[i].n.to_u32() } else { GLSL_NO_TYPE } }
+    }
+    glsl_type_named(glsl_text(p, 0))
+}
+
+/// Reads a type with the words that may stand before it, such as `const highp vec3`.
+priv fn glsl_kind(mut p: GlslParser, usual: GlslStore) -> (u32, GlslStore) fails { GlslWrong } {
+    let store = usual
+    while true {
+        let word = glsl_text(p, 0).to_owned()
+        match word {
+            // A value that a function gets and does not change is an ordinary one.
+            "const" => { if !(usual is .In) { store = .Const } }
+            "in" | "varying" => { store = .In }
+            "out" => { store = .Out }
+            "inout" => { store = .InOut }
+            "uniform" => { store = .Uniform }
+            "highp" | "mediump" | "lowp" | "precise" | "invariant" | "centroid" | "flat" | "smooth" | "noperspective" => {}
+            "layout" => { while !glsl_over(p) && glsl_text(p, 0) != ")" { p.at += 1 } }
+            "struct" => { let ty = glsl_struct(mut p)?; return (glsl_brackets(mut p, ty)?, store) }
+            _ => { break }
+        }
+        p.at += 1
+    }
+    let ty = glsl_type_here(p)
+    if ty == GLSL_NO_TYPE {
+        if store is .Uniform && glsl_text(p, 1) == "{" { fail GlslWrong { line: glsl_line(p), what: "a block of uniforms cannot be given to a shader. Write each one as a `uniform` of its own" } }
+        fail GlslWrong { line: glsl_line(p), what: if glsl_is_name(p, 0) && glsl_is_name(p, 1) { "there is no type ${glsl_text(p, 0)}" } else { "`${glsl_text(p, 0)}` is not expected here" } }
+    }
+    p.at += 1
+    (glsl_brackets(mut p, ty)?, store)
+}
+
+/// Reads `[3]` behind a type or a name. A list without a number gets its length from its first value and has 0 things until then.
+priv fn glsl_brackets(mut p: GlslParser, ty: u32) -> u32 fails { GlslWrong } {
+    let line = glsl_line(p)
+    if !glsl_try(mut p, "[") { return ty }
+    if glsl_is_list(ty) { fail GlslWrong { line, what: "a list of lists is not possible. Put one of them in a struct" } }
+    if glsl_try(mut p, "]") { return glsl_list_of(mut p.t, ty, 0, line)? }
+    let n = glsl_pick(mut p)?
+    glsl_want(mut p, "]")?
+    let many = glsl_constant(p.t, n) ?? 0.0
+    if many < 1.0 || many > 65536.0 || glsl_base(p.t.nodes[n].ty) == GLSL_FLOAT { fail GlslWrong { line, what: "the length of a list has to be a whole number above 0 that never changes" } }
+    glsl_list_of(mut p.t, ty, many.to_u64(), line)?
+}
+
+/// So many parts may be in a struct, those of structs in it counted. Each is a variable of its own in C.
+priv const GLSL_PARTS: u64 = 4000
+
+priv fn glsl_struct(mut p: GlslParser) -> u32 fails { GlslWrong } {
+    p.at += 1
+    let s = GlslStruct { name: if glsl_is_name(p, 0) { glsl_new_name(mut p)? } else { "struct" }, fields: [] }
+    let parts: u64 = 0
+    glsl_want(mut p, "{")?
+    while !glsl_try(mut p, "}") {
+        let (ty, _) = glsl_kind(mut p, .Local)?
+        while true {
+            let line = glsl_line(p)
+            let name = glsl_new_name(mut p)?
+            for f in s.fields { if f.0 == name { fail GlslWrong { line, what: "$name is declared twice" } } }
+            let kind = glsl_brackets(mut p, ty)?
+            parts += glsl_leaves(p.t, kind).len()
+            s.numbers += glsl_numbers(p.t, kind)
+            if parts > GLSL_PARTS || s.numbers > GLSL_NUMBERS || p.t.structs.len() >= GLSL_DEEP { fail GlslWrong { line, what: "the struct ${s.name} is too much for the processor" } }
+            s.fields.push((name, kind))
+            if !glsl_try(mut p, ",") { break }
+        }
+        glsl_want(mut p, ";")?
+    }
+    p.names.push(GlslName { name: s.name.clone(), kind: true, n: p.t.structs.len(), depth: p.depth })
+    p.t.structs.push(move s)
+    GLSL_STRUCT + (p.t.structs.len() - 1).to_u32()
+}
+
+/// Makes a variable known from here on.
+priv fn glsl_variable(mut p: GlslParser, name: str, ty: u32, store: GlslStore, line: u64, start: u64) -> u64 fails { GlslWrong } {
+    if ty == GLSL_VOID { fail GlslWrong { line, what: "$name cannot be void" } }
+    if glsl_pictured(p.t, ty) && !(store is .Uniform) && !(store is .In && p.depth > 0) { fail GlslWrong { line, what: "$name ${if ty < GLSL_STRUCT { "is" } else { "has" }} a picture, which has to be a `uniform`" } }
+    let i = p.names.len()
+    while i > 0 && name != "" {
+        i -= 1
+        if p.names[i].depth < p.depth { break }
+        if p.names[i].name == name && !p.names[i].kind { fail GlslWrong { line, what: "$name is declared twice" } }
+    }
+    let known: Vec<Option<f64>> = if store is .Const && start != NOWHERE { [glsl_known(p.t, start, k.to_u64()) for k in 0..glsl_size(ty)] } else { [] }
+    p.t.vars.push(GlslVar { name: name.clone(), ty, store, line, start, known })
+    p.names.push(GlslName { name: name.clone(), kind: false, n: p.t.vars.len() - 1, depth: p.depth })
+    p.t.vars.len() - 1
+}
+
+/// Reads `a = 1.0, b[3];` behind a type and adds a statement for each variable.
+priv fn glsl_variables(mut p: GlslParser, of: u32, store: GlslStore, mut out: Vec<u64>) fails { GlslWrong } {
+    while true {
+        let line = glsl_line(p)
+        let name = glsl_new_name(mut p)?
+        let ty = glsl_brackets(mut p, of)?
+        let list: Vec<u64> = []
+        if glsl_try(mut p, "=") {
+            if glsl_text(p, 0) == "{" { fail GlslWrong { line, what: "a list begins with its type in GLSL, as in float[2](1.0, 2.0)" } }
+            let start = glsl_assigned(mut p)?
+            if glsl_is_list(ty) && p.t.lists[(ty - GLSL_LIST).to_u64()].1 == 0 { ty = p.t.nodes[start].ty }
+            list.push(glsl_fit(mut p, start, ty, line)?)
+            if store is .Const | .Uniform && !glsl_plain(p.t, list[0]) { fail GlslWrong { line, what: "the value of $name has to be known before anything is drawn" } }
+        } else if store is .Const { fail GlslWrong { line, what: "$name is `const` and has no value" } }
+        else if glsl_is_list(ty) && p.t.lists[(ty - GLSL_LIST).to_u64()].1 == 0 { fail GlslWrong { line, what: "the list $name has no length" } }
+        let n = glsl_variable(mut p, name, ty, store, line, if list.len() > 0 { list[0] } else { NOWHERE })?
+        out.push(glsl_add(mut p.t, GlslNode { op: .Let, ty, line, n, list }))
+        if !glsl_try(mut p, ",") { break }
+    }
+    glsl_want(mut p, ";")?
+}
+
+/// Reads a function behind its type and name.
+priv fn glsl_function(mut p: GlslParser, ty: u32, name: str, line: u64) fails { GlslWrong } {
+    glsl_want(mut p, "(")?
+    let known = p.names.len()
+    p.depth += 1
+    let params: Vec<u64> = []
+    if glsl_text(p, 0) == "void" && glsl_text(p, 1) == ")" { p.at += 1 }
+    while glsl_text(p, 0) != ")" {
+        let (kind, store) = glsl_kind(mut p, .In)?
+        let at = glsl_line(p)
+        let called = if glsl_is_name(p, 0) { glsl_new_name(mut p)? } else { "" }
+        kind = glsl_brackets(mut p, kind)?
+        params.push(glsl_variable(mut p, called, kind, store, at, NOWHERE)?)
+        if !glsl_try(mut p, ",") { break }
+    }
+    glsl_want(mut p, ")")?
+    // Its heading may have come before.
+    let f = p.t.funcs.len()
+    for i in 0..p.t.funcs.len() {
+        if p.t.funcs[i].name != name || p.t.funcs[i].own != p.own || p.t.funcs[i].params.len() != params.len() { continue }
+        let same = true
+        for k in 0..params.len() { if p.t.vars[p.t.funcs[i].params[k]].ty != p.t.vars[params[k]].ty { same = false } }
+        if same { f = i }
+    }
+    if f == p.t.funcs.len() { p.t.funcs.push(GlslFunc { name: name.clone(), ty, params: params.clone(), line, own: p.own }) }
+    if !glsl_try(mut p, ";") {
+        if p.t.funcs[f].body != NOWHERE { fail GlslWrong { line, what: "the function $name is there twice" } }
+        p.t.funcs[f].params = params
+        p.t.funcs[f].line = line
+        glsl_want(mut p, "{")?
+        let before = p.func
+        p.func = f
+        let body = glsl_statements(mut p)?
+        p.func = before
+        let all = glsl_add(mut p.t, GlslNode { op: .Block, ty: GLSL_VOID, line, list: body, n: 1 })
+        // Drivers let it pass when only some ways through a function end without a `return`.
+        if ty != GLSL_VOID && !p.t.nodes[all].gone { fail GlslWrong { line, what: "the function $name has to return ${glsl_a(p.t, ty)}, and there is no `return` in it" } }
+        p.t.funcs[f].body = all
+    }
+    p.depth -= 1
+    p.names.truncate(known)
+}
+
+/// Reads statements up to the bracket that closes them.
+priv fn glsl_statements(mut p: GlslParser) -> Vec<u64> fails { GlslWrong } {
+    let out: Vec<u64> = []
+    while !glsl_try(mut p, "}") {
+        if glsl_over(p) { fail GlslWrong { line: glsl_line(p), what: "`}` is missing at the end" } }
+        glsl_statement(mut p, mut out)?
+    }
+    out
+}
+
+/// Reads one statement, or the block in brackets, that belongs to an `if` or a loop.
+priv fn glsl_one(mut p: GlslParser) -> u64 fails { GlslWrong } {
+    let (line, known) = (glsl_line(p), p.names.len())
+    p.depth += 1
+    let list: Vec<u64> = []
+    if glsl_try(mut p, "{") { list = glsl_statements(mut p)? } else { glsl_statement(mut p, mut list)? }
+    p.depth -= 1
+    p.names.truncate(known)
+    glsl_add(mut p.t, GlslNode { op: .Block, ty: GLSL_VOID, line, list, n: 1 })
+}
+
+/// Reads a condition in its brackets.
+priv fn glsl_asked(mut p: GlslParser) -> u64 fails { GlslWrong } {
+    glsl_want(mut p, "(")?
+    let line = glsl_line(p)
+    let n = glsl_all(mut p)?
+    glsl_want(mut p, ")")?
+    glsl_fit(mut p, n, GLSL_FLAG, line)?
+}
+
+/// Reads one statement and adds what it consists of.
+priv fn glsl_statement(mut p: GlslParser, mut out: Vec<u64>) fails { GlslWrong } {
+    glsl_in(mut p)?
+    defer { p.deep -= 1 }
+    let line = glsl_line(p)
+    if glsl_declares(p) {
+        let (ty, store) = glsl_kind(mut p, .Local)?
+        if !glsl_try(mut p, ";") { glsl_variables(mut p, ty, store, mut out)? }
+        return
+    }
+    let word = glsl_text(p, 0).to_owned()
+    let plain = GlslNode { op: .Run, ty: GLSL_VOID, line }
+    match word {
+        ";" => { p.at += 1; return }
+        "{" => { out.push(glsl_one(mut p)?); return }
+        "precision" => { while !glsl_over(p) && !glsl_try(mut p, ";") { p.at += 1 }; return }
+        "if" => {
+            p.at += 1
+            let list = [glsl_asked(mut p)?, glsl_one(mut p)?]
+            let other = if glsl_try(mut p, "else") { glsl_one(mut p)? } else { NOWHERE }
+            out.push(glsl_add(mut p.t, GlslNode { op: .If, list: [list[0], list[1], other], ..plain }))
+            return
+        }
+        "for" | "while" => { out.push(glsl_loop(mut p, word == "for")?); return }
+        "do" => {
+            p.at += 1
+            p.loops += 1
+            let body = glsl_one(mut p)?
+            p.loops -= 1
+            if !glsl_try(mut p, "while") { fail GlslWrong { line: glsl_line(p), what: "`while` is missing behind the block of a `do`" } }
+            let again = glsl_asked(mut p)?
+            out.push(glsl_add(mut p.t, GlslNode { op: .Do, list: [body, again], ..plain }))
+        }
+        "switch" => { out.push(glsl_switch(mut p)?); return }
+        "break" | "continue" => {
+            p.at += 1
+            if p.loops == 0 && (word == "continue" || p.switches == 0) { fail GlslWrong { line, what: "`$word` is outside of a loop" } }
+            out.push(glsl_add(mut p.t, GlslNode { op: if word == "break" { .Break } else { .Next }, ..plain }))
+        }
+        "discard" => { p.at += 1; out.push(glsl_add(mut p.t, GlslNode { op: .Discard, ..plain })) }
+        "return" => {
+            p.at += 1
+            let (ty, name) = (p.t.funcs[p.func].ty, p.t.funcs[p.func].name.clone())
+            let list: Vec<u64> = []
+            if glsl_text(p, 0) != ";" {
+                if ty == GLSL_VOID { fail GlslWrong { line, what: "the function $name is void and cannot return a value" } }
+                let n = glsl_all(mut p)?
+                list.push(glsl_fit(mut p, n, ty, line)?)
+            } else if ty != GLSL_VOID { fail GlslWrong { line, what: "the function $name has to return ${glsl_a(p.t, ty)}" } }
+            out.push(glsl_add(mut p.t, GlslNode { op: .Return, list, ..plain }))
+        }
+        _ => { let n = glsl_all(mut p)?; out.push(glsl_add(mut p.t, GlslNode { op: .Run, list: [n], ..plain })) }
+    }
+    glsl_want(mut p, ";")?
+}
+
+/// Reads a `for` or a `while`.
+priv fn glsl_loop(mut p: GlslParser, counts: bool) -> u64 fails { GlslWrong } {
+    let (line, known) = (glsl_line(p), p.names.len())
+    p.at += 1
+    p.depth += 1
+    let start: Vec<u64> = []
+    let (again, step): (u64, u64) = (NOWHERE, NOWHERE)
+    let before: Vec<u64> = []
+    if counts {
+        glsl_want(mut p, "(")?
+        glsl_statement(mut p, mut start)?
+        if glsl_text(p, 0) != ";" { let n = glsl_all(mut p)?; again = glsl_fit(mut p, n, GLSL_FLAG, line)? }
+        glsl_want(mut p, ";")?
+        if glsl_text(p, 0) != ")" { step = glsl_all(mut p)? }
+        glsl_want(mut p, ")")?
+    } else if glsl_text(p, 0) == "(" {
+        // `while (bool b = i < 3)` declares b anew each time.
+        p.at += 1
+        let declares = glsl_declares(p)
+        p.at -= 1
+        if !declares { again = glsl_asked(mut p)? } else {
+            p.at += 1
+            let (ty, store) = glsl_kind(mut p, .Local)?
+            let name = glsl_new_name(mut p)?
+            glsl_want(mut p, "=")?
+            let n = glsl_assigned(mut p)?
+            let value = glsl_fit(mut p, n, ty, line)?
+            glsl_want(mut p, ")")?
+            let v = glsl_variable(mut p, name, ty, store, line, value)?
+            before.push(glsl_add(mut p.t, GlslNode { op: .Let, ty, line, n: v, list: [value] }))
+            let read = glsl_add(mut p.t, GlslNode { op: .Var, ty, line, n: v })
+            let no = glsl_add(mut p.t, GlslNode { op: .Not, ty: GLSL_FLAG, line, list: [glsl_fit(mut p, read, GLSL_FLAG, line)?] })
+            let leave = glsl_add(mut p.t, GlslNode { op: .Break, ty: GLSL_VOID, line })
+            before.push(glsl_add(mut p.t, GlslNode { op: .If, ty: GLSL_VOID, line, list: [no, leave, NOWHERE] }))
+        }
+    } else { glsl_want(mut p, "(")? }
+    p.loops += 1
+    before.push(glsl_one(mut p)?)
+    p.loops -= 1
+    p.depth -= 1
+    p.names.truncate(known)
+    let first = glsl_add(mut p.t, GlslNode { op: .Block, ty: GLSL_VOID, line, list: start })
+    let body = if before.len() == 1 { before[0] } else { glsl_add(mut p.t, GlslNode { op: .Block, ty: GLSL_VOID, line, list: before, n: 1 }) }
+    glsl_add(mut p.t, GlslNode { op: .For, ty: GLSL_VOID, line, list: [first, again, step, body] })
+}
+
+priv fn glsl_switch(mut p: GlslParser) -> u64 fails { GlslWrong } {
+    let (line, known) = (glsl_line(p), p.names.len())
+    p.at += 1
+    glsl_want(mut p, "(")?
+    let list = [glsl_all(mut p)?]
+    let ty = p.t.nodes[list[0]].ty
+    if ty != GLSL_WHOLE && ty != glsl_vec(GLSL_UINT, 1) { fail GlslWrong { line, what: "a `switch` needs a whole number, and this is ${glsl_a(p.t, ty)}" } }
+    glsl_want(mut p, ")")?
+    glsl_want(mut p, "{")?
+    let all: Vec<u64> = [list[0]]
+    p.depth += 1
+    p.switches += 1
+    while !glsl_try(mut p, "}") {
+        let at = glsl_line(p)
+        if glsl_over(p) { fail GlslWrong { line: at, what: "`}` is missing at the end" } }
+        if glsl_try(mut p, "case") {
+            let n = glsl_all(mut p)?
+            all.push(glsl_add(mut p.t, GlslNode { op: .Case, ty: GLSL_VOID, line: at, list: [glsl_fit(mut p, n, ty, at)?] }))
+            glsl_want(mut p, ":")?
+        } else if glsl_try(mut p, "default") {
+            all.push(glsl_add(mut p.t, GlslNode { op: .Default, ty: GLSL_VOID, line: at }))
+            glsl_want(mut p, ":")?
+        } else { glsl_statement(mut p, mut all)? }
+    }
+    p.switches -= 1
+    p.depth -= 1
+    p.names.truncate(known)
+    glsl_add(mut p.t, GlslNode { op: .Switch, ty: GLSL_VOID, line, list: all })
+}

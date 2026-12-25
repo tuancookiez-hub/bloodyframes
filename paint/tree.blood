@@ -42,7 +42,8 @@ pub fn Node.number(n: Node, name: str, fallback: f64) -> f64 {
 }
 
 pub fn Tree.parse(source: str) -> Tree fails { xml.Error } {
-    let scan = xml.Scanner.new()
+    // The address of a 3D scene, or of a picture that a scene made pixel by pixel, is a single long tag.
+    let scan = xml.Scanner.with_options(xml.Options { max_token_bytes: 1 << 26 })
     let bytes = std.bytes.of_str(source)
     scan.push(bytes.view_of())
     scan.finish()

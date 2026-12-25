@@ -1,0 +1,18 @@
+namespace bloodyframes
+
+test "workers read one set of fonts until something new is asked for" {
+    provide { std.sys.Host, SceneSys, MediaSys } {
+        let m = Media.open(".", "ffmpeg")
+        defer m.close()
+        let shared = Fonts { list: [Font.parse(tiny_font("Tiny", 400, "Helo\u{f6}\u{2026}", []))?], own: 1 }
+        let (plain, accent) = ("{\"ask\":\"width\",\"text\":\"Hello\",\"family\":\"Tiny\"}", "{\"ask\":\"width\",\"text\":\"Hell\u{f6}\",\"family\":\"Tiny\"}")
+        let width = shared.answer(plain)
+        let more = shared.clone()
+        let other = more.answer(accent)
+        let o = OwnFonts {}
+        assert o.answer(shared, m, "text", plain) == .Ok(width.clone()) && !o.apart
+        assert o.answer(shared, m, "text", accent) == .Ok(other) && o.apart
+        assert o.answer(shared, m, "text", plain) == .Ok(width)
+        assert !shared.ready("<text>Hell\u{f6}</text>") && o.fonts.ready("<text>Hell\u{f6}</text>")
+    }
+}

@@ -1,5 +1,15 @@
 namespace bloodyframes
 
+test "a still never takes the name of another one" {
+    provide { std.sys.MemFs } {
+        for name in ["film-00012.png", "film-00012-2.png", "film-00012-3.png"] {
+            assert still_name("film", 12) == name
+            std.sys.write_text(name, "")?
+        }
+        assert still_name("film", 13) == "film-00013.png"
+    }
+}
+
 test "a change to the scene, a file beside it or anything in media is seen" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/p/media/deep")?
@@ -25,4 +35,40 @@ test "markup is scaled to the size asked for and left alone at its own" {
     let small = sized(doc, info, 100, 50)
     assert small.contains("width=\"100\" height=\"50\">")
     assert small.contains("<rect width=\"200\"/></svg></svg>")
+}
+
+test "a track's wave is what the film hears of its file" {
+    // One second that grows louder, a hundredth at a time.
+    let wave: Vec<u8> = [n.to_u8() for n in 0u64..100]
+    let (from, plain) = track_wave(AudioTrack { file: "a.wav", start: 0.5 }, wave, 10.0)
+    assert from == 50 && plain == wave
+    // Half of it is skipped, and what is left plays twice as fast.
+    let (_, quick) = track_wave(AudioTrack { file: "a.wav", start: 0.0, offset: 0.5, rate: 2.0 }, wave, 10.0)
+    assert quick.len() == 25 && quick[0] == 51u8 && quick[24] == 99u8
+    // A loop goes on until the film ends, from where it began in the file.
+    let (_, round) = track_wave(AudioTrack { file: "a.wav", start: 1.0, offset: 0.9, looping: true }, wave, 1.25)
+    assert round.len() == 25 && round[0] == 90u8 && round[9] == 99u8 && round[10] == 90u8
+    // It is cut where the scene ends it, and fades there.
+    let (_, short) = track_wave(AudioTrack { file: "a.wav", start: 0.0, end: .Some(0.2), offset: 0.5, fade_out: 0.1 }, wave, 10.0)
+    assert short.len() == 20 && short[5] == 55u8 && short[19] < 10u8
+    // Without the file there is still a place for it.
+    let (_, silent) = track_wave(AudioTrack { file: "gone.wav", start: 9.0 }, [], 10.0)
+    assert silent.len() == 100 && silent[0] == 0u8
+}
+
+test "a picture that the processor gives up is still there to be drawn" {
+    provide { std.sys.Clock.Test } {
+        // Every look at the clock takes ten milliseconds.
+        std.sys.Clock.Test.set_step(std.time.millis(10))
+        let (whole, given_up) = (Painter.new(40, 40)?, Painter.new(40, 40)?)
+        let tree = Tree.parse("<svg viewBox='0 0 40 40'><rect width='30' height='30' fill='#a00'/><g opacity='0.5'><circle cx='20' cy='20' r='15' fill='#0a0'/></g><rect x='15' width='9' height='40' fill='#00a'/></svg>")?
+        draw_tree(mut whole, tree, Fonts { list: [] })
+        draw_tree(mut given_up, tree, Fonts { list: [] })
+        let all = whole.runs.len().to_f64()
+        let (slow, late) = flush_within(mut given_up, 5.0)
+        assert all > 1.0 && !late && slow == 10.0 * all
+        let (_, there) = flush_within(mut whole, std.f64.MAX)
+        given_up.flush()
+        assert there && whole.canvas.pixels == given_up.canvas.pixels
+    }
 }

@@ -12,7 +12,19 @@ pub service Renderer { fn answer(question: str) -> str; }
 
 /// How a text looks. `family` empty means the first font in `media`. In a picture `$font` writes its attributes, so that a text
 /// is drawn as it was measured: `<text x='0' y='80' $font>`. `stretch` is in percent, for fonts with narrow or wide letters.
-pub struct Font { pub family: str = "", pub size: f64, pub weight: u64 = 400, pub italic: bool = false, pub spacing: f64 = 0.0, pub stretch: f64 = 100.0 }
+pub struct Font {
+    pub family: str = "",
+    pub size: f64,
+    pub weight: u64 = 400,
+    pub italic: bool = false,
+    pub spacing: f64 = 0.0,
+    pub stretch: f64 = 100.0,
+    /// Other axes of a variable font, by their names: `[("GRAD", 80.0)]`.
+    pub axes: Vec<(str, f64)> = [],
+    /// Features of the font, by their names: `[("tnum", 1)]` for figures of one width, `[("smcp", 1)]` for small capitals,
+    /// `[("kern", 0)]` for letters that do not move together.
+    pub features: Vec<(str, u64)> = [],
+}
 
 impl ToSvg for Font {
     fn write_svg(v: Font, mut b: bf.svg.Builder) {
@@ -21,7 +33,18 @@ impl ToSvg for Font {
         if v.italic { b.lit(" font-style='italic'") }
         if v.spacing != 0.0 { b.lit(" letter-spacing='${v.spacing}'") }
         if v.stretch != 100.0 { b.lit(" font-stretch='${v.stretch}%'") }
+        if v.axes.len() > 0 { b.lit(" font-variation-settings='"); b.words(font_axes(v)); b.lit("'") }
+        if v.features.len() > 0 { b.lit(" font-feature-settings='"); b.words(font_features(v)); b.lit("'") }
     }
+}
+
+/// As CSS writes them.
+priv fn font_axes(font: Font) -> str { std.text.join(["\"${a.0}\" ${a.1}" for a in font.axes], ", ") }
+priv fn font_features(font: Font) -> str { std.text.join(["\"${a.0}\" ${a.1}" for a in font.features], ", ") }
+
+/// The font in a question to the renderer.
+priv fn font_asked(font: Font) -> str {
+    "\"family\":${std.json.encode(font.family)},\"size\":${font.size},\"weight\":${font.weight},\"italic\":${font.italic},\"spacing\":${font.spacing},\"stretch\":${font.stretch},\"axes\":${std.json.encode(font_axes(font))},\"features\":${std.json.encode(font_features(font))}"
 }
 
 /// A line of broken text, and where it begins, seen from the beginning of the first.
@@ -70,9 +93,54 @@ pub fn Font.fit(font: Font, text: str, width: f64, marker: str = "…") -> str n
 pub fn Font.metrics(font: Font) -> Metrics needs { Renderer } { measured<Metrics>(font, "metrics", "", "") }
 
 priv fn measured<T: std.Json>(font: Font, ask: str, text: str, more: str) -> T needs { Renderer } {
-    let family = if font.family == "" { "" } else { "\"family\":${std.json.encode(font.family)}," }
-    let answer = Renderer.answer("text {\"ask\":\"$ask\",$family\"size\":${font.size},\"weight\":${font.weight},\"italic\":${font.italic},\"spacing\":${font.spacing},\"stretch\":${font.stretch},\"text\":${std.json.encode(text)}$more}")
+    let answer = Renderer.answer("text {\"ask\":\"$ask\",${font_asked(font)},\"text\":${std.json.encode(text)}$more}")
     std.json.decode<T>(answer) catch { _ => stopped<T>("The text \"$text\" could not be measured: size ${font.size}${more.replace("\"", "").replace(":", " ").replace(",", ", ")}") }
+}
+
+/// An option of the film's own: what `--with title="Take two"` gives, or the usual value: `bf.option("title", "Take one")`. The usual
+/// value also says what it can be: text, a number as in `let size: f64 = bf.option("size", 40.0)`, `true` or `false`, or a list of them,
+/// given with commas in between.
+pub fn option<T: OptionValue + std.Clone>(name: str, usual: T) -> T needs { Renderer } {
+    let answer = Renderer.answer("with $name")
+    if answer == "" { return usual.clone() }
+    // The sign in front tells an empty text from none.
+    let text = answer[1..answer.len()].clone()
+    OptionValue.given<T>(text) ?? stopped<T>("The option $name is ${OptionValue.given_as<T>()}, and not \"$text\"")
+}
+
+/// What an option can be.
+pub trait OptionValue {
+    fn given(text: str) -> Option<Self>;
+    fn given_as() -> str;
+}
+impl OptionValue for str {
+    fn given(text: str) -> Option<str> { .Some(text.clone()) }
+    fn given_as() -> str { "a text" }
+}
+impl OptionValue for f64 {
+    fn given(text: str) -> Option<f64> { let n: Option<f64> = try std.num.parse_f64(text.trim()); n }
+    fn given_as() -> str { "a number" }
+}
+impl OptionValue for u64 {
+    fn given(text: str) -> Option<u64> { let n: Option<u64> = try std.num.parse_u64(text.trim()); n }
+    fn given_as() -> str { "a whole number" }
+}
+impl OptionValue for i64 {
+    fn given(text: str) -> Option<i64> { let n: Option<i64> = try std.num.parse_i64(text.trim()); n }
+    fn given_as() -> str { "a whole number" }
+}
+impl OptionValue for bool {
+    fn given(text: str) -> Option<bool> { match text.trim() { "true" | "yes" | "on" | "1" => .Some(true), "false" | "no" | "off" | "0" => .Some(false), _ => .None } }
+    fn given_as() -> str { "true or false" }
+}
+impl<T: OptionValue> OptionValue for Vec<T> {
+    fn given(text: str) -> Option<Vec<T>> {
+        let out: Vec<T> = []
+        if text.trim() == "" { return .Some(out) }
+        for part in text.split(",") { out.push(T.given(part.trim())?) }
+        .Some(out)
+    }
+    fn given_as() -> str { "a list with commas, each ${T.given_as()}" }
 }
 
 /// The text of a file in `media`.
@@ -146,11 +214,15 @@ pub fn Frame.spectrum(f: Frame, file: str, how: Listening = Listening {}) -> Vec
 /// How the piece of sound that `spectrum` looks at fades at its ends. `.Plain` does not, and mixes neighbouring pitches.
 pub enum Window { Hann, Hamming, Plain }
 
-/// `count` samples of a sound file from now on, -1 to 1, both sides averaged: for drawing its wave. They follow the file's track
-/// as those of `spectrum` do.
-pub fn Frame.samples(f: Frame, file: str, count: u64) -> Vec<f64> needs { Renderer } {
+/// Which side of a sound: left, right, or both averaged. A sound with one side has it on both.
+pub enum Side { Both, Left, Right }
+
+/// `count` samples of a sound file from now on, -1 to 1, for drawing its wave: `f.samples("music.mp3", 512)`, or of one side with
+/// `f.samples("music.mp3", 512, .Left)`. They follow the file's track as those of `spectrum` do.
+pub fn Frame.samples(f: Frame, file: str, count: u64, side: Side = .Both) -> Vec<f64> needs { Renderer } {
     let from = (f.heard(file) * media_info(file).sample_rate.to_f64()).round().to_u64()
-    std.json.decode<Vec<f64>>(Renderer.answer("media {\"samples\":${std.json.encode(file)},\"from\":$from,\"count\":$count}")) ?? []
+    let which = match side { .Both => "", .Left => ",\"side\":\"left\"", .Right => ",\"side\":\"right\"" }
+    std.json.decode<Vec<f64>>(Renderer.answer("media {\"samples\":${std.json.encode(file)},\"from\":$from,\"count\":$count$which}")) ?? []
 }
 
 /// Ends the picture with a mistake in your own words. Nothing after it runs.
@@ -476,7 +548,7 @@ pub fn Captions.words(c: Captions, f: Frame) -> Vec<CaptionWord> needs { Rendere
     for (what, n) in [("time", now), ("x", c.x), ("y", c.y), ("width", width), ("height", height), ("font size", c.font.size), ("letter spacing", c.font.spacing), ("line height", c.line_height), ("outline, background or underline", edge)] {
         if !n.is_finite() { stop("Captions: the $what is $n, it must be a number") }
     }
-    let look = "{\"width\":${width - edge * 2.0},\"height\":${height - edge * 2.0},\"family\":${std.json.encode(c.font.family)},\"size\":${c.font.size},\"weight\":${c.font.weight},\"italic\":${c.font.italic},\"spacing\":${c.font.spacing},\"line_height\":${c.line_height},\"single\":${c.mode is .Word}}"
+    let look = "{\"width\":${width - edge * 2.0},\"height\":${height - edge * 2.0},${font_asked(c.font)},\"line_height\":${c.line_height},\"single\":${c.mode is .Word}}"
     let question = "captions {\"want\":\"words\",${caption_source(c.file, c.source, c.cues, c.grouping)},\"at\":$now,\"x\":${c.x + edge},\"y\":${c.y + edge},\"look\":$look}"
     let words = std.json.decode<Vec<CaptionWord>>(Renderer.answer(question)) ?? []
     if words.len() == 0 { return words }
@@ -630,6 +702,78 @@ pub fn Clip.href(c: Clip, f: Frame) -> str {
 /// The address of the picture at one second of a film file.
 pub fn still(file: str, second: f64) -> str { "$file#t=${(second * 1000000.0).round() / 1000000.0}" }
 "#),
+        ("bf_kit_export.blood", r#"/// What a film says about its own file: how it is encoded, and what is done to its finished sound.
+namespace bf
+
+/// How `bf render` makes the file. An option on the command line wins, and what neither of them says is chosen. When the command line names
+/// another kind of file, such as a .gif for a film that says how its .mp4 is made, the settings of the encoders are left out.
+pub struct Export {
+    /// Its name. The ending chooses the kind of file. Left out, it is the name of the film.
+    pub file: str = "",
+    /// `h264`, `h265`, `av1`, `vp9`, `prores` or `ffv1`.
+    pub codec: str = "",
+    /// `processor`, an encoder on a graphics card such as `nvenc`, or any encoder of FFmpeg by its name.
+    pub encoder: str = "",
+    /// The quality, on the scale of the encoder: smaller is better. Or a `bitrate` such as `8M` instead.
+    pub crf: f64 = AUTO,
+    pub bitrate: str = "",
+    pub preset: str = "",
+    /// Any other setting of the encoder, as in `["tune=grain", "maxrate=12M", "bufsize=24M"]`.
+    pub set: Vec<str> = [],
+    /// How pixels are stored, such as `yuv444p` or `yuv420p10le`.
+    pub format: str = "",
+    /// Frames from one keyframe to the next.
+    pub gop: u64 = 0,
+    /// `bt709` or `bt601`. Left out, films of 720 lines and more are BT.709.
+    pub colors: str = "",
+    /// Keeps a see-through background.
+    pub alpha: bool = false,
+    pub audio_codec: str = "",
+    pub audio_bitrate: str = "",
+    pub audio_rate: u64 = 0,
+}
+
+/// The finished sound of a film: how loud it is as a whole, and how its peaks are kept in bounds.
+pub struct Master {
+    pub gain_db: f64 = 0.0,
+    /// Without it, what is too loud is cut off.
+    pub limit: bool = true,
+    /// No sample gets louder than this.
+    pub ceiling_db: f64 = -1.0,
+    /// So many seconds before a peak it starts to get quieter, and about so many it takes to come back.
+    pub lookahead: f64 = 0.005,
+    pub release: f64 = 0.08,
+    /// Fades of 5 thousandths of a second wherever a track is cut, against clicks.
+    pub declick: bool = true,
+}
+
+/// The settings as the command line has them.
+priv fn export_json(e: Export) -> str {
+    let words: Vec<(str, str)> = [("out", e.file.clone()), ("codec", e.codec.clone()), ("encoder", e.encoder.clone()), ("bitrate", e.bitrate.clone()), ("preset", e.preset.clone()), ("format", e.format.clone()), ("colors", e.colors.clone()), ("audio-codec", e.audio_codec.clone()), ("audio-bitrate", e.audio_bitrate.clone())]
+    if e.crf != AUTO { words.push(("crf", "${e.crf}")) }
+    if e.gop > 0 { words.push(("gop", "${e.gop}")) }
+    if e.audio_rate > 0 { words.push(("audio-rate", "${e.audio_rate}")) }
+    if e.alpha { words.push(("alpha", "yes")) }
+    for s in e.set { words.push(("set", s.clone())) }
+    let list = ["{\"name\":\"${w.0}\",\"value\":${std.json.encode(w.1)}}" for w in words if w.1 != ""]
+    "[${std.text.join(list, ",")}]"
+}
+
+/// The master for the list of tracks, or nothing when it is the usual one.
+priv fn master_json(m: Master) -> str {
+    let usual = m.gain_db == 0.0 && m.limit && m.ceiling_db == -1.0 && m.lookahead == 0.005 && m.release == 0.08 && m.declick
+    if usual { "" } else { "{\"master\":{\"gainDb\":${m.gain_db},\"limit\":${m.limit},\"ceilingDb\":${m.ceiling_db},\"lookahead\":${m.lookahead},\"release\":${m.release},\"declick\":${m.declick}}}" }
+}
+
+/// What is wrong with them, or nothing.
+priv fn trouble_in_output(e: Export, m: Master) -> str {
+    for s in e.set { if !s.contains("=") { return "`set` of the film's export has \"$s\", and needs a name and a value as in \"tune=grain\"" } }
+    if !m.gain_db.is_finite() { return "gain_db of the film's master is ${m.gain_db}" }
+    if !(m.ceiling_db <= 0.0 && m.ceiling_db > -100.0) { return "ceiling_db of the film's master is ${m.ceiling_db}, it must be between -100 and 0" }
+    if !(m.lookahead >= 0.0 && m.lookahead <= 1.0) || !(m.release >= 0.0 && m.release <= 60.0) { return "The film's master looks ${m.lookahead} seconds ahead and takes ${m.release} to come back. The first can be 0 to 1, the second 0 to 60" }
+    ""
+}
+"#),
         ("bf_kit_film.blood", r#"/// What a scene written in Blood is made with. `bf` compiles this folder together with the scene into a small library, so it
 /// uses only the standard library, and a picture depends only on the number of its frame.
 namespace bf
@@ -645,6 +789,10 @@ pub struct Film {
     pub audio: Vec<Track> = [],
     /// The parts of the film, one after another. `f.scene` tells `draw` which of them a frame is in.
     pub scenes: Vec<Scene> = [],
+    /// What is done to the finished sound.
+    pub master: Master = Master {},
+    /// How `bf render` makes the file.
+    pub export: Export = Export {},
 }
 
 /// A named part of the film.
@@ -713,6 +861,8 @@ pub struct Frame {
     pub fps: u64,
     pub width: u64,
     pub height: u64,
+    /// Whether it is drawn for `bf preview`, and not for a film, a picture or a check. For notes to oneself, and for less of what is slow.
+    pub preview: bool = false,
     /// The scenes that are on screen, the later ones on top.
     priv parts: Vec<Part> = [],
     /// All scenes of the film.
@@ -744,8 +894,105 @@ priv fn trouble(film: Film) -> str {
     }
     if film.seconds != AUTO && !(film.seconds > 0.0 && film.seconds.is_finite()) { return "The film lasts ${film.seconds} seconds, it must be a number above 0" }
     for t in film.audio { let wrong = trouble_in(t); if wrong != "" { return wrong } }
-    ""
+    trouble_in_output(film.export, film.master)
 }
+"#),
+        ("bf_kit_glass.blood", r#"/// Glass: a shader that bends, blurs and lights the picture it lies on. It is made with `bf.Shader`, as yours can be.
+namespace bf
+
+/// A pane of glass on top of everything that is drawn before it. What stands on the glass comes after it:
+///
+///     ${bf.Glass { x: 200.0, y: 150.0, width: 640.0, height: 360.0 }.draw(f)}
+///     <text x="240" y="230">On the glass</text>
+///
+/// A magnifying glass is round, clear, and makes things larger: `radius: 150.0, blur: 0.0, zoom: 1.8` with a width and height of 300.
+pub struct Glass {
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// Left out, it is as large as the film.
+    pub width: f64 = -1.0,
+    pub height: f64 = -1.0,
+    /// Of the corners.
+    pub radius: f64 = 32.0,
+    /// How frosted it is. 0 is clear.
+    pub blur: f64 = 12.0,
+    /// How far from the edge the glass begins to get round, and so bends the picture. 0 is flat to the edge.
+    pub bevel: f64 = 28.0,
+    pub zoom: f64 = 1.0,
+    /// Lies over the picture as thickly as its alpha says.
+    pub tint: Color = Color { r: 255.0, g: 255.0, b: 255.0, a: 0.1 },
+    /// How much the edge shines.
+    pub shine: f64 = 1.0,
+    /// How dark its shadow is, 0 to 1.
+    pub shadow: f64 = 0.35,
+}
+
+pub fn Glass.draw(g: Glass, f: Frame) -> Svg needs { Renderer } {
+    let (w, h) = (if g.width == -1.0 { f.width.to_f64() } else { g.width }, if g.height == -1.0 { f.height.to_f64() } else { g.height })
+    for (what, n) in [("width", w), ("height", h), ("zoom", g.zoom)] { if !(n > 0.0) { return stopped<Svg>("The $what of the glass is $n, it must be a number above 0") } }
+    // The shadow needs room around the pane.
+    let around = if g.shadow > 0.0 { 64.0 } else { 1.0 }
+    // Only one that makes things smaller shows what is outside of it.
+    let reach = std.f64.max(0.0, (1.0 / g.zoom - 1.0) * std.f64.max(w, h) * 0.5) + 2.0
+    Shader { source: GLASS, x: g.x - around, y: g.y - around, width: w + around * 2.0, height: h + around * 2.0, reach }
+        .numbers("pane", [w, h])
+        .number("radius", std.f64.clamp(g.radius, 0.0, std.f64.min(w, h) * 0.5))
+        .number("bevel", std.f64.max(g.bevel, 0.01))
+        .number("zoom", g.zoom)
+        .color("tint", g.tint)
+        .number("shine", g.shine)
+        .number("shadow", g.shadow)
+        .input("frosted", BACKDROP, blur: g.blur)
+        .image(f)
+}
+
+priv const GLASS: str = """
+    uniform shader uBackdrop;
+    uniform shader frosted;
+    uniform float2 iResolution;
+    uniform float2 pane;
+    uniform float radius, bevel, zoom, shine, shadow;
+    uniform half4 tint;
+
+    // How far p is from the edge of the pane, less than 0 inside.
+    float edge(float2 p) {
+        float2 q = abs(p) - pane * 0.5 + radius;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    }
+
+    half4 main(float2 at) {
+        float2 middle = iResolution * 0.5, p = at - middle;
+        float d = edge(p);
+        half4 dark = half4(0.0, 0.0, 0.0, shadow * pow(1.0 - smoothstep(-30.0, 48.0, edge(p - float2(0.0, 14.0))), 1.5));
+        float cover = saturate(0.5 - d / length(dFdx(at)));
+        if (cover == 0.0) return dark;
+
+        // The way to the nearest edge, and how round the glass is here: 0 where it is flat, 1 at the edge.
+        float2 way = float2(edge(p + float2(0.5, 0.0)) - edge(p - float2(0.5, 0.0)), edge(p + float2(0.0, 0.5)) - edge(p - float2(0.0, 0.5)));
+        way /= max(length(way), 0.0001);
+        float curve = saturate(1.0 + d / bevel);
+        float2 bend = way * bevel * (1.0 - sqrt(1.0 - curve * curve));
+
+        // Red is bent less than blue. The edge is polished, the rest is frosted.
+        half4 color = half4(0.0);
+        for (int i = 0; i < 3; i++) {
+            float2 from = middle + p / zoom - bend * (0.94 + 0.06 * float(i));
+            half4 c = mix(frosted.eval(from), uBackdrop.eval(from), 0.7 * curve * curve);
+            color[i] = c[i];
+            color.a = max(color.a, c.a);
+        }
+        color.rgb = mix(half3(dot(color.rgb, half3(0.21, 0.72, 0.07))), color.rgb, 1.2);
+        color = color * (1.0 - tint.a) + half4(tint.rgb * tint.a, tint.a);
+
+        // Light from the upper left. It leaves again at the lower right.
+        float side = dot(way, float2(-0.6, -0.8));
+        float line = smoothstep(-2.6, -0.8, d) * (0.18 + 0.82 * side * side);
+        float glow = curve * curve * curve * (0.22 * max(side, 0.0) + 0.1 * max(-side, 0.0));
+        float light = shine * (0.75 * line + glow);
+        color = color * (1.0 - light) + half4(light);
+        return color * cover + dark * (1.0 - cover);
+    }
+    """
 "#),
         ("bf_kit_inside.blood", r#"/// What the renderer calls, through the file that scene/build.blood writes, and what it gets: SVG, and the JSON of scene files.
 namespace bf
@@ -756,7 +1003,7 @@ pub fn made(text: str) -> u64 needs { Renderer } { let _ = Renderer.answer("made
 /// 0: size and length, 1: the scenes, 2: the sound.
 pub fn about(film: Film, what: u64) -> str needs { Renderer } {
     let frames = length(film)
-    if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${film.fps},\"frames\":$frames,\"background\":${std.json.encode(film.background)}}" }
+    if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${film.fps},\"frames\":$frames,\"background\":${std.json.encode(film.background)},\"export\":${export_json(film.export)}}" }
     let list = ""
     if what == 1 {
         for p in parts(film) {
@@ -766,13 +1013,23 @@ pub fn about(film: Film, what: u64) -> str needs { Renderer } {
         return "{\"fps\":${film.fps},\"frames\":$frames,\"scenes\":[$list]}"
     }
     let seconds = frames.to_f64() / film.fps.to_f64()
-    for t in film.audio {
-        if t.at >= seconds { continue }
+    // `ready` has put the sound of the scenes behind the film's own, scene after scene.
+    let owners: Vec<str> = []
+    for s in film.scenes { for _ in s.audio { owners.push(s.name.clone()) } }
+    let own = film.audio.len() - std.num.min(owners.len(), film.audio.len())
+    for i in 0..film.audio.len() {
+        if film.audio[i].at >= seconds { continue }
         if list != "" { list.push(",") }
-        list.push(track_json(t, seconds))
+        let one = track_json(film.audio[i], seconds)
+        list.push(if i < own { one } else { "${one[0..one.len() - 1]},\"scene\":${std.json.encode(owners[i - own])}}" })
     }
+    let master = if list == "" { "" } else { master_json(film.master) }
+    if master != "" { return "[$master,$list]" }
     "[$list]"
 }
+
+/// Whether the frames are for a preview.
+pub fn previewed() -> bool needs { Renderer } { Renderer.answer("preview") == "yes" }
 
 /// Frame `index` of the film.
 pub fn begin(film: Film, index: u64) -> Frame {
@@ -800,7 +1057,7 @@ priv fn turn_to(mut f: Frame, n: u64) {
 
 /// The frame counted in the film, for what lies around all scenes.
 pub fn whole(f: Frame) -> Frame {
-    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.fps.to_f64(), frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, width: f.width, height: f.height, places: f.places.clone(), audio: f.audio.clone() }
+    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.fps.to_f64(), frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, width: f.width, height: f.height, preview: f.preview, places: f.places.clone(), audio: f.audio.clone() }
 }
 
 /// Everything on screen: `draw` runs for one scene after another, and what a later one draws goes on top.
@@ -825,7 +1082,8 @@ pub fn finish(f: Frame, picture: Svg) -> str needs { Renderer } {
 /// A mistake found where the renderer cannot be told: it travels in the picture, between two signs that no SVG may have.
 priv fn note(why: str) -> str { "\x01$why\x02" }
 
-priv fn noted_in(text: str) -> Option<str> {
+/// The mistake that travels in `text`, if there is one.
+pub fn noted_in(text: str) -> Option<str> {
     let at: Option<u64> = try text.find("\x01")
     let from = at? + 1
     .Some(text[from..text.find_from("\x02", from) ?? text.len()].clone())
@@ -1070,8 +1328,39 @@ pub fn color_trouble(c: Color) -> str {
     "A colour has a part that is not a number: red ${c.r}, green ${c.g}, blue ${c.b}, alpha ${c.a}"
 }
 "#),
-        ("bf_kit_shader.blood", r#"/// Shaders: small programs that give every pixel its colour, run by the graphics card. The address of the picture holds the
-/// whole program and its values. shade.c draws it.
+        ("bf_kit_pixels.blood", r#"/// Pictures whose pixels a scene works out itself.
+namespace bf
+
+/// 3840 x 2160 is a little less.
+priv const MOST_PIXELS: u64 = 8388608
+
+/// A picture of `width` by `height` pixels. `color` gives the colour of each, counted from the top left. It can stand wherever the name of a
+/// picture can:
+///
+///     let clouds = bf.pixels(240, 135) { x, y => bf.BLACK.mix(bf.WHITE, cloud(x, y, f.seconds)) }
+///     bf.svg"<image href='$clouds' width='1920' height='1080'/>"
+///
+/// or on a surface in 3D: `bf3.Texture.file(clouds)`. Every pixel is written into the text of the frame, so keep it small and let the picture
+/// enlarge it. `image-rendering='pixelated'` keeps the pixels square.
+pub fn pixels(width: u64, height: u64, color: (u64, u64) -> Color) -> str {
+    if width == 0 || height == 0 || height > MOST_PIXELS / width { return note("bf.pixels cannot make a picture of $width x $height. It can have up to 8 million pixels, such as 3840 x 2160") }
+    let bytes: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for y in 0..height {
+        for x in 0..width {
+            let c = color(x, y)
+            if !(c.r + c.g + c.b + c.a).is_finite() { return note("Pixel $x, $y of bf.pixels: ${color_trouble(c)}") }
+            for v in [c.r, c.g, c.b, c.a * 255.0] { bytes.push(std.f64.clamp(v.round(), 0.0, 255.0).to_u8()) }
+        }
+    }
+    let out = "bf-pixels:$width,$height,"
+    // In this alphabet nothing has to be written in a longer way when the address stands inside another one.
+    std.enc.push_base64(mut out, bytes.view_of(), bytes.len(), .UrlNoPad)
+    // The finished picture is searched for numbers that went wrong.
+    if out.contains("NaN") { out.replace("NaN", "%4EaN") } else { out }
+}
+"#),
+        ("bf_kit_shader.blood", r#"/// Shaders: small programs that give every pixel its colour. The address of the picture holds the whole program and its values.
+/// shade.c draws it with OpenGL, and soft_run.c without.
 namespace bf
 
 /// A shader, where it goes, and the values it gets:
@@ -1093,11 +1382,15 @@ pub struct Shader {
     /// Left out, it is as large as the film.
     pub width: f64 = -1.0,
     pub height: f64 = -1.0,
-    /// Pixels for each unit of width and height. 2 is finer, 0.5 is quicker. The shader's coordinates stay the same.
+    /// Pixels for each unit of width and height, or for each pixel of the film when the shader reads what is below it. 2 is finer, 0.5
+    /// is quicker. The shader's coordinates stay the same.
     pub density: f64 = 1.0,
     /// Uses the alpha that `mainImage` writes; the colour is an ordinary one, not multiplied. Skia's form always does, and its
     /// colour must be multiplied by alpha, as in Skia.
     pub transparent: bool = false,
+    /// For one that reads what is below it: how far outside of its own rectangle it looks. Left out, it sees the whole film. A
+    /// small number is quicker.
+    pub reach: f64 = -1.0,
     /// What `number`, `color` and `input` add.
     pub uniforms: Vec<Uniform> = [],
     pub inputs: Vec<Input> = [],
@@ -1114,7 +1407,18 @@ pub struct Input { pub name: str, pub picture: str, pub how: Reading }
 pub enum Filter { Auto, Linear, Nearest, Mipmap }
 /// What it reads outside of the picture. Left out, Shadertoy's form repeats a picture, and everything else ends at the edge.
 pub enum Wrap { Auto, Clamp, Repeat }
-pub struct Reading { pub filter: Filter = .Auto, pub wrap: Wrap = .Auto }
+/// `blur` softens the picture first, as `blur()` does in CSS. It counts in pixels of the picture, and for what is below the shader in
+/// units of the scene.
+pub struct Reading { pub filter: Filter = .Auto, pub wrap: Wrap = .Auto, pub blur: f64 = 0.0 }
+
+/// What is painted below the shader so far, for `input`: `.input("iChannel0", bf.BACKDROP)`. The name `uBackdrop` stands for it
+/// without being asked, so that a shader can bend, blur or colour the picture it lies on:
+///
+///     uniform shader uBackdrop;
+///     half4 main(float2 p) { return uBackdrop.eval(p + float2(6.0 * sin(p.y * 0.05), 0.0)); }
+///
+/// It sees through the `<g>` it is in, so such a shader can be faded, turned, cut and masked like any picture.
+pub const BACKDROP: str = "bf-backdrop"
 
 /// Gives a `uniform` its value. One that is left out has the value the shader gives it, or 0.
 pub fn Shader.number(s: Shader, name: str, value: f64) -> Shader { with_uniform(s.clone(), Uniform { name: name.clone(), values: [value] }) }
@@ -1128,8 +1432,8 @@ pub fn Shader.color(s: Shader, name: str, value: Color) -> Shader { with_uniform
 /// The colours of a list.
 pub fn Shader.colors(s: Shader, name: str, values: Vec<Color>) -> Shader { with_uniform(s.clone(), Uniform { name: name.clone(), values: parts_of(values), colors: true }) }
 
-/// A picture for a `sampler2D` such as iChannel0: a file in `media`, or the `href` of a clip or of another shader. How it is read
-/// can follow: `.input("iChannel0", "photo.jpg", filter: .Nearest)`.
+/// A picture for a `sampler2D` such as iChannel0: a file in `media`, the `href` of a clip or of another shader, or `bf.BACKDROP`.
+/// How it is read can follow: `.input("iChannel0", "photo.jpg", filter: .Nearest)`.
 pub fn Shader.input(s: Shader, name: str, picture: str, how: Reading = Reading {}) -> Shader {
     let s = s.clone()
     s.inputs.retain { i => i.name != name }
@@ -1162,13 +1466,18 @@ pub fn Shader.href(s: Shader, f: Frame) -> str needs { Renderer } {
     let down = std.f64.max(1.0, (h * s.density).round()).to_u64()
     let body = plain_source(if s.file == "" { s.source.clone() } else { read(s.file) })
     let code = words_of(body)
+    let inputs = s.inputs.clone()
+    if has(code, "uBackdrop") && !(inputs.any { i => i.name == "uBackdrop" }) { inputs.push(Input { name: "uBackdrop", picture: BACKDROP, how: Reading {} }) }
+    let under: Vec<str> = [i.name.clone() for i in inputs if i.picture == BACKDROP]
+    let below = under.len() > 0
     let given = given_names(f, w, h)
-    let r = read_code(body, code, mut given)
+    let r = read_code(body, code, under, mut given)
     let wrong = wrong_in(s, code, r, w, h)
     if wrong != "" { stop(wrong) }
 
     let mode: u64 = if !r.toy { 2 } else if s.transparent { 1 } else { 0 }
-    let head = "$across $down $mode\nu bf_view ${w / across.to_f64()} ${h / down.to_f64()} $down 0\n"
+    // One that reads what is below it is drawn where it lies in the film, pixel by pixel, and only the renderer knows where that is.
+    let head = if below { "$w $h ${s.density} ${s.reach} $mode\n" } else { "$across $down $mode\nu bf_view ${w / across.to_f64()} ${h / down.to_f64()} $down 0\n" }
     if r.flat { given[0].value = "$w $h" }
     for u in s.uniforms { for g in mut given { if g.name == u.name { g.value = "" } } }
     // Only what the shader reads, so that frames that look the same have the same address.
@@ -1178,13 +1487,20 @@ pub fn Shader.href(s: Shader, f: Frame) -> str needs { Renderer } {
         for v in u.values { head.push(" $v") }
         head.push("\n")
     }
-    for i in s.inputs { head.push("i ${i.name} ${reading(i, r.toy)} ${i.picture}\n") }
+    // What is below comes last: the renderer looks at the other pictures first.
+    for last in [false, true] {
+        for i in inputs {
+            if (i.picture == BACKDROP) != last { continue }
+            head.push("i ${i.name} ${reading(i, r.toy)} ${i.picture}\n")
+            if i.how.blur > 0.0 { head.push("b ${i.how.blur}\n") }
+        }
+    }
 
     // Named in what the driver says about it.
     let file = if s.file == "" { "" } else { "media/${s.file}" }
     let last = body.trim_end_view().count("\n") + 1
-    let out = "bf-shader:"
-    std.enc.push_percent(mut out, "$head\n$file\n1 $last\n${program(edited(body, r.edits), given, r.toy, s.transparent)}", .Component)
+    let out = if below { "bf-below:" } else { "bf-shader:" }
+    std.enc.push_percent(mut out, "$head\n$file\n1 $last\n${program(edited(body, r.edits), given, r.toy, s.transparent, below)}", .Component)
     // A comment may say NaN, which `finish` would take for a number that went wrong.
     out.replace("NaN", "%4EaN")
 }
@@ -1195,12 +1511,16 @@ priv fn wrong_in(s: Shader, code: Vec<Word>, r: Reads, w: f64, h: f64) -> str {
     for (what, n) in [("width", w), ("height", h), ("density", s.density)] {
         if !(n > 0.0) || !n.is_finite() { return "The $what of a shader is $n, it must be a number above 0" }
     }
+    if !s.reach.is_finite() { return "The reach of a shader is ${s.reach}, it must be a number" }
     for u in s.uniforms {
         if !has(code, u.name) { return "The shader has no uniform ${u.name}" }
         if u.values.len() == 0 { return "The uniform ${u.name} is an empty list" }
         for v in u.values { if !v.is_finite() { return "The uniform ${u.name} is $v, it must be a number" } }
     }
-    for i in s.inputs { if !has(code, i.name) { return "The shader has no input ${i.name}" } }
+    for i in s.inputs {
+        if !has(code, i.name) { return "The shader has no input ${i.name}" }
+        if !i.how.blur.is_finite() { return "The blur of ${i.name} is ${i.how.blur}, it must be a number" }
+    }
     ""
 }
 
@@ -1238,6 +1558,7 @@ priv fn given_names(f: Frame, w: f64, h: f64) -> Vec<Given> {
         Given { name: "iChannel1", kind: "sampler2D" },
         Given { name: "iChannel2", kind: "sampler2D" },
         Given { name: "iChannel3", kind: "sampler2D" },
+        Given { name: "uBackdrop", kind: "sampler2D" },
     ]
 }
 
@@ -1298,8 +1619,8 @@ priv fn has(code: Vec<Word>, name: str) -> bool {
 /// `edits` are the parts to replace: from, to, and the new text.
 priv struct Reads { toy: bool, skia: bool, flat: bool, edits: Vec<(u64, u64, str)> }
 
-/// Goes through the code once, and marks the given names that it uses.
-priv fn read_code(body: str, code: Vec<Word>, mut given: Vec<Given>) -> Reads {
+/// Goes through the code once, and marks the given names that it uses. `under` are those that stand for what is below the shader.
+priv fn read_code(body: str, code: Vec<Word>, under: Vec<str>, mut given: Vec<Given>) -> Reads {
     let r = Reads { toy: false, skia: false, flat: false, edits: [] }
     let declaring = false
     let children: Vec<str> = []
@@ -1316,9 +1637,9 @@ priv fn read_code(body: str, code: Vec<Word>, mut given: Vec<Given>) -> Reads {
             // Skia's `uniform shader photo;`, `photo.eval(at)` and `layout(color)`.
             "shader" => { if before == "uniform" { children.push(next.to_owned()); r.edits.push((code[i].at, code[i].at + 6, "sampler2D")) } }
             "layout" => { if next == "(" && code[i + 2].text == "color" { r.edits.push((code[i].at, code[i + 3].at + 1, "")) } }
-            _ => { if call && children.contains(word) { r.edits.push((code[i].at, code[i + 3].at + 1, "bf_eval($word, ")) } }
+            _ => { if call && children.contains(word) { r.edits.push((code[i].at, code[i + 3].at + 1, "${if under.contains(word) { "bf_below" } else { "bf_eval" }}($word, ")) } }
         }
-        if before == "." || !word.starts_with("i") { continue }
+        if before == "." || !(word.starts_with("i") || word == "uBackdrop") { continue }
         for g in mut given {
             if g.name != word { continue }
             g.used = true
@@ -1337,19 +1658,21 @@ priv fn edited(body: str, edits: Vec<(u64, u64, str)>) -> str {
 }
 
 /// The whole program in GLSL. `#line` keeps the line numbers of the author; what comes after is numbered from a million.
-priv fn program(body: str, given: Vec<Given>, toy: bool, transparent: bool) -> str {
+priv fn program(body: str, given: Vec<Given>, toy: bool, transparent: bool, below: bool) -> str {
+    let view = if below { UNDER.clone() } else { "uniform vec4 bf_view;" }
     if !toy {
+        let at = if below { "(bf_place * vec3(gl_FragCoord.xy, 1.0)).xy" } else { "vec2(gl_FragCoord.x, bf_view.z - gl_FragCoord.y) * bf_view.xy" }
         return """
             #version 330 core
             out vec4 bf_color;
-            uniform vec4 bf_view;
+            $view
             $SKIA
             #line 1
             $body
             #line 1000000
             #undef main
             void main() {
-            bf_color = clamp(bf_main(vec2(gl_FragCoord.x, bf_view.z - gl_FragCoord.y) * bf_view.xy), 0.0, 1.0);
+            bf_color = clamp(bf_main($at), 0.0, 1.0);
             bf_color.rgb = min(bf_color.rgb, bf_color.a);
             }
 
@@ -1358,23 +1681,52 @@ priv fn program(body: str, given: Vec<Given>, toy: bool, transparent: bool) -> s
     let declared = ""
     for g in given { if g.used && !g.own { declared.push("uniform ${g.kind} ${g.name}${g.list};\n") } }
     let color = if transparent { "vec4(bf_color.rgb * bf_color.a, bf_color.a)" } else { "vec4(bf_color.rgb, 1.0)" }
+    let reading = if below { TOY_UNDER.clone() } else { "\x23define texture2D texture" }
+    let at = if below { "(bf_place * vec3(gl_FragCoord.xy, 1.0)).xy" } else { "gl_FragCoord.xy * bf_view.xy" }
     """
     #version 330 core
     out vec4 bf_color;
-    uniform vec4 bf_view;
-    $declared#define texture2D texture
+    $view
+    $declared$reading
     #line 1
     $body
     #line 1000000
     void main() {
     bf_color = vec4(0.0, 0.0, 0.0, 1.0);
-    mainImage(bf_color, gl_FragCoord.xy * bf_view.xy);
+    mainImage(bf_color, $at);
     bf_color = clamp(bf_color, 0.0, 1.0);
     bf_color = $color;
     }
 
     """
 }
+
+/// For a shader that reads what is below it. `bf_place` takes a pixel to the units of the shader, and `bf_at` a point there to the
+/// picture below, which reaches beyond the shader and may lie at a slant. `bf_span` is the size of the shader, `bf_size` that of the picture.
+priv const UNDER: str = """
+    uniform mat3 bf_place;
+    uniform mat3 bf_at;
+    uniform vec2 bf_span;
+    uniform ivec2 bf_size;
+    vec4 bf_below(sampler2D s, vec2 at) { return texture(s, (bf_at * vec3(at, 1.0)).xy); }
+    """
+
+/// Shadertoy reads its pictures from 0 to 1, so there the one below has to look as if it were as large as the shader. A sampler cannot
+/// be compared with another; it is known by its size, which the renderer gives to no other picture.
+priv const TOY_UNDER: str = """
+    bool bf_is_below(sampler2D s) { return textureSize(s, 0) == bf_size; }
+    vec2 bf_uv(sampler2D s, vec2 uv) { return bf_is_below(s) ? (bf_at * vec3(uv * bf_span, 1.0)).xy : uv; }
+    vec4 bf_texture(sampler2D s, vec2 uv) { return texture(s, bf_uv(s, uv)); }
+    vec4 bf_texture(sampler2D s, vec2 uv, float bias) { return texture(s, bf_uv(s, uv), bias); }
+    vec4 bf_lod(sampler2D s, vec2 uv, float lod) { return textureLod(s, bf_uv(s, uv), lod); }
+    vec4 bf_texel(sampler2D s, ivec2 at, int lod) { return bf_is_below(s) ? textureLod(s, (bf_at * vec3((vec2(at) + 0.5) * exp2(float(lod)), 1.0)).xy, float(lod)) : texelFetch(s, at, lod); }
+    ivec2 bf_sizes(sampler2D s, int lod) { return bf_is_below(s) ? max(ivec2(bf_span) >> lod, ivec2(1)) : textureSize(s, lod); }
+    #define texture bf_texture
+    #define texture2D bf_texture
+    #define textureLod bf_lod
+    #define texelFetch bf_texel
+    #define textureSize bf_sizes
+    """
 
 /// Skia's names for the same things.
 priv const SKIA: str = """
@@ -1398,6 +1750,7 @@ priv const SKIA: str = """
     #define half4x4 mat4
     #define half float
     #define saturate(x) clamp(x, 0.0, 1.0)
+    vec4 unpremul(vec4 c) { return vec4(c.rgb / max(c.a, 0.0001), c.a); }
     vec4 bf_eval(sampler2D s, vec2 at) { return texture(s, at / vec2(textureSize(s, 0))); }
     #define main bf_main
     """
@@ -1494,8 +1847,10 @@ priv fn sound_length(tracks: Vec<Track>, fps: u64, who: str) -> f64 needs { Rend
     most.to_f64() / fps.to_f64()
 }
 
-/// The film with every length known, and the sound of its scenes among its own.
+/// The film with every length known, the sound of its scenes among its own, and the frame rate that `--fps` asks for.
 pub fn ready(move film: Film) -> Film needs { Renderer } {
+    let fps = std.num.parse_u64(Renderer.answer("fps")) ?? 0
+    if fps > 0 { film.fps = fps }
     let wrong = trouble(film)
     if wrong != "" { stop(wrong) }
     for t in mut film.audio { cut_short(mut t) }
@@ -1598,10 +1953,19 @@ pub struct Texture {
     /// How often it repeats across and down.
     pub repeat: Vec2 = Vec2 { x: 1.0, y: 1.0 },
     pub offset: Vec2 = Vec2 {},
+    /// What is wrong with it, told when the picture is made.
+    priv wrong: str = "",
 }
 
-/// A picture in `media`, or the `href` of a clip to play a film on it. Without a name, as from a clip that is over, there is none.
-pub fn Texture.file(name: str) -> Texture { let source = ""; if name != "" { source = "file,"; push_word(mut source, name) }; Texture { source } }
+/// A picture in `media`, one from `bf.pixels`, or the `href` of a clip to play a film on it. Without a name, as from a clip that is over,
+/// there is none.
+pub fn Texture.file(name: str) -> Texture {
+    if name == "" { return Texture {} }
+    if bf.noted_in(name) is .Some(wrong) { return Texture { source: "-", wrong } }
+    let source = "file,"
+    push_word(mut source, name)
+    Texture { source }
+}
 /// SVG as a texture of `width` by `height` pixels. Its fonts must be in `media`.
 pub fn Texture.draw(picture: bf.Svg, width: u64, height: u64) -> Texture { let source = "svg,$width,$height,"; push_word(mut source, picture.text); Texture { source } }
 pub fn Texture.repeat(move t: Texture, across: f64, down: f64) -> Texture { t.repeat = Vec2 { x: across, y: down }; t }
@@ -1745,7 +2109,7 @@ pub struct Node {
     pub receive_shadow: bool = true,
     /// Many copies of the mesh, drawn in one go.
     pub instances: Option<Vec<Place>> = .None,
-    /// How far each other form of a model's shape is reached.
+    /// How far each other form of a shape is reached: those of a model, or the `morphs` of your own `bf3.Triangles`.
     pub morph: Vec<f64> = [],
     pub light: Light = Light {},
     pub particles: Vec<Particle> = [],
@@ -1757,6 +2121,11 @@ pub struct Node {
     pub parts: Vec<Part> = [],
     /// One more than the number of the node it is in, or 0.
     priv inside: u64 = 0,
+    /// The nodes of a scene that this one stands for, until it is added.
+    priv inner: Vec<Node> = [],
+    /// What pulls its points, see `scene.bind`.
+    priv bones: Vec<Bone> = [],
+    priv wrong: str = "",
 }
 
 /// Holds others, to move them together.
@@ -1768,6 +2137,10 @@ pub fn Node.light(move light: Light) -> Node { Node { light } }
 pub fn Node.particles(move list: Vec<Particle>, additive: bool = false) -> Node { Node { particles: list, additive } }
 /// A .glb or .gltf file in `media`. It has the materials of its file until `material` is set.
 pub fn Node.model(file: str) -> Node { Node { model: file.clone(), material: Material { shading: .FromFile } } }
+
+/// Another scene as one thing, to place, turn and size it: `let room = scene.add(bf3.Node.scene(other).at(2.0, 0.0, 0.0).scaled(0.5))`.
+/// Node `n` of `other` is then node `room + 1 + n`. Its lamps come along; its environment, background, fog and reflector do not.
+pub fn Node.scene(move other: Scene) -> Node { Node { inner: std.mem.replace(mut other.nodes, []) } }
 
 pub fn Node.at(move n: Node, x: f64, y: f64, z: f64) -> Node { n.position = vec3(x, y, z); n }
 pub fn Node.with_position(move n: Node, position: Vec3) -> Node { n.position = position; n }
@@ -1840,23 +2213,33 @@ pub struct Scene {
 }
 
 /// Puts a node into the scene, and gives its number.
-pub fn Scene.add(mut s: Scene, move n: Node) -> u64 { s.nodes.push(move n); s.nodes.len() - 1 }
+pub fn Scene.add(mut s: Scene, move n: Node) -> u64 {
+    let at = s.nodes.len()
+    let inner = std.mem.replace(mut n.inner, [])
+    s.nodes.push(move n)
+    for one in move inner {
+        one.inside += at + 1
+        for b in mut one.bones { b.node += at + 1 }
+        s.nodes.push(move one)
+    }
+    at
+}
 /// Puts a node inside of node `parent`, and gives its number.
 pub fn Scene.add_to(mut s: Scene, parent: u64, move n: Node) -> u64 { n.inside = parent + 1; s.add(move n) }
 /// The first node with this name.
 pub fn Scene.find(s: Scene, name: str) -> Option<u64> { for i in 0..s.nodes.len() { if s.nodes[i].name == name { return .Some(i) } }; .None }
 
 priv fn placement_of(n: Node) -> Placement { placed(n.position, n.rotation, n.scale) }
-priv fn Scene.placement(s: Scene, node: u64) -> Placement {
+priv fn placement_in(s: Scene, node: u64) -> Placement {
     let m = placement_of(s.nodes[node])
     let up = s.nodes[node].inside
     while up > 0 { m = nested(m, placement_of(s.nodes[up - 1])); up = s.nodes[up - 1].inside }
     m
 }
 /// Where a node is in the scene, for `camera.project` and `camera.focus_on`.
-pub fn Scene.world_position(s: Scene, node: u64) -> Vec3 { s.placement(node).at }
+pub fn Scene.world_position(s: Scene, node: u64) -> Vec3 { placement_in(s, node).at }
 /// Where a point of a node is in the scene.
-pub fn Scene.local_to_world(s: Scene, node: u64, point: Vec3) -> Vec3 { point_of(s.placement(node), point) }
+pub fn Scene.local_to_world(s: Scene, node: u64, point: Vec3) -> Vec3 { point_of(placement_in(s, node), point) }
 
 /// Where the scene is seen from. Every method gives a new one.
 @derive(Copy)
@@ -1925,6 +2308,131 @@ pub fn Camera.pixel_size(c: Camera, point: Vec3, metres: f64, height: f64) -> f6
     if c.height != 0.0 { return metres / c.height * height }
     let depth = std.f64.max(0.0001, point.sub(c.position).dot(c.axes().2).abs())
     metres / (2.0 * depth * (deg(c.fov) / 2.0).tan()) * height
+}
+"#),
+        ("bf_kit_three_move.blood", r#"/// Movement in 3D: turns and places between two others, clips of keyframes, and bones.
+namespace bf3
+
+/// The four numbers of `quat`.
+priv fn four_of(r: Rotation) -> [f64; 4] {
+    let (x, y, z) = (r.x, r.y, r.z)
+    let q: [f64; 4] = if x.x + y.y + z.z > 0.0 { [y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + x.x + y.y + z.z] }
+        else if x.x > y.y && x.x > z.z { [1.0 + x.x - y.y - z.z, x.y + y.x, z.x + x.z, y.z - z.y] }
+        else if y.y > z.z { [x.y + y.x, 1.0 + y.y - x.x - z.z, y.z + z.y, z.x - x.z] }
+        else { [z.x + x.z, y.z + z.y, 1.0 + z.z - x.x - y.y, x.y - y.x] }
+    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt()
+    [q[0] / l, q[1] / l, q[2] / l, q[3] / l]
+}
+
+/// From this turn to `to` at `t`, 0 to 1: the short way round, at an even pace.
+pub fn Rotation.mix(a: Rotation, to: Rotation, t: f64) -> Rotation {
+    let (p, q) = (four_of(a), four_of(to))
+    let same = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3]
+    let (k, l) = (1.0 - t, t)
+    if same.abs() < 0.9995 { let angle = same.abs().acos(); k = (angle * (1.0 - t)).sin() / angle.sin(); l = (angle * t).sin() / angle.sin() }
+    if same < 0.0 { l = -l }
+    quat(p[0] * k + q[0] * l, p[1] * k + q[1] * l, p[2] * k + q[2] * l, p[3] * k + q[3] * l)
+}
+
+// So that `f.mix` and `f.animate_as` move places and turns too.
+impl bf.Blend for Vec3 { fn blend(a: Vec3, b: Vec3, t: f64) -> Vec3 { a.mix(b, t) } }
+impl bf.Blend for Rotation { fn blend(a: Rotation, b: Rotation, t: f64) -> Rotation { a.mix(b, t) } }
+
+/// Keyframes for several nodes at once, each named as in the scene. A key is a second of the clip and what is there:
+///
+///     let nod = bf3.Clip {}
+///         .rotation("head", [(0.0, bf3.euler(0.0, 0.0, 0.0)), (0.4, bf3.euler(0.5, 0.0, 0.0)), (1.0, bf3.euler(0.0, 0.0, 0.0))])
+///         .position("hat", [(0.0, bf3.vec3(0.0, 1.0, 0.0)), (0.5, bf3.vec3(0.0, 1.3, 0.0)), (1.0, bf3.vec3(0.0, 1.0, 0.0))], .EaseInOut)
+///     scene.play(nod, f.seconds)
+///
+/// Keys are in order of time, and two at the same time make a jump. A turn goes the short way round, so a full one needs keys in between.
+pub struct Clip {
+    /// How long one round is. Left out, it ends with the last key.
+    pub seconds: f64 = 0.0,
+    /// Without it, the last keys stay.
+    pub loops: bool = true,
+    /// What `position`, `rotation`, `scale` and `morph` add to.
+    pub tracks: Vec<Track> = [],
+}
+/// The keys of one node. `ease` is how it gets from each to the next.
+pub struct Track { pub node: str, pub keys: Keys, pub ease: bf.Easing = .Linear }
+pub enum Keys { Position(Vec<(f64, Vec3)>), Rotation(Vec<(f64, Rotation)>), Scale(Vec<(f64, Vec3)>), Morph(Vec<(f64, Vec<f64>)>) }
+
+pub fn Clip.position(move c: Clip, node: str, move keys: Vec<(f64, Vec3)>, ease: bf.Easing = .Linear) -> Clip { c.tracks.push(Track { node: node.clone(), keys: .Position(keys), ease: ease.clone() }); c }
+pub fn Clip.rotation(move c: Clip, node: str, move keys: Vec<(f64, Rotation)>, ease: bf.Easing = .Linear) -> Clip { c.tracks.push(Track { node: node.clone(), keys: .Rotation(keys), ease: ease.clone() }); c }
+pub fn Clip.scale(move c: Clip, node: str, move keys: Vec<(f64, Vec3)>, ease: bf.Easing = .Linear) -> Clip { c.tracks.push(Track { node: node.clone(), keys: .Scale(keys), ease: ease.clone() }); c }
+/// How far each other form of a shape is reached, as in `node.morph`.
+pub fn Clip.morph(move c: Clip, node: str, move keys: Vec<(f64, Vec<f64>)>, ease: bf.Easing = .Linear) -> Clip {
+    let most: u64 = 0
+    for k in keys { most = std.num.max<u64>(most, k.1.len()) }
+    for k in mut keys { while k.1.len() < most { k.1.push(0.0) } }
+    c.tracks.push(Track { node: node.clone(), keys: .Morph(keys), ease: ease.clone() })
+    c
+}
+
+priv fn last_key<T>(keys: Vec<(f64, T)>) -> f64 { if keys.len() > 0 { keys[keys.len() - 1].0 } else { 0.0 } }
+priv fn Track.end(t: Track) -> f64 { match t.keys { .Position(k) => last_key<Vec3>(k), .Rotation(k) => last_key<Rotation>(k), .Scale(k) => last_key<Vec3>(k), .Morph(k) => last_key<Vec<f64>>(k) } }
+
+/// What the keys say at a time. Before the first and after the last it stays as it is there.
+priv fn key_at<T: bf.Blend + std.Clone>(keys: Vec<(f64, T)>, now: f64, ease: bf.Easing) -> Option<T> {
+    let next: u64 = 0
+    while next < keys.len() && keys[next].0 <= now { next += 1 }
+    if keys.len() == 0 { return .None }
+    if next == 0 { return .Some(keys[0].1.clone()) }
+    if next == keys.len() { return .Some(keys[next - 1].1.clone()) }
+    let (since, gap) = (now - keys[next - 1].0, keys[next].0 - keys[next - 1].0)
+    .Some(bf.mix<T>(keys[next - 1].1, keys[next].1, bf.eased(ease, since / gap, since)))
+}
+
+/// Moves the nodes to where `clip` has them at `seconds`, over and over, `weight` of the way from where they are. A later clip covers an
+/// earlier one by its weight, as the clips of a model do.
+pub fn Scene.play(mut s: Scene, clip: Clip, seconds: f64, weight: f64 = 1.0) {
+    let length = clip.seconds
+    if length == 0.0 { for t in clip.tracks { length = std.f64.max(length, t.end()) } }
+    let now = if clip.loops && length > 0.0 { seconds - (seconds / length).floor() * length } else { std.f64.min(seconds, length) }
+    for t in clip.tracks {
+        let n = s.find(t.node) ?? { mistaken(mut s, "A clip moves \"${t.node}\", but no node has this name. There are: ${std.text.join([n.name.clone() for n in s.nodes if n.name != ""], ", ")}"); return }
+        match t.keys {
+            .Position(keys) => { if key_at<Vec3>(keys, now, t.ease) is .Some(to) { let was = s.nodes[n].position; s.nodes[n].position = was.mix(to, weight) } }
+            .Rotation(keys) => { if key_at<Rotation>(keys, now, t.ease) is .Some(to) { let was = s.nodes[n].rotation; s.nodes[n].rotation = was.mix(to, weight) } }
+            .Scale(keys) => { if key_at<Vec3>(keys, now, t.ease) is .Some(to) { let was = s.nodes[n].scale; s.nodes[n].scale = was.mix(to, weight) } }
+            .Morph(keys) => {
+                if key_at<Vec<f64>>(keys, now, t.ease) is .Some(to) {
+                    while s.nodes[n].morph.len() < to.len() { s.nodes[n].morph.push(0.0) }
+                    for i in 0..to.len() { let was = s.nodes[n].morph[i]; s.nodes[n].morph[i] = was + (to[i] - was) * weight }
+                }
+            }
+        }
+    }
+}
+
+/// A mistake with a scene stays in it as a node, and is told when the picture is made.
+priv fn mistaken(mut s: Scene, why: str) { s.nodes.push(Node { wrong: why.clone() }) }
+
+/// A node that pulls points of a mesh, and where the mesh is seen from the place the node had when they were bound.
+@derive(Copy)
+priv struct Bone { node: u64, back: Placement }
+
+/// The way back from a place.
+priv fn undone(m: Placement) -> Placement {
+    let (x, y, z) = (m.turn.x, m.turn.y, m.turn.z)
+    let (a, b, c) = (y.cross(z), z.cross(x), x.cross(y))
+    let k = 1.0 / x.dot(a)
+    let turn = Rotation { x: vec3(a.x * k, b.x * k, c.x * k), y: vec3(a.y * k, b.y * k, c.y * k), z: vec3(a.z * k, b.z * k, c.z * k) }
+    Placement { turn, at: turn.apply(m.at).times(-1.0) }
+}
+
+/// Lets nodes pull the points of a mesh as bones do. The first of them is bone 0 of its `bf3.Triangles`. The mesh fits them as they stand now;
+/// from here on they say where it is, and moving them bends it:
+///
+///     let root = scene.add(bf3.Node.group())
+///     let tip = scene.add_to(root, bf3.Node.group().at(0.0, 1.0, 0.0))
+///     scene.bind(leaf, [root, tip])
+///     scene.nodes[tip].rotation = bf3.euler(0.0, 0.0, f.seconds.sin())
+pub fn Scene.bind(mut s: Scene, mesh: u64, bones: Vec<u64>) {
+    for b in bones { if b >= s.nodes.len() || mesh >= s.nodes.len() { mistaken(mut s, "Node $mesh was bound to node $b, but the scene has only ${s.nodes.len()} nodes"); return } }
+    let at = placement_in(s, mesh)
+    s.nodes[mesh].bones = [Bone { node: b, back: nested(at, undone(placement_in(s, b))) } for b in bones]
 }
 "#),
         ("bf_kit_three_shape.blood", r#"/// 3D: places, colours and shapes. Y is up, a unit is a metre, and angles are radians unless a name says degrees. The names follow
@@ -2079,6 +2587,8 @@ pub struct Geometry {
     priv text: str = "",
     /// What is wrong with it, told when the picture is made.
     priv wrong: str = "",
+    /// How many bones it needs.
+    priv bones: u64 = 0,
 }
 
 priv fn shape(kind: str, numbers: Vec<f64>) -> Geometry {
@@ -2103,6 +2613,7 @@ priv fn Geometry.within(move g: Geometry, move outer: Geometry) -> Geometry {
     outer.text.push(",")
     outer.text.push(g.text)
     if g.wrong != "" { outer.wrong = g.wrong.clone() }
+    outer.bones = g.bones
     outer
 }
 
@@ -2164,13 +2675,53 @@ pub enum Align { Left, Center, Right }
 pub struct Lettering {
     /// Which part of the words is at x = 0.
     pub align: Align = .Left,
+    /// Added after every letter.
     pub spacing: f64 = 0.0,
+    /// The way from one line to the next, in sizes of the font.
+    pub line_height: f64 = 1.1,
 }
 
-/// Letters `size` high from a font file in `media`. They stand on y = 0.
+/// Letters of `size` from a font file in `media`. They stand on y = 0, and lines after a break below that.
 pub fn Geometry.text(font: str, words: str, size: f64 = 1.0, depth: f64 = 0.2, bevel: f64 = 0.0, how: Lettering = Lettering {}) -> Geometry {
-    shape("text", [size, depth, bevel, how.spacing, match how.align { .Left => 0.0, .Center => 0.5, .Right => 1.0 }]).word(font).word(words)
+    let g = shape("text", [size, depth, bevel, how.spacing, match how.align { .Left => 0.0, .Center => 0.5, .Right => 1.0 }, how.line_height]).word(font).word(words)
+    if size <= 0.0 { g.wrong = "The size of the words \"$words\" is $size, it must be above 0" }
+    g
 }
+
+/// One letter of `Geometry.letters`. It turns and grows around its own middle.
+pub struct Letter {
+    pub geometry: Geometry,
+    /// Where its middle belongs.
+    pub at: Vec3,
+    pub text: str,
+    /// Which letter it is, and in which word and line, each counted from 0 as they are read.
+    pub index: u64,
+    pub word: u64,
+    pub line: u64,
+}
+
+@derive(std.Json)
+priv struct LetterPlace { x: f64, y: f64, glyphs: Vec<f64>, text: str, word: u64, line: u64 }
+
+/// The same words letter by letter, each with its place, so that they can come one after another. Spaces are left out.
+///
+///     for l in bf3.Geometry.letters("Anton-Regular.ttf", "FLY IN", 0.6, 0.15, 0.01, align: .Center) {
+///         let late = l.index.to_f64() * 0.1
+///         let n = scene.add(l.node(gold))
+///         scene.nodes[n].position.y += f.move_to(late, late + 0.5, 3.0, 0.0, .EaseOut)
+///     }
+pub fn Geometry.letters(font: str, words: str, size: f64 = 1.0, depth: f64 = 0.2, bevel: f64 = 0.0, how: Lettering = Lettering {}) -> Vec<Letter> needs { bf.Renderer } {
+    let out: Vec<Letter> = []
+    let all = Geometry.text(font, words, size, depth, bevel, how)
+    for p in told_of<Vec<LetterPlace>>("letters", all.text, all.wrong) {
+        let g = shape("glyphs", [size, depth, bevel]).word(font)
+        for v in p.glyphs { g.text.push(","); push_number(mut g.text, v) }
+        out.push(Letter { geometry: g, at: vec3(p.x, p.y, 0.0), text: p.text.clone(), index: out.len(), word: p.word, line: p.line })
+    }
+    out
+}
+/// The letter where it belongs.
+pub fn Letter.node(l: Letter, material: Material) -> Node { Node.mesh(l.geometry.clone(), material.clone()).with_position(l.at) }
 
 /// The shape in an STL file in `media`. `smooth` often makes it look better.
 pub fn Geometry.stl(file: str) -> Geometry { shape("stl", []).word(file) }
@@ -2186,6 +2737,11 @@ pub struct Triangles {
     pub colors: Vec<Rgb> = [],
     /// Three positions for each triangle, counted from 0. Left out, every three positions are one.
     pub indices: Vec<u64> = [],
+    /// Up to four bones that pull each position, by their places in the list for `scene.bind`, and how much each of them does.
+    pub bones: Vec<[u64; 4]> = [],
+    pub weights: Vec<[f64; 4]> = [],
+    /// Other forms of the shape: for each, how far every position moves. `node.morph` says how far each form is reached.
+    pub morphs: Vec<Vec<Vec3>> = [],
 }
 
 pub fn Geometry.custom(t: Triangles) -> Geometry {
@@ -2200,10 +2756,21 @@ pub fn Geometry.custom(t: Triangles) -> Geometry {
     for c in t.colors { push_point(mut numbers, vec3(c.r, c.g, c.b)) }
     numbers.push(t.indices.len().to_f64())
     for i in t.indices { numbers.push(i.to_f64()) }
+    let bones: u64 = 0
+    numbers.push((t.bones.len() * 4).to_f64())
+    for four in t.bones { for b in four { numbers.push(b.to_f64()); bones = std.num.max<u64>(bones, b + 1) } }
+    for four in t.weights { for v in four { numbers.push(v) } }
+    numbers.push(t.morphs.len().to_f64())
+    for m in t.morphs { for v in m { push_point(mut numbers, v) } }
     let g = shape("custom", numbers)
-    for (name, count) in [("normals", t.normals.len()), ("uvs", t.uvs.len()), ("colors", t.colors.len())] {
+    g.bones = bones
+    let lists: Vec<(str, u64)> = [("normals", t.normals.len()), ("uvs", t.uvs.len()), ("colors", t.colors.len()), ("bones", t.bones.len()), ("weights", t.weights.len())]
+    for m in t.morphs { lists.push(("moves of a morph", m.len())) }
+    for (name, count) in lists {
         if count > 0 && count != n { g.wrong = "Geometry.custom: there are $n positions and $count $name. There must be one for each position, or none" }
     }
+    if t.bones.len() != t.weights.len() { g.wrong = "Geometry.custom: `bones` says what pulls each position and `weights` how much. It needs both or neither" }
+    if t.morphs.len() > 64 { g.wrong = "Geometry.custom: a shape can have 64 morphs, not ${t.morphs.len()}" }
     g
 }
 
@@ -2214,6 +2781,7 @@ pub fn Geometry.merge(list: Vec<Geometry>) -> Geometry {
         g.text.push(",")
         push_word(mut g.text, part.text)
         if part.wrong != "" { g.wrong = part.wrong.clone() }
+        g.bones = std.num.max<u64>(g.bones, part.bones)
     }
     g
 }
@@ -2236,12 +2804,15 @@ pub fn Geometry.with_color<C: ToRgb>(move g: Geometry, color: C) -> Geometry { l
 priv struct Corners { min: Vec<f64>, max: Vec<f64> }
 priv fn point_in(v: Vec<f64>) -> Vec3 { if v.len() == 3 { vec3(v[0], v[1], v[2]) } else { ZERO } }
 
-/// The box around the points of a shape.
-pub fn Geometry.bounds(g: Geometry) -> Bounds needs { bf.Renderer } {
-    if g.wrong != "" { bf.stop(g.wrong) }
-    let c = std.json.decode<Corners>(bf.Renderer.answer("three {\"bounds\":${std.json.encode(g.text)}}")) catch { _ => bf.stopped<Corners>("The bounds of a geometry could not be worked out") }
-    Bounds { min: point_in(c.min), max: point_in(c.max) }
+/// What the renderer knows about `text`. `wrong` is told instead when there is something.
+priv fn told_of<T: std.Json>(what: str, text: str, wrong: str) -> T needs { bf.Renderer } {
+    if wrong != "" { bf.stop(wrong) }
+    std.json.decode<T>(bf.Renderer.answer("three {\"$what\":${std.json.encode(text)}}")) catch { _ => bf.stopped<T>("The $what of something in 3D could not be worked out") }
 }
+priv fn bounds_told(what: str, text: str, wrong: str) -> Bounds needs { bf.Renderer } { let c = told_of<Corners>(what, text, wrong); Bounds { min: point_in(c.min), max: point_in(c.max) } }
+
+/// The box around the points of a shape.
+pub fn Geometry.bounds(g: Geometry) -> Bounds needs { bf.Renderer } { bounds_told("bounds", g.text, g.wrong) }
 "#),
         ("bf_kit_three_view.blood", r#"/// 3D: from a scene to the address of its picture, which holds the whole description. three.blood reads it: words between spaces, and
 /// commas inside a geometry or a texture. Shapes, textures, copies and materials come first, once each, and are named by number.
@@ -2313,6 +2884,19 @@ pub fn ModelInfo.bounds(m: ModelInfo) -> Bounds { Bounds { min: point_in(m.min),
 
 priv fn no_model(file: str) -> str { let f = std.text.ascii_lower_str(file); if f.ends_with(".glb") || f.ends_with(".gltf") { "" } else { "$file is not a .glb or .gltf file. STL and OBJ files are shapes: bf3.Geometry.stl(file), bf3.Geometry.obj(file)" } }
 
+/// The box around a node and all that is in it, as they are drawn now, in the space of the scene. Lamps, particles and what is hidden do
+/// not count.
+pub fn Scene.bounds(s: Scene, node: u64) -> Bounds needs { bf.Renderer } {
+    let w = Writer { plain: true }
+    w.camera(Camera {}, 1.0)
+    w.surroundings(Scene {})
+    let up = s.nodes[node].inside
+    w.node(s, w.kids_of(s), node, if up > 0 { placement_in(s, up - 1) } else { still() })
+    if !w.out.contains(" M ") && !w.out.contains(" G ") { w.fault("${w.here} has nothing in it that has a size") }
+    w.mark(".")
+    bounds_told("around", "1 1 1 1 0 0${w.told(1)}", w.wrong)
+}
+
 /// Where a part of a model is in the scene now, with the clips it plays.
 pub fn Scene.part_position(s: Scene, node: u64, part: str) -> Vec3 needs { bf.Renderer } {
     let w = Writer {}
@@ -2331,6 +2915,8 @@ priv struct Writer {
     here: str = "A node",
     geometries: Vec<str> = [], textures: Vec<str> = [], copies: Vec<str> = [], materials: Vec<str> = [],
     lamps: u64 = 0, shadows: u64 = 0,
+    /// Only places matter: every material is the same one.
+    plain: bool = false,
 }
 
 /// The place of `text` in `list`, where it is only once.
@@ -2385,7 +2971,10 @@ priv fn head_of(w: Writer, f: bf.Frame, v: View, moments: u64) -> Writer {
 priv fn Writer.address(w: Writer, f: bf.Frame, v: View, moments: u64) -> str needs { bf.Renderer } {
     let head = head_of(w, f, v, moments)
     if head.wrong != "" { bf.stop(head.wrong) }
-    let out = "bf-3d:${head.out}"
+    "bf-3d:${head.out}${w.told(moments)}"
+}
+priv fn Writer.told(w: Writer, moments: u64) -> str {
+    let out = ""
     push_list(mut out, w.geometries)
     push_list(mut out, w.textures)
     push_list(mut out, w.copies)
@@ -2402,17 +2991,21 @@ priv fn push_moment(mut w: Writer, s: Scene, c: Camera, aspect: f64) {
     w.shadows = 0
     w.camera(c, aspect)
     w.surroundings(s)
-    let kids: Vec<Vec<u64>> = [[] for _ in s.nodes]
-    let first: Vec<u64> = []
-    for i in 0..s.nodes.len() {
-        let up = s.nodes[i].inside
-        if up == 0 { first.push(i) }
-        else if up <= i { kids[up - 1].push(i) }
-        else { w.fault("Node $i was put into node ${up - 1}, which is not in the scene. `add_to` takes the number that `add` gave for the same scene") }
-    }
-    for i in first { w.node(s, kids, i, Placement { turn: Rotation {}, at: ZERO }) }
+    let kids = w.kids_of(s)
+    for i in 0..s.nodes.len() { if s.nodes[i].inside == 0 { w.node(s, kids, i, still()) } }
     w.mark(".")
 }
+/// The nodes inside each node.
+priv fn Writer.kids_of(mut w: Writer, s: Scene) -> Vec<Vec<u64>> {
+    let kids: Vec<Vec<u64>> = [[] for _ in s.nodes]
+    for i in 0..s.nodes.len() {
+        let up = s.nodes[i].inside
+        if up > i { w.fault("Node $i was put into node ${up - 1}, which is not in the scene. `add_to` takes the number that `add` gave for the same scene") }
+        else if up > 0 { kids[up - 1].push(i) }
+    }
+    kids
+}
+priv fn still() -> Placement { Placement { turn: Rotation {}, at: ZERO } }
 
 priv fn Writer.camera(mut w: Writer, c: Camera, aspect: f64) {
     w.here = "The camera"
@@ -2493,11 +3086,13 @@ priv fn Writer.surroundings(mut w: Writer, s: Scene) {
 
 priv fn Writer.node(mut w: Writer, s: Scene, kids: Vec<Vec<u64>>, i: u64, outer: Placement) {
     let n = s.nodes[i]
+    if n.wrong != "" { w.fault(n.wrong) }
     if !n.visible { return }
     w.here = if n.name == "" { "Node $i" } else { "\"${n.name}\"" }
     let at = nested(placement_of(n), outer)
     if !(n.position.x + n.position.y + n.position.z + n.scale.x + n.scale.y + n.scale.z).is_finite() { w.point(n.position, "position"); w.point(n.scale, "scale") }
-    if n.geometry.text != "" { w.mesh(n, at) }
+    if n.inner.len() > 0 { w.fault("${w.here} is a scene that was not put in with `scene.add`") }
+    if n.geometry.text != "" { w.mesh(s, n, at) }
     if n.light.kind is .None {} else { w.lamp(n.light, at) }
     if n.model != "" {
         w.mark("G")
@@ -2522,8 +3117,10 @@ priv fn Writer.node(mut w: Writer, s: Scene, kids: Vec<Vec<u64>>, i: u64, outer:
     for k in kids[i] { w.node(s, kids, k, at) }
 }
 
-priv fn Writer.mesh(mut w: Writer, n: Node, at: Placement) {
+priv fn Writer.mesh(mut w: Writer, s: Scene, n: Node, at: Placement) {
     if n.geometry.wrong != "" { w.fault("${w.here}: ${n.geometry.wrong}") }
+    if n.bones.len() > 0 && n.geometry.bones == 0 { w.fault("${w.here} is bound to bones, but its shape does not say what they pull. Give its bf3.Triangles `bones` and `weights`") }
+    if n.bones.len() > 0 && n.geometry.bones > n.bones.len() { w.fault("${w.here}: its shape has a bone ${n.geometry.bones - 1}, but it is bound to ${n.bones.len()}, counted from 0") }
     if n.material.shading is .FromFile { w.fault("${w.here}: only a model has the materials of a file. Give the mesh one, such as bf3.Material.standard(color)") }
     w.mark("M")
     w.put(index_in(mut w.geometries, n.geometry.text.clone()), "")
@@ -2543,6 +3140,8 @@ priv fn Writer.mesh(mut w: Writer, n: Node, at: Placement) {
     } else { w.mark("-1") }
     w.put(n.morph.len().to_f64(), "")
     for v in n.morph { w.put(v, "morph") }
+    w.put(n.bones.len().to_f64(), "")
+    for b in n.bones { w.placement(nested(b.back, placement_in(s, b.node))) }
 }
 priv fn Writer.copied(mut w: Writer, mut text: str, v: f64) {
     if !v.is_finite() { w.fault("${w.here}: a place of its instances has $v, it must be a number"); return }
@@ -2552,6 +3151,7 @@ priv fn Writer.copied(mut w: Writer, mut text: str, v: f64) {
 
 /// The number of a material, or -1 for those of a model's file.
 priv fn Writer.material(mut w: Writer, m: Material) -> f64 {
+    if w.plain { w.plain = false; let n = w.material(Material {}); w.plain = true; return n }
     let before = std.mem.replace(mut w.out, "")
     w.mark(match m.shading { .Standard => "0", .Unlit => "1", .ShadowCatcher => "2", .Normals => "3", .FromFile => { w.out = move before; return -1.0 } })
     w.color(m.color, "the color of its material")
@@ -2581,6 +3181,7 @@ priv fn Writer.material(mut w: Writer, m: Material) -> f64 {
 }
 priv fn Writer.texture(mut w: Writer, t: Texture, kind: str) {
     if t.source == "" { w.mark("-1"); return }
+    if t.wrong != "" { w.fault("${w.here}: ${t.wrong}") }
     w.put(index_in(mut w.textures, "$kind${t.source}"), "")
     for v in [t.repeat.x, t.repeat.y, t.offset.x, t.offset.y] { w.put(v, "repeat or offset of a texture") }
 }

@@ -150,6 +150,8 @@ pub struct Geometry {
     priv text: str = "",
     /// What is wrong with it, told when the picture is made.
     priv wrong: str = "",
+    /// How many bones it needs.
+    priv bones: u64 = 0,
 }
 
 priv fn shape(kind: str, numbers: Vec<f64>) -> Geometry {
@@ -174,6 +176,7 @@ priv fn Geometry.within(move g: Geometry, move outer: Geometry) -> Geometry {
     outer.text.push(",")
     outer.text.push(g.text)
     if g.wrong != "" { outer.wrong = g.wrong.clone() }
+    outer.bones = g.bones
     outer
 }
 
@@ -235,13 +238,53 @@ pub enum Align { Left, Center, Right }
 pub struct Lettering {
     /// Which part of the words is at x = 0.
     pub align: Align = .Left,
+    /// Added after every letter.
     pub spacing: f64 = 0.0,
+    /// The way from one line to the next, in sizes of the font.
+    pub line_height: f64 = 1.1,
 }
 
-/// Letters `size` high from a font file in `media`. They stand on y = 0.
+/// Letters of `size` from a font file in `media`. They stand on y = 0, and lines after a break below that.
 pub fn Geometry.text(font: str, words: str, size: f64 = 1.0, depth: f64 = 0.2, bevel: f64 = 0.0, how: Lettering = Lettering {}) -> Geometry {
-    shape("text", [size, depth, bevel, how.spacing, match how.align { .Left => 0.0, .Center => 0.5, .Right => 1.0 }]).word(font).word(words)
+    let g = shape("text", [size, depth, bevel, how.spacing, match how.align { .Left => 0.0, .Center => 0.5, .Right => 1.0 }, how.line_height]).word(font).word(words)
+    if size <= 0.0 { g.wrong = "The size of the words \"$words\" is $size, it must be above 0" }
+    g
 }
+
+/// One letter of `Geometry.letters`. It turns and grows around its own middle.
+pub struct Letter {
+    pub geometry: Geometry,
+    /// Where its middle belongs.
+    pub at: Vec3,
+    pub text: str,
+    /// Which letter it is, and in which word and line, each counted from 0 as they are read.
+    pub index: u64,
+    pub word: u64,
+    pub line: u64,
+}
+
+@derive(std.Json)
+priv struct LetterPlace { x: f64, y: f64, glyphs: Vec<f64>, text: str, word: u64, line: u64 }
+
+/// The same words letter by letter, each with its place, so that they can come one after another. Spaces are left out.
+///
+///     for l in bf3.Geometry.letters("Anton-Regular.ttf", "FLY IN", 0.6, 0.15, 0.01, align: .Center) {
+///         let late = l.index.to_f64() * 0.1
+///         let n = scene.add(l.node(gold))
+///         scene.nodes[n].position.y += f.move_to(late, late + 0.5, 3.0, 0.0, .EaseOut)
+///     }
+pub fn Geometry.letters(font: str, words: str, size: f64 = 1.0, depth: f64 = 0.2, bevel: f64 = 0.0, how: Lettering = Lettering {}) -> Vec<Letter> needs { bf.Renderer } {
+    let out: Vec<Letter> = []
+    let all = Geometry.text(font, words, size, depth, bevel, how)
+    for p in told_of<Vec<LetterPlace>>("letters", all.text, all.wrong) {
+        let g = shape("glyphs", [size, depth, bevel]).word(font)
+        for v in p.glyphs { g.text.push(","); push_number(mut g.text, v) }
+        out.push(Letter { geometry: g, at: vec3(p.x, p.y, 0.0), text: p.text.clone(), index: out.len(), word: p.word, line: p.line })
+    }
+    out
+}
+/// The letter where it belongs.
+pub fn Letter.node(l: Letter, material: Material) -> Node { Node.mesh(l.geometry.clone(), material.clone()).with_position(l.at) }
 
 /// The shape in an STL file in `media`. `smooth` often makes it look better.
 pub fn Geometry.stl(file: str) -> Geometry { shape("stl", []).word(file) }
@@ -257,6 +300,11 @@ pub struct Triangles {
     pub colors: Vec<Rgb> = [],
     /// Three positions for each triangle, counted from 0. Left out, every three positions are one.
     pub indices: Vec<u64> = [],
+    /// Up to four bones that pull each position, by their places in the list for `scene.bind`, and how much each of them does.
+    pub bones: Vec<[u64; 4]> = [],
+    pub weights: Vec<[f64; 4]> = [],
+    /// Other forms of the shape: for each, how far every position moves. `node.morph` says how far each form is reached.
+    pub morphs: Vec<Vec<Vec3>> = [],
 }
 
 pub fn Geometry.custom(t: Triangles) -> Geometry {
@@ -271,10 +319,21 @@ pub fn Geometry.custom(t: Triangles) -> Geometry {
     for c in t.colors { push_point(mut numbers, vec3(c.r, c.g, c.b)) }
     numbers.push(t.indices.len().to_f64())
     for i in t.indices { numbers.push(i.to_f64()) }
+    let bones: u64 = 0
+    numbers.push((t.bones.len() * 4).to_f64())
+    for four in t.bones { for b in four { numbers.push(b.to_f64()); bones = std.num.max<u64>(bones, b + 1) } }
+    for four in t.weights { for v in four { numbers.push(v) } }
+    numbers.push(t.morphs.len().to_f64())
+    for m in t.morphs { for v in m { push_point(mut numbers, v) } }
     let g = shape("custom", numbers)
-    for (name, count) in [("normals", t.normals.len()), ("uvs", t.uvs.len()), ("colors", t.colors.len())] {
+    g.bones = bones
+    let lists: Vec<(str, u64)> = [("normals", t.normals.len()), ("uvs", t.uvs.len()), ("colors", t.colors.len()), ("bones", t.bones.len()), ("weights", t.weights.len())]
+    for m in t.morphs { lists.push(("moves of a morph", m.len())) }
+    for (name, count) in lists {
         if count > 0 && count != n { g.wrong = "Geometry.custom: there are $n positions and $count $name. There must be one for each position, or none" }
     }
+    if t.bones.len() != t.weights.len() { g.wrong = "Geometry.custom: `bones` says what pulls each position and `weights` how much. It needs both or neither" }
+    if t.morphs.len() > 64 { g.wrong = "Geometry.custom: a shape can have 64 morphs, not ${t.morphs.len()}" }
     g
 }
 
@@ -285,6 +344,7 @@ pub fn Geometry.merge(list: Vec<Geometry>) -> Geometry {
         g.text.push(",")
         push_word(mut g.text, part.text)
         if part.wrong != "" { g.wrong = part.wrong.clone() }
+        g.bones = std.num.max<u64>(g.bones, part.bones)
     }
     g
 }
@@ -307,9 +367,12 @@ pub fn Geometry.with_color<C: ToRgb>(move g: Geometry, color: C) -> Geometry { l
 priv struct Corners { min: Vec<f64>, max: Vec<f64> }
 priv fn point_in(v: Vec<f64>) -> Vec3 { if v.len() == 3 { vec3(v[0], v[1], v[2]) } else { ZERO } }
 
-/// The box around the points of a shape.
-pub fn Geometry.bounds(g: Geometry) -> Bounds needs { bf.Renderer } {
-    if g.wrong != "" { bf.stop(g.wrong) }
-    let c = std.json.decode<Corners>(bf.Renderer.answer("three {\"bounds\":${std.json.encode(g.text)}}")) catch { _ => bf.stopped<Corners>("The bounds of a geometry could not be worked out") }
-    Bounds { min: point_in(c.min), max: point_in(c.max) }
+/// What the renderer knows about `text`. `wrong` is told instead when there is something.
+priv fn told_of<T: std.Json>(what: str, text: str, wrong: str) -> T needs { bf.Renderer } {
+    if wrong != "" { bf.stop(wrong) }
+    std.json.decode<T>(bf.Renderer.answer("three {\"$what\":${std.json.encode(text)}}")) catch { _ => bf.stopped<T>("The $what of something in 3D could not be worked out") }
 }
+priv fn bounds_told(what: str, text: str, wrong: str) -> Bounds needs { bf.Renderer } { let c = told_of<Corners>(what, text, wrong); Bounds { min: point_in(c.min), max: point_in(c.max) } }
+
+/// The box around the points of a shape.
+pub fn Geometry.bounds(g: Geometry) -> Bounds needs { bf.Renderer } { bounds_told("bounds", g.text, g.wrong) }

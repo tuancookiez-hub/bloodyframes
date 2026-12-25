@@ -62,7 +62,9 @@ priv fn spread(name: str, value: str, strong: bool, mut out: Vec<Decl>) {
                 match p {
                     "italic" | "oblique" => { out.push(Decl { name: "font-style", value: p.clone(), strong }); continue }
                     "bold" | "bolder" | "lighter" => { out.push(Decl { name: "font-weight", value: p.clone(), strong }); continue }
-                    "normal" | "small-caps" => { continue }
+                    "small-caps" => { out.push(Decl { name: "font-variant", value: p.clone(), strong }); continue }
+                    "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed" | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded" => { out.push(Decl { name: "font-stretch", value: p.clone(), strong }); continue }
+                    "normal" => { continue }
                     _ => {}
                 }
                 let size = p.split("/")[0].clone()

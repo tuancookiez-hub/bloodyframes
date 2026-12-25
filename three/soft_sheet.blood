@@ -1,0 +1,331 @@
+/// Pictures that surfaces show or reflect, in one form for textures, panoramas and the mirror: four half floats for each point, in
+/// linear light, with ever smaller copies. They are made once and kept beside the original for all workers.
+namespace bloodyframes
+
+/// What lies beyond an edge: the other side, the other side across but the same edge up and down, or the same edge.
+priv const ROUND_BOTH: u64 = 0
+priv const ROUND_ACROSS: u64 = 1
+priv const ROUND_NOT: u64 = 2
+
+/// The head of a sheet, in words: how many levels and what lies beyond the edges, then width, height, first byte and bytes of a row for
+/// each level. A row has one more point at both ends, which repeats what lies there, so that two neighbours can be read in one go.
+priv const SHEET_HEAD: u64 = 68
+priv const MOST_SHEETS: u64 = 16
+
+@derive(Copy)
+priv struct SoftSheet { b: [u8], levels: u64, edge: u64, wide: [u64; 16], high: [u64; 16], from: [u64; 16], step: [u64; 16] }
+
+/// For places where nothing is shown.
+priv fn sheet_none(b: [u8]) -> SoftSheet { SoftSheet { b: b[0..0], levels: 1, edge: 0, wide: [1u64; 16], high: [1u64; 16], from: [0u64; 16], step: [0u64; 16] } }
+
+priv fn sheet_of(b: [u8]) -> SoftSheet {
+    let s = SoftSheet { b, levels: std.bytes.load_u32_le(b, 0).to_u64(), edge: std.bytes.load_u32_le(b, 4).to_u64(), wide: [0u64; 16], high: [0u64; 16], from: [0u64; 16], step: [0u64; 16] }
+    for i in 0..s.levels {
+        let at = 8 + i * 16
+        s.wide[i] = std.bytes.load_u32_le(b, at).to_u64()
+        s.high[i] = std.bytes.load_u32_le(b, at + 4).to_u64()
+        s.from[i] = std.bytes.load_u32_le(b, at + 8).to_u64()
+        s.step[i] = std.bytes.load_u32_le(b, at + 12).to_u64()
+    }
+    s
+}
+
+/// Room for a sheet of `w` by `h` points, its head written.
+priv fn sheet_room(w: u64, h: u64, levels: u64, edge: u64) -> Vec<u8> {
+    let (sizes, end): (Vec<u64>, u64) = ([], SHEET_HEAD * 4)
+    let (a, b) = (w, h)
+    for _i in 0..levels {
+        for v in [a, b, end, (a + 2) * 8] { sizes.push(v) }
+        end += (a + 2) * 8 * b
+        a = std.num.max<u64>(a / 2, 1)
+        b = std.num.max<u64>(b / 2, 1)
+    }
+    let out = Vec.filled<u8>(end + 8, 0u8)
+    sheet_head(mut out.slice_mut(0, SHEET_HEAD * 4), levels, edge, sizes)
+    out
+}
+priv fn sheet_head(mut out: [u8], levels: u64, edge: u64, sizes: Vec<u64>) {
+    std.bytes.store_u32_le_slice(mut out, 0, levels.to_u32())
+    std.bytes.store_u32_le_slice(mut out, 4, edge.to_u32())
+    for i in 0..sizes.len() { std.bytes.store_u32_le_slice(mut out, 8 + i * 4, sizes[i].to_u32()) }
+}
+
+/// Writes the points beyond both ends of every row.
+priv fn sheet_ends(mut out: [u8], w: u64, h: u64, from: u64, step: u64, edge: u64) {
+    for y in 0..h {
+        let row = from + y * step
+        for k in 0u64..8 {
+            let (first, last) = (out[row + 8 + k], out[row + w * 8 + k])
+            out[row + k] = if edge == ROUND_NOT { first } else { last }
+            out[row + (w + 1) * 8 + k] = if edge == ROUND_NOT { last } else { first }
+        }
+    }
+}
+
+@inline(always) priv fn four_halves(b: [u8], at: u64) -> simd<f32, 4> { std.simd.f16x4.to_f32(std.simd.f16x4.load(b, at)) }
+@inline(always) priv fn put_halves(mut b: [u8], at: u64, v: simd<f32, 4>) { std.simd.f16x4.store(std.simd.f32x4.to_f16(v), mut b, at) }
+@inline(always) priv fn put_four(mut b: [f32], at: u64, v: simd<f32, 4>) { std.simd.f32x4.store_slice(v, mut b, at) }
+
+/// Four samples, each a point to the side of the middle, as shares of the points they touch: places and shares of four points for every
+/// point of the smaller copy.
+priv fn sheet_shares(small: u64, large: u64, round: bool) -> (Vec<u64>, Vec<f32>) {
+    let (places, shares): (Vec<u64>, Vec<f32>) = ([], [])
+    let n = large.to_i64()
+    for i in 0..small {
+        let middle = (i.to_f64() + 0.5) / small.to_f64() * large.to_f64() - 0.5
+        for side in [-1.0f64, 1.0] {
+            let at = middle + side
+            let first = at.floor()
+            for (k, share) in [(first.to_i64(), 1.0 - (at - first)), (first.to_i64() + 1, at - first)] {
+                places.push((if round { (k + n * 4) % n } else { std.num.clamp<i64>(k, 0, n - 1) }).to_u64())
+                shares.push((share * 0.5).to_f32())
+            }
+        }
+    }
+    (places, shares)
+}
+
+/// Makes level `i` from the one before it with the four samples of `fs_down` in three_shaders.h.
+priv fn sheet_soften(mut out: [u8], i: u64) {
+    let (w, h, from, step, edge) = { let s = sheet_of(out); ([s.wide[i - 1], s.wide[i]], [s.high[i - 1], s.high[i]], [s.from[i - 1], s.from[i]], [s.step[i - 1], s.step[i]], s.edge) }
+    let (columns, across) = sheet_shares(w[1], w[0], edge != ROUND_NOT)
+    let (rows, down) = sheet_shares(h[1], h[0], edge == ROUND_BOTH)
+    // Each row of the larger one is squeezed once; the last four are remembered by their number.
+    let kept = Vec.filled<f32>(w[1] * 16, 0.0f32)
+    let owner: [u64; 4] = [NOWHERE, NOWHERE, NOWHERE, NOWHERE]
+    for y in 0..h[1] {
+        for k in 0u64..4 {
+            let r = rows[y * 4 + k]
+            if owner[r % 4] == r { continue }
+            owner[r % 4] = r
+            let line = from[0] + r * step[0] + 8
+            for x in 0..w[1] {
+                let sum = std.simd.f32x4.splat(0.0f32)
+                for j in x * 4..x * 4 + 4 { sum = std.simd.f32x4.fma(four_halves(out, line + columns[j] * 8), std.simd.f32x4.splat(across[j]), sum) }
+                put_four(mut kept.slice_mut((r % 4 * w[1] + x) * 4, (r % 4 * w[1] + x) * 4 + 4), 0, sum)
+            }
+        }
+        for x in 0..w[1] {
+            let sum = std.simd.f32x4.splat(0.0f32)
+            for k in y * 4..y * 4 + 4 { sum = std.simd.f32x4.fma(std.simd.f32x4.load_slice(kept, (rows[k] % 4 * w[1] + x) * 4), std.simd.f32x4.splat(down[k]), sum) }
+            put_halves(mut out, from[1] + y * step[1] + 8 + x * 8, sum)
+        }
+    }
+    sheet_ends(mut out, w[1], h[1], from[1], step[1], edge)
+}
+
+/// Makes level `i` from the one before it: the mean of two by two points, as graphics drivers do for textures.
+priv fn sheet_halve(mut out: [u8], i: u64) {
+    let (w, h, from, step, edge) = { let s = sheet_of(out); ([s.wide[i - 1], s.wide[i]], [s.high[i - 1], s.high[i]], [s.from[i - 1], s.from[i]], [s.step[i - 1], s.step[i]], s.edge) }
+    for y in 0..h[1] {
+        let (a, b) = (from[0] + std.num.min<u64>(y * 2, h[0] - 1) * step[0] + 8, from[0] + std.num.min<u64>(y * 2 + 1, h[0] - 1) * step[0] + 8)
+        for x in 0..w[1] {
+            let (l, r) = (std.num.min<u64>(x * 2, w[0] - 1) * 8, std.num.min<u64>(x * 2 + 1, w[0] - 1) * 8)
+            let sum = four_halves(out, a + l) + four_halves(out, a + r) + four_halves(out, b + l) + four_halves(out, b + r)
+            put_halves(mut out, from[1] + y * step[1] + 8 + x * 8, sum * std.simd.f32x4.splat(0.25f32))
+        }
+    }
+    sheet_ends(mut out, w[1], h[1], from[1], step[1], edge)
+}
+
+/// A texture as `keep_texture` wrote it: width, height, whether it holds colours, and four bytes for each point.
+priv fn sheet_of_texture(b: [u8]) -> Vec<u8> {
+    let (w, h, color) = (std.bytes.load_u32_le(b, 0).to_u64(), std.bytes.load_u32_le(b, 4).to_u64(), std.bytes.load_u32_le(b, 8) != 0u32)
+    let levels: u64 = 1
+    while levels < MOST_SHEETS && ((w >> levels.to_u32()) > 0 || (h >> levels.to_u32()) > 0) { levels += 1 }
+    let out = sheet_room(w, h, levels, ROUND_BOTH)
+    let n = out.len()
+    sheet_texture(mut out.slice_mut(0, n), b, w, h, color)
+    for i in 1..levels { sheet_halve(mut out.slice_mut(0, n), i) }
+    out
+}
+priv fn sheet_texture(mut out: [u8], b: [u8], w: u64, h: u64, color: bool) {
+    // Light and plain numbers of all bytes, as half floats.
+    let (light, plain): (Vec<u16>, Vec<u16>) = ([], [])
+    for i in 0u64..256 {
+        let c = i.to_f64() / 255.0
+        plain.push(c.to_f32().to_f16().to_bits())
+        light.push(if color { (if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }).to_f32().to_f16().to_bits() } else { plain[i] })
+    }
+    let step = (w + 2) * 8
+    for y in 0..h {
+        for x in 0..w {
+            let (from, to) = (12 + (y * w + x) * 4, SHEET_HEAD * 4 + y * step + 8 + x * 8)
+            for k in 0u64..4 { std.bytes.store_u16_le_slice(mut out, to + k * 2, if k < 3 { light[b[from + k].to_u64()] } else { plain[b[from + k].to_u64()] }) }
+        }
+    }
+    sheet_ends(mut out, w, h, SHEET_HEAD * 4, step, ROUND_BOTH)
+}
+
+/// A panorama as `keep_panorama` wrote it: width, height and three floats for each point.
+priv fn sheet_of_panorama(b: [u8]) -> Vec<u8> {
+    let (w, h) = (std.bytes.load_u32_le(b, 0).to_u64(), std.bytes.load_u32_le(b, 4).to_u64())
+    let levels: u64 = 1
+    while (w >> levels.to_u32()) >= 8 && levels < 12 { levels += 1 }
+    let out = sheet_room(w, h, levels, ROUND_ACROSS)
+    let n = out.len()
+    sheet_panorama(mut out.slice_mut(0, n), b, w, h)
+    for i in 1..levels { sheet_soften(mut out.slice_mut(0, n), i) }
+    out
+}
+priv fn sheet_panorama(mut out: [u8], b: [u8], w: u64, h: u64) {
+    let step = (w + 2) * 8
+    for y in 0..h {
+        for x in 0..w {
+            let from = 8 + (y * w + x) * 12
+            let c = std.simd.f32x4.from_array([std.f32.from_bits(std.bytes.load_u32_le(b, from)), std.f32.from_bits(std.bytes.load_u32_le(b, from + 4)), std.f32.from_bits(std.bytes.load_u32_le(b, from + 8)), 1.0f32])
+            put_halves(mut out, SHEET_HEAD * 4 + y * step + 8 + x * 8, c)
+        }
+    }
+    sheet_ends(mut out, w, h, SHEET_HEAD * 4, step, ROUND_ACROSS)
+}
+
+/// What the mirror shows: four floats for each point, which become softer copies.
+priv fn sheet_of_mirror(frame: [f32], w: u64, h: u64) -> Vec<u8> {
+    let levels = soft_levels(w, h)
+    let out = sheet_room(w, h, levels, ROUND_NOT)
+    let n = out.len()
+    sheet_mirror(mut out.slice_mut(0, n), frame, w, h)
+    for i in 1..levels { sheet_soften(mut out.slice_mut(0, n), i) }
+    out
+}
+priv fn sheet_mirror(mut out: [u8], frame: [f32], w: u64, h: u64) {
+    let step = (w + 2) * 8
+    for y in 0..h { for x in 0..w { put_halves(mut out, SHEET_HEAD * 4 + y * step + 8 + x * 8, std.simd.f32x4.load_slice(frame, (y * w + x) * 4)) } }
+    sheet_ends(mut out, w, h, SHEET_HEAD * 4, step, ROUND_NOT)
+}
+
+/// The studio of `fs_studio` in three_shaders.h: nine numbers for sky, horizon and ground, then eight for every softbox.
+priv fn sheet_of_studio(look: [f32]) -> Vec<u8> {
+    let out = sheet_room(1024, 512, 8, ROUND_ACROSS)
+    let n = out.len()
+    sheet_studio(mut out.slice_mut(0, n), look)
+    out
+}
+@overflow(wrap) priv fn sheet_studio(mut out: [u8], look: [f32]) {
+    let (wide, high, from, step) = { let s = sheet_of(out); (s.wide, s.high, s.from, s.step) }
+    let boxes = (look.len - 9) / 8
+    let (sky, horizon, ground) = (v8_three(look[0], look[1], look[2]), v8_three(look[3], look[4], look[5]), v8_three(look[6], look[7], look[8]))
+    let zero = v8(0.0f32)
+    let steps = std.simd.f32x8.from_array([0.5f32, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5])
+    for i in 0u64..8 {
+        let r = i.to_f32() / 7.0f32
+        let rough = r * r
+        let blur = rough * rough * 1.4f32
+        let (soft, width) = (blur + 0.015f32, 0.08f32 + blur * 0.6f32)
+        for y in 0..high[i] {
+            let up = (0.5 - (y.to_f64() + 0.5) / high[i].to_f64()) * std.f64.PI
+            let (sin, cos) = (up.sin().to_f32(), up.cos().to_f32())
+            let t = if sin >= 0.0f32 { std.f32.smoothstep(0.0f32, width + 0.35f32, sin) } else { std.f32.smoothstep(0.0f32, width, -sin) }
+            let base = v8_blend(horizon, if sin >= 0.0f32 { sky } else { ground }, v8(t))
+            for x in 0..wide[i] / 8 {
+                // -cos and -sin of the angle, which goes from -pi to pi: its sine and cosine through half of it.
+                let turn = (v8((x * 8).to_f32()) + steps) * v8(1.0f32 / wide[i].to_f32()) - v8(0.5f32)
+                let around = v8_turned(turn)
+                let d = Three8 { x: around.0 * v8(cos), y: v8(sin), z: around.1 * v8(cos) }
+                let sum = base
+                for k in 0..boxes {
+                    let at = 9 + k * 8
+                    let b = v3(look[at].to_f64(), look[at + 1].to_f64(), look[at + 2].to_f64())
+                    let (hx, hy) = (look[at + 3], look[at + 7])
+                    let front = v8_dot(d, v8_three(look[at], look[at + 1], look[at + 2]))
+                    let there = front > v8(-0.2f32)
+                    if !there.any() { continue }
+                    let u = v3_unit(v3_cross(b, v3(0.0, 1.0, 0.0)), v3(1.0, 0.0, 0.0))
+                    let v = v3_cross(u, b)
+                    let (ax, ay) = (v8_abs(v8_atan2(v8_dot(d, v8_three(u.x.to_f32(), u.y.to_f32(), u.z.to_f32())), front)), v8_abs(v8_atan2(v8_dot(d, v8_three(v.x.to_f32(), v.y.to_f32(), v.z.to_f32())), front)))
+                    let one = v8(1.0f32)
+                    let mask = (one - v8_step(hx - soft * 0.5f32, 1.0f32 / (soft * 1.5f32), ax)) * (one - v8_step(hy - soft * 0.5f32, 1.0f32 / (soft * 1.5f32), ay))
+                    let share = hx * hy / ((hx + soft * 0.75f32) * (hy + soft * 0.75f32))
+                    sum = v8_add(sum, v8_times(v8_three(look[at + 4], look[at + 5], look[at + 6]), v8_pick(there, mask * v8(share), zero)))
+                }
+                let (r, g, b) = (std.simd.f32x8.to_array(sum.x), std.simd.f32x8.to_array(sum.y), std.simd.f32x8.to_array(sum.z))
+                for k in 0u64..8 {
+                    let c = std.simd.f32x4.from_array([r[k], g[k], b[k], 1.0f32])
+                    put_halves(mut out, from[i] + y * step[i] + 8 + (x * 8 + k) * 8, c)
+                }
+            }
+        }
+        sheet_ends(mut out, wide[i], high[i], from[i], step[i], ROUND_ACROSS)
+    }
+}
+
+/// The cosine and sine of `t` turns, `t` from -0.5 to 0.5.
+@inline(always) priv fn v8_turned(t: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    // A quarter of the turn stays below 45 degrees, where few steps of the series are enough; doubling the angle twice brings it back.
+    let a = t * v8(1.5707963f32)
+    let s = a * a
+    let sin = a * v8_mad(v8_mad(v8_mad(v8(-0.00019841270f32), s, v8(0.0083333333f32)), s, v8(-0.16666667f32)), s, v8(1.0f32))
+    let cos = v8_mad(v8_mad(v8_mad(v8_mad(v8(0.000024801587f32), s, v8(-0.0013888889f32)), s, v8(0.041666667f32)), s, v8(-0.5f32)), s, v8(1.0f32))
+    for _i in 0u64..2 { let both = sin * cos; cos = cos * cos - sin * sin; sin = both + both }
+    (cos, sin)
+}
+
+@derive(Copy)
+priv struct Four8 { r: simd<f32, 8>, g: simd<f32, 8>, b: simd<f32, 8>, a: simd<f32, 8> }
+
+/// Two neighbours of a row and the two below them, mixed.
+@inline(always) @overflow(wrap) priv fn sheet_point(b: [u8], from: u64, step: u64, x: u32, y0: u32, y1: u32, fx: f32, fy: f32) -> simd<f32, 4> {
+    let at = from + x.to_u64() * 8
+    let upper = std.simd.f16x8.to_f32(std.simd.f16x8.load(b, at + y0.to_u64() * step))
+    let lower = std.simd.f16x8.to_f32(std.simd.f16x8.load(b, at + y1.to_u64() * step))
+    let g = 1.0f32 - fx
+    let m = std.simd.f32x8.to_array(v8_mix(upper, lower, v8(fy)) * std.simd.f32x8.from_array([g, g, g, g, fx, fx, fx, fx]))
+    std.simd.f32x4.from_array([m[0], m[1], m[2], m[3]]) + std.simd.f32x4.from_array([m[4], m[5], m[6], m[7]])
+}
+
+/// Where eight samples fall on level `l`: the place in a row, two rows, and how far between them.
+@derive(Copy)
+priv struct Spots { x: [u32; 8], y0: [u32; 8], y1: [u32; 8], fx: [f32; 8], fy: [f32; 8] }
+@inline(always) @overflow(wrap) priv fn sheet_spots(s: SoftSheet, u: simd<f32, 8>, v: simd<f32, 8>, l: simd<f32, 8>) -> Spots {
+    let (zero, one, half) = (v8(0.0f32), v8(1.0f32), v8(0.5f32))
+    let share = v8_of_bits((std.simd.u32x8.splat(127u32) - v8_whole(l)) << std.simd.u32x8.splat(23u32))
+    let w = v8_max(v8_floor(v8(s.wide[0].to_f32()) * share), one)
+    let h = v8_max(v8_floor(v8(s.high[0].to_f32()) * share), one)
+    let (x, y) = (v8_mad(u, w, half), v8_mad(v, h, half))
+    let (x0, y0) = (v8_floor(x), v8_floor(y))
+    // The row above the first is the last one, or the first itself; the same below the last.
+    let (above, below) = if s.edge == ROUND_BOTH { (h, zero) } else { (one, h - one) }
+    let first = v8_pick(y0 < one, above, y0) - one
+    let second = v8_pick(y0 >= h, below, y0)
+    Spots { x: std.simd.u32x8.to_array(v8_whole(x0)), y0: std.simd.u32x8.to_array(v8_whole(first)), y1: std.simd.u32x8.to_array(v8_whole(second)), fx: std.simd.f32x8.to_array(x - x0), fy: std.simd.f32x8.to_array(y - y0) }
+}
+
+/// The sheet at `u`, `v`, mixed from the two levels nearest to `lod`. A texture shows a level alone within a quarter of a step around it, as
+/// many graphics cards do, which is faster and sharper.
+@overflow(wrap) priv fn sheet_seen(s: SoftSheet, u: simd<f32, 8>, v: simd<f32, 8>, lod: simd<f32, 8>) -> Four8 {
+    let one = v8(1.0f32)
+    let u = if s.edge == ROUND_NOT { v8_held(u, 0.0f32, 1.0f32) } else { u - v8_floor(u) }
+    let v = if s.edge == ROUND_BOTH { v - v8_floor(v) } else { v8_held(v, 0.0f32, 1.0f32) }
+    let top = (s.levels - 1).to_f32()
+    let l = v8_held(lod, 0.0f32, top)
+    let texture = s.edge == ROUND_BOTH
+    let l0 = v8_floor(if texture { l + v8(0.25f32) } else { l })
+    let l1 = v8_min(l0 + one, v8(top))
+    let share = if texture { v8_held((l - l0) * v8(2.0f32) - v8(0.5f32), 0.0f32, 1.0f32) } else { l - l0 }
+    let t = std.simd.f32x8.to_array(share)
+    let (a, b) = (std.simd.u32x8.to_array(v8_whole(l0)), std.simd.u32x8.to_array(v8_whole(l1)))
+    let p = sheet_spots(s, u, v, l0)
+    let between = (share > v8(0.0f32)).any()
+    let out: [simd<f32, 4>; 8] = [std.simd.f32x4.splat(0.0f32); 8]
+    for i in 0u64..8 { let n = a[i].to_u64() & 15; out[i] = sheet_point(s.b, s.from[n], s.step[n], p.x[i], p.y0[i], p.y1[i], p.fx[i], p.fy[i]) }
+    if between {
+        let q = sheet_spots(s, u, v, l1)
+        for i in 0u64..8 {
+            let n = b[i].to_u64() & 15
+            let more = sheet_point(s.b, s.from[n], s.step[n], q.x[i], q.y0[i], q.y1[i], q.fx[i], q.fy[i])
+            out[i] = std.simd.f32x4.fma(more - out[i], std.simd.f32x4.splat(t[i]), out[i])
+        }
+    }
+    v8_fours(out)
+}
+
+/// Eight colours, by channel.
+@inline(always) priv fn v8_fours(c: [simd<f32, 4>; 8]) -> Four8 {
+    let (a, b, d, e) = (std.simd.f32x4.to_array(c[0]), std.simd.f32x4.to_array(c[1]), std.simd.f32x4.to_array(c[2]), std.simd.f32x4.to_array(c[3]))
+    let (f, g, h, i) = (std.simd.f32x4.to_array(c[4]), std.simd.f32x4.to_array(c[5]), std.simd.f32x4.to_array(c[6]), std.simd.f32x4.to_array(c[7]))
+    Four8 {
+        r: std.simd.f32x8.from_array([a[0], b[0], d[0], e[0], f[0], g[0], h[0], i[0]]), g: std.simd.f32x8.from_array([a[1], b[1], d[1], e[1], f[1], g[1], h[1], i[1]]),
+        b: std.simd.f32x8.from_array([a[2], b[2], d[2], e[2], f[2], g[2], h[2], i[2]]), a: std.simd.f32x8.from_array([a[3], b[3], d[3], e[3], f[3], g[3], h[3], i[3]]),
+    }
+}

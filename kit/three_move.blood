@@ -1,0 +1,124 @@
+/// Movement in 3D: turns and places between two others, clips of keyframes, and bones.
+namespace bf3
+
+/// The four numbers of `quat`.
+priv fn four_of(r: Rotation) -> [f64; 4] {
+    let (x, y, z) = (r.x, r.y, r.z)
+    let q: [f64; 4] = if x.x + y.y + z.z > 0.0 { [y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + x.x + y.y + z.z] }
+        else if x.x > y.y && x.x > z.z { [1.0 + x.x - y.y - z.z, x.y + y.x, z.x + x.z, y.z - z.y] }
+        else if y.y > z.z { [x.y + y.x, 1.0 + y.y - x.x - z.z, y.z + z.y, z.x - x.z] }
+        else { [z.x + x.z, y.z + z.y, 1.0 + z.z - x.x - y.y, x.y - y.x] }
+    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt()
+    [q[0] / l, q[1] / l, q[2] / l, q[3] / l]
+}
+
+/// From this turn to `to` at `t`, 0 to 1: the short way round, at an even pace.
+pub fn Rotation.mix(a: Rotation, to: Rotation, t: f64) -> Rotation {
+    let (p, q) = (four_of(a), four_of(to))
+    let same = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3]
+    let (k, l) = (1.0 - t, t)
+    if same.abs() < 0.9995 { let angle = same.abs().acos(); k = (angle * (1.0 - t)).sin() / angle.sin(); l = (angle * t).sin() / angle.sin() }
+    if same < 0.0 { l = -l }
+    quat(p[0] * k + q[0] * l, p[1] * k + q[1] * l, p[2] * k + q[2] * l, p[3] * k + q[3] * l)
+}
+
+// So that `f.mix` and `f.animate_as` move places and turns too.
+impl bf.Blend for Vec3 { fn blend(a: Vec3, b: Vec3, t: f64) -> Vec3 { a.mix(b, t) } }
+impl bf.Blend for Rotation { fn blend(a: Rotation, b: Rotation, t: f64) -> Rotation { a.mix(b, t) } }
+
+/// Keyframes for several nodes at once, each named as in the scene. A key is a second of the clip and what is there:
+///
+///     let nod = bf3.Clip {}
+///         .rotation("head", [(0.0, bf3.euler(0.0, 0.0, 0.0)), (0.4, bf3.euler(0.5, 0.0, 0.0)), (1.0, bf3.euler(0.0, 0.0, 0.0))])
+///         .position("hat", [(0.0, bf3.vec3(0.0, 1.0, 0.0)), (0.5, bf3.vec3(0.0, 1.3, 0.0)), (1.0, bf3.vec3(0.0, 1.0, 0.0))], .EaseInOut)
+///     scene.play(nod, f.seconds)
+///
+/// Keys are in order of time, and two at the same time make a jump. A turn goes the short way round, so a full one needs keys in between.
+pub struct Clip {
+    /// How long one round is. Left out, it ends with the last key.
+    pub seconds: f64 = 0.0,
+    /// Without it, the last keys stay.
+    pub loops: bool = true,
+    /// What `position`, `rotation`, `scale` and `morph` add to.
+    pub tracks: Vec<Track> = [],
+}
+/// The keys of one node. `ease` is how it gets from each to the next.
+pub struct Track { pub node: str, pub keys: Keys, pub ease: bf.Easing = .Linear }
+pub enum Keys { Position(Vec<(f64, Vec3)>), Rotation(Vec<(f64, Rotation)>), Scale(Vec<(f64, Vec3)>), Morph(Vec<(f64, Vec<f64>)>) }
+
+pub fn Clip.position(move c: Clip, node: str, move keys: Vec<(f64, Vec3)>, ease: bf.Easing = .Linear) -> Clip { c.tracks.push(Track { node: node.clone(), keys: .Position(keys), ease: ease.clone() }); c }
+pub fn Clip.rotation(move c: Clip, node: str, move keys: Vec<(f64, Rotation)>, ease: bf.Easing = .Linear) -> Clip { c.tracks.push(Track { node: node.clone(), keys: .Rotation(keys), ease: ease.clone() }); c }
+pub fn Clip.scale(move c: Clip, node: str, move keys: Vec<(f64, Vec3)>, ease: bf.Easing = .Linear) -> Clip { c.tracks.push(Track { node: node.clone(), keys: .Scale(keys), ease: ease.clone() }); c }
+/// How far each other form of a shape is reached, as in `node.morph`.
+pub fn Clip.morph(move c: Clip, node: str, move keys: Vec<(f64, Vec<f64>)>, ease: bf.Easing = .Linear) -> Clip {
+    let most: u64 = 0
+    for k in keys { most = std.num.max<u64>(most, k.1.len()) }
+    for k in mut keys { while k.1.len() < most { k.1.push(0.0) } }
+    c.tracks.push(Track { node: node.clone(), keys: .Morph(keys), ease: ease.clone() })
+    c
+}
+
+priv fn last_key<T>(keys: Vec<(f64, T)>) -> f64 { if keys.len() > 0 { keys[keys.len() - 1].0 } else { 0.0 } }
+priv fn Track.end(t: Track) -> f64 { match t.keys { .Position(k) => last_key<Vec3>(k), .Rotation(k) => last_key<Rotation>(k), .Scale(k) => last_key<Vec3>(k), .Morph(k) => last_key<Vec<f64>>(k) } }
+
+/// What the keys say at a time. Before the first and after the last it stays as it is there.
+priv fn key_at<T: bf.Blend + std.Clone>(keys: Vec<(f64, T)>, now: f64, ease: bf.Easing) -> Option<T> {
+    let next: u64 = 0
+    while next < keys.len() && keys[next].0 <= now { next += 1 }
+    if keys.len() == 0 { return .None }
+    if next == 0 { return .Some(keys[0].1.clone()) }
+    if next == keys.len() { return .Some(keys[next - 1].1.clone()) }
+    let (since, gap) = (now - keys[next - 1].0, keys[next].0 - keys[next - 1].0)
+    .Some(bf.mix<T>(keys[next - 1].1, keys[next].1, bf.eased(ease, since / gap, since)))
+}
+
+/// Moves the nodes to where `clip` has them at `seconds`, over and over, `weight` of the way from where they are. A later clip covers an
+/// earlier one by its weight, as the clips of a model do.
+pub fn Scene.play(mut s: Scene, clip: Clip, seconds: f64, weight: f64 = 1.0) {
+    let length = clip.seconds
+    if length == 0.0 { for t in clip.tracks { length = std.f64.max(length, t.end()) } }
+    let now = if clip.loops && length > 0.0 { seconds - (seconds / length).floor() * length } else { std.f64.min(seconds, length) }
+    for t in clip.tracks {
+        let n = s.find(t.node) ?? { mistaken(mut s, "A clip moves \"${t.node}\", but no node has this name. There are: ${std.text.join([n.name.clone() for n in s.nodes if n.name != ""], ", ")}"); return }
+        match t.keys {
+            .Position(keys) => { if key_at<Vec3>(keys, now, t.ease) is .Some(to) { let was = s.nodes[n].position; s.nodes[n].position = was.mix(to, weight) } }
+            .Rotation(keys) => { if key_at<Rotation>(keys, now, t.ease) is .Some(to) { let was = s.nodes[n].rotation; s.nodes[n].rotation = was.mix(to, weight) } }
+            .Scale(keys) => { if key_at<Vec3>(keys, now, t.ease) is .Some(to) { let was = s.nodes[n].scale; s.nodes[n].scale = was.mix(to, weight) } }
+            .Morph(keys) => {
+                if key_at<Vec<f64>>(keys, now, t.ease) is .Some(to) {
+                    while s.nodes[n].morph.len() < to.len() { s.nodes[n].morph.push(0.0) }
+                    for i in 0..to.len() { let was = s.nodes[n].morph[i]; s.nodes[n].morph[i] = was + (to[i] - was) * weight }
+                }
+            }
+        }
+    }
+}
+
+/// A mistake with a scene stays in it as a node, and is told when the picture is made.
+priv fn mistaken(mut s: Scene, why: str) { s.nodes.push(Node { wrong: why.clone() }) }
+
+/// A node that pulls points of a mesh, and where the mesh is seen from the place the node had when they were bound.
+@derive(Copy)
+priv struct Bone { node: u64, back: Placement }
+
+/// The way back from a place.
+priv fn undone(m: Placement) -> Placement {
+    let (x, y, z) = (m.turn.x, m.turn.y, m.turn.z)
+    let (a, b, c) = (y.cross(z), z.cross(x), x.cross(y))
+    let k = 1.0 / x.dot(a)
+    let turn = Rotation { x: vec3(a.x * k, b.x * k, c.x * k), y: vec3(a.y * k, b.y * k, c.y * k), z: vec3(a.z * k, b.z * k, c.z * k) }
+    Placement { turn, at: turn.apply(m.at).times(-1.0) }
+}
+
+/// Lets nodes pull the points of a mesh as bones do. The first of them is bone 0 of its `bf3.Triangles`. The mesh fits them as they stand now;
+/// from here on they say where it is, and moving them bends it:
+///
+///     let root = scene.add(bf3.Node.group())
+///     let tip = scene.add_to(root, bf3.Node.group().at(0.0, 1.0, 0.0))
+///     scene.bind(leaf, [root, tip])
+///     scene.nodes[tip].rotation = bf3.euler(0.0, 0.0, f.seconds.sin())
+pub fn Scene.bind(mut s: Scene, mesh: u64, bones: Vec<u64>) {
+    for b in bones { if b >= s.nodes.len() || mesh >= s.nodes.len() { mistaken(mut s, "Node $mesh was bound to node $b, but the scene has only ${s.nodes.len()} nodes"); return } }
+    let at = placement_in(s, mesh)
+    s.nodes[mesh].bones = [Bone { node: b, back: nested(at, undone(placement_in(s, b))) } for b in bones]
+}

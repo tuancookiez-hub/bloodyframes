@@ -1,0 +1,85 @@
+/// Comments from the page: each one is told to whoever started the preview, and kept for pages that open later.
+namespace bloodyframes
+
+/// What the page sends. `marks` are lines as `review_marks` reads them, `x` and `y` where the comment was started.
+@derive(std.Json)
+priv struct WebNote { frame: u64, x: f64 = 0.0, y: f64 = 0.0, marks: str = "", text: str = "" }
+
+/// A comment: its line of JSON, and its marks point for point, of which the line only has the places. `words` is what goes to the
+/// output, and `heard` whether that took it, once it is known.
+priv struct WebSaid { line: str, marks: str, words: str, heard: Option<bool> = .None }
+
+/// The longest comment, in bytes.
+priv const WEB_NOTE_LIMIT: u64 = 20000
+
+/// What comes from the page, or why it is no comment.
+priv fn web_note_of(body: str, info: SceneInfo) -> Result<Review, str> {
+    let n = std.json.decode<WebNote>(body) catch { _ => { return .Err("This is not a comment") } }
+    let marks = review_marks(n.marks, info)
+    if n.text.trim() == "" && marks.len() == 0 { return .Err("Write something or draw a mark") }
+    if n.text.len() > WEB_NOTE_LIMIT { return .Err("The comment is too long") }
+    let anchor = (std.f64.clamp(n.x, 0.0, info.width.to_f64() - 1.0).to_u64(), std.f64.clamp(n.y, 0.0, info.height.to_f64() - 1.0).to_u64())
+    .Ok(Review { id: 0, text: n.text.trim(), frame: std.num.min(n.frame, info.frames - 1), anchor, marks, image: "" })
+}
+
+/// `POST /note`. A comment is never lost because its picture could not be drawn: then it goes out without one.
+priv fn web_take_note(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<Desk>) -> Answer needs { MediaSys, std.sys.Fs, std.sys.Clock, std.sys.Process, SceneSys, GpuSys } fails { SceneError } {
+    desk_ready(w, w.board.with { mut b => b.film }, mut kit, mut desk)?
+    let (id, info, times) = (desk[0].reel.id, desk[0].reel.info.clone(), desk[0].reel.times.clone())
+    let c = match web_note_of(a.body, info) { .Ok(c) => c, .Err(why) => { return say_text(422, "text/plain", why) } }
+    let film = name_of(w.home.path)
+    let missed = false
+    if c.marks.len() > 0 {
+        try {
+            let out = review_new_file(w.told.folder, film)?
+            review_picture(id, info, c, mut kit.fonts, mut kit.clips, w.media, out)?
+            c.image = out
+        } catch { SceneError { .. } => { missed = true } }
+    }
+    let line = w.notes.with { mut all =>
+        c.id = all.len() + 1
+        let line = review_json(c, film, info, times)
+        let words = if w.told.json { line.clone() } else { review_told(c, film, info, times, w.told.color) }
+        all.push(WebSaid { line: line.clone(), marks: web_marks_text(c.marks), words })
+        line
+    }
+    w.unsaid.release(1)
+    post(w) { mut b => b.notes += 1 }
+    // The film can be drawn meanwhile.
+    w.hands.release(1)
+    let heard = web_heard(w, c.id - 1)
+    w.hands.acquire(1)
+    say_json(200, "{\"missed\":$missed,\"heard\":$heard,\"note\":$line}")
+}
+
+/// Whether somebody reads the output, as far as that shows within a second.
+priv fn web_heard(w: Web, n: u64) -> bool needs { std.sys.Clock } {
+    for _ in 0..200 {
+        let known = w.notes.with { mut all => all[n].heard }
+        if known is .Some(heard) { return heard }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+/// Writes the comments to the output, in the order they came. Whoever reads them may take a while, and only this worker waits.
+priv fn web_tell(w: Web) needs { std.sys.Stdio } {
+    let n: u64 = 0
+    while true {
+        w.unsaid.acquire(1)
+        let words = w.notes.with { mut all => all[n].words.clone() }
+        let told: Option<()> = try std.sys.Stdio.write_out("$words\n")
+        w.notes.with { mut all => all[n].heard = .Some(told.is_some()) }
+        n += 1
+    }
+}
+
+/// Marks in the words that `review_marks` reads.
+priv fn web_marks_text(marks: Vec<ReviewMark>) -> str {
+    std.text.join(["${if m.boxed { "box" } else { "line" }}${std.text.join([" ${p.0} ${p.1}" for p in m.points], "")}" for m in marks], "\n")
+}
+
+/// `GET /notes`: every comment so far, as the page keeps them.
+priv fn web_notes(w: Web) -> Answer {
+    say_json(200, w.notes.with { mut all => "[${std.text.join(["{\"note\":${s.line},\"marks\":${std.json.encode(s.marks)}}" for s in all], ",")}]" })
+}

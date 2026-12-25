@@ -1,0 +1,30 @@
+/// Pictures whose pixels a scene works out itself.
+namespace bf
+
+/// 3840 x 2160 is a little less.
+priv const MOST_PIXELS: u64 = 8388608
+
+/// A picture of `width` by `height` pixels. `color` gives the colour of each, counted from the top left. It can stand wherever the name of a
+/// picture can:
+///
+///     let clouds = bf.pixels(240, 135) { x, y => bf.BLACK.mix(bf.WHITE, cloud(x, y, f.seconds)) }
+///     bf.svg"<image href='$clouds' width='1920' height='1080'/>"
+///
+/// or on a surface in 3D: `bf3.Texture.file(clouds)`. Every pixel is written into the text of the frame, so keep it small and let the picture
+/// enlarge it. `image-rendering='pixelated'` keeps the pixels square.
+pub fn pixels(width: u64, height: u64, color: (u64, u64) -> Color) -> str {
+    if width == 0 || height == 0 || height > MOST_PIXELS / width { return note("bf.pixels cannot make a picture of $width x $height. It can have up to 8 million pixels, such as 3840 x 2160") }
+    let bytes: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for y in 0..height {
+        for x in 0..width {
+            let c = color(x, y)
+            if !(c.r + c.g + c.b + c.a).is_finite() { return note("Pixel $x, $y of bf.pixels: ${color_trouble(c)}") }
+            for v in [c.r, c.g, c.b, c.a * 255.0] { bytes.push(std.f64.clamp(v.round(), 0.0, 255.0).to_u8()) }
+        }
+    }
+    let out = "bf-pixels:$width,$height,"
+    // In this alphabet nothing has to be written in a longer way when the address stands inside another one.
+    std.enc.push_base64(mut out, bytes.view_of(), bytes.len(), .UrlNoPad)
+    // The finished picture is searched for numbers that went wrong.
+    if out.contains("NaN") { out.replace("NaN", "%4EaN") } else { out }
+}

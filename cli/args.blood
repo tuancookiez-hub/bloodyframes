@@ -1,20 +1,24 @@
 /// Words and options of one command, in any order: `render scene.blood --scale 0.5 --range=1s..2s`.
 namespace bloodyframes
 
-pub struct Args { pub words: Vec<str>, pub options: Vec<Attr> }
+/// `command` is the one they belong to.
+pub struct Args { pub words: Vec<str> = [], pub options: Vec<Attr> = [], pub command: str = "" }
 
-/// Options that stand alone. Every other known option takes a value. `new --blood` is from when there were other scenes too, and
-/// says nothing any more.
-priv const SWITCHES: str = " paused no-loop mute no-focus json draft force every-frame silent alpha web blood ids pops "
-priv const VALUES: str = " out at range scale codec bitrate crf preset segment encoder draw jobs ffmpeg every count columns width port waveform crop around zoom "
+/// Options that stand alone. Every other known option takes a value.
+priv const SWITCHES: str = " paused no-loop mute no-focus json draft force every-frame silent alpha web ids pops float verbose "
+priv const VALUES: str = " out at range scale codec bitrate crf preset segment encoder draw jobs ffmpeg every count columns width port waveform crop around zoom fail-on size fps title template with set format gop colors temp audio-codec audio-bitrate audio-rate "
 
 pub fn Args.parse(list: Vec<str>) -> Args fails { SceneError } {
     let a = Args { words: [], options: [] }
     let i: u64 = 0
     while i < list.len() {
-        let word = if list[i] == "-o" { "--out" } else { list[i].clone() }
+        let word = match list[i] { "-o" => "--out", "-v" => "--verbose", _ => list[i].clone() }
         i += 1
-        if !word.starts_with("--") { a.words.push(word); continue }
+        if !word.starts_with("--") {
+            if word.starts_with("-") && word.len() > 1 { fail SceneError { message: "There is no option $word. `help COMMAND` lists them." } }
+            a.words.push(word)
+            continue
+        }
         let joined = word.contains("=")
         let halves = std.text.split_once(word, "=") ?? std.text.Pair { before: word.clone(), after: "" }
         let name = std.text.strip_prefix(halves.before, "--") ?? ""
@@ -22,14 +26,25 @@ pub fn Args.parse(list: Vec<str>) -> Args fails { SceneError } {
         if SWITCHES.contains(" $name ") && !joined { a.options.push(Attr { name, value: "yes" }); continue }
         if !VALUES.contains(" $name ") { fail SceneError { message: "There is no option $word. `help COMMAND` lists them." } }
         if !joined {
-            if i >= list.len() { fail SceneError { message: "--$name needs a value" } }
+            // The next option is no value.
+            if i >= list.len() || list[i].starts_with("--") { fail SceneError { message: "--$name needs a value" } }
             value = list[i].clone()
             i += 1
         }
+        if (name == "with" || name == "set") && attr_of(value).name == "" { fail SceneError { message: "--$name needs a name and a value, as in --$name ${if name == "with" { "title=\"Take two\"" } else { "tune=grain" }}" } }
         a.options.push(Attr { name, value })
     }
     a
 }
+
+/// `title=Take two` as a name and a value. The name is empty when there is none.
+priv fn attr_of(text: str) -> Attr {
+    let halves = std.text.split_once(text, "=") ?? std.text.Pair { before: "", after: "" }
+    Attr { name: halves.before.trim(), value: halves.after.clone() }
+}
+
+/// Every value of an option that may be given several times.
+pub fn Args.all(a: Args, name: str) -> Vec<str> { [o.value.clone() for o in a.options if o.name == name] }
 
 pub fn Args.has(a: Args, name: str) -> bool { a.get(name, "") != "" }
 

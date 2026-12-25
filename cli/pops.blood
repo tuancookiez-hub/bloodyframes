@@ -181,12 +181,12 @@ priv fn pops_told(found: Vec<Pop>, mut list: Vec<Finding>) {
         let x = found[i]
         if x.frame != frame { frame = x.frame; in_frame = 0 }
         let (what, key) = match x.kind {
-            .Appears => ("appears at once", "a"),
-            .Vanishes => ("vanishes at once", "v"),
-            .Shows => ("shows for a single frame", "f"),
-            .Hides => ("is gone for a single frame", "h"),
-            .Jumps => ("jumps ${look_px(x.far)} pixels, from ${look_px(x.from.min_x)},${look_px(x.from.min_y)} to ${look_px(x.to.min_x)},${look_px(x.to.min_y)}", "j"),
-            .Resizes => ("changes its size at once, from ${look_px(look_wide(x.from))}x${look_px(look_high(x.from))} to ${look_px(look_wide(x.to))}x${look_px(look_high(x.to))}", "s"),
+            .Appears => ("appears at once", "appears"),
+            .Vanishes => ("vanishes at once", "vanishes"),
+            .Shows => ("shows for a single frame", "shows"),
+            .Hides => ("is gone for a single frame", "hides"),
+            .Jumps => ("jumps ${look_px(x.far)} pixels, from ${look_px(x.from.min_x)},${look_px(x.from.min_y)} to ${look_px(x.to.min_x)},${look_px(x.to.min_y)}", "jumps"),
+            .Resizes => ("changes its size at once, from ${look_px(look_wide(x.from))}x${look_px(look_high(x.from))} to ${look_px(look_wide(x.to))}x${look_px(look_high(x.to))}", "resizes"),
         }
         // Elements without an id are the same when they are in the same place.
         let name = "$key ${x.scene}/${if x.named { x.name.clone() } else { x.kin.clone() }}"
@@ -198,12 +198,12 @@ priv fn pops_told(found: Vec<Pop>, mut list: Vec<Finding>) {
             if in_frame == POP_MOST + 1 {
                 let more: u64 = 0
                 for y in found { if y.frame == frame { more += 1 } }
-                list.push(Finding { error: false, text: "${more - POP_MOST} more elements change at once in this frame", first: frame, count: 1, scene: x.scene.clone() })
+                list.push(Finding { error: false, kind: "changes", text: "${more - POP_MOST} more elements change at once in this frame", first: frame, last: frame, count: 1 })
             }
             continue
         }
         known.push((name, x.to, list.len()))
         let place = if x.kind is .Jumps { "" } else { " at ${look_where(x.to)}" }
-        list.push(Finding { error: false, text: "${x.title}$place $what${if x.more > 0 { ", and so ${if x.more == 1 { "does" } else { "do" }} ${x.more} more beside it" } else { "" }}", first: x.frame, last: x.frame, count: 1, scene: x.scene.clone(), tag: x.tag.clone(), element: x.name.clone(), far: x.far, box: x.to })
+        list.push(Finding { error: false, kind: key, text: "${x.title}$place $what${if x.more > 0 { ", and so ${if x.more == 1 { "does" } else { "do" }} ${x.more} more beside it" } else { "" }}", first: x.frame, last: x.frame, count: 1, tag: x.tag.clone(), element: x.name.clone(), far: x.far, box: x.to })
     }
 }

@@ -83,3 +83,65 @@ test "a see-through shape lands on top of a circle" {
         }
     }
 }
+
+/// Things drawn over the same ground: inks, groups and filters. Each uses kernels of its own.
+priv fn card_samples() -> Vec<str> {
+    let out: Vec<str> = [
+        "<rect width='96' height='64' fill='url(#line)'/><circle cx='48' cy='32' r='28' fill='url(#ring)'/>",
+        "<image href='dots.png' x='4' y='4' width='60' height='50'/><image href='dots.png' width='40' height='40' transform='translate(60 6) rotate(25)' image-rendering='pixelated'/>",
+        "<g opacity='.5' clip-path='url(#cut)'><rect width='60' height='64' fill='red'/><rect x='30' width='60' height='64' fill='blue'/></g>",
+        "<g mask='url(#veil)'><rect width='96' height='64' fill='#0a7'/></g>",
+        "<path d='M8 60L48 4L88 60Z' fill='#d22' shape-rendering='crispEdges'/>",
+    ]
+    for mode in ["multiply", "screen", "overlay", "color-dodge", "color-burn", "soft-light", "difference", "hue", "luminosity", "plus-lighter"] {
+        out.push("<g style='mix-blend-mode:$mode'><rect x='20' y='10' width='60' height='40' fill='url(#line)'/></g>")
+    }
+    for f in [
+        "<feGaussianBlur stdDeviation='1.2'/>", "<feGaussianBlur stdDeviation='9 4'/>", "<feGaussianBlur stdDeviation='70'/>",
+        "<feDropShadow dx='4.5' dy='3' stdDeviation='3' flood-color='#024'/>", "<feOffset dx='6.4' dy='-3'/>", "<feColorMatrix type='hueRotate' values='140'/>",
+        "<feComponentTransfer><feFuncR type='table' tableValues='1 0 1'/><feFuncG type='gamma' exponent='2'/></feComponentTransfer>",
+        "<feFlood flood-color='#fa0' flood-opacity='.8' width='50' height='40' result='f'/><feComposite in='SourceGraphic' in2='f' operator='atop'/>",
+        "<feFlood flood-color='#fa0' width='50' height='40' result='f'/><feComposite in='SourceGraphic' in2='f' operator='arithmetic' k1='.6' k2='.4' k3='.3' k4='.05'/>",
+        "<feMorphology operator='dilate' radius='3 2'/>", "<feMorphology operator='erode' radius='2'/>",
+        "<feTurbulence type='fractalNoise' baseFrequency='.05' numOctaves='3' seed='7'/>",
+        "<feTurbulence baseFrequency='.05' numOctaves='2' result='n'/><feDisplacementMap in='SourceGraphic' in2='n' scale='14' xChannelSelector='R' yChannelSelector='G'/>",
+        "<feConvolveMatrix order='3' kernelMatrix='1 0 -1 2 1 -2 1 0 -1' divisor='4' preserveAlpha='true'/>",
+        "<feFlood flood-color='#2c5' width='7' height='7' result='q'/><feMerge width='12' height='12'><feMergeNode in='q'/></feMerge><feTile/>",
+        "<feGaussianBlur in='SourceAlpha' stdDeviation='3'/><feDiffuseLighting surfaceScale='5' lighting-color='#fd8'><feDistantLight azimuth='235' elevation='50'/></feDiffuseLighting>",
+        "<feGaussianBlur in='SourceAlpha' stdDeviation='3'/><feSpecularLighting surfaceScale='5' specularExponent='18' lighting-color='#fff'><feSpotLight x='10' y='5' z='60' pointsAtX='50' pointsAtY='30' specularExponent='4'/></feSpecularLighting>",
+    ] { out.push("<filter id='f' x='-20%' y='-20%' width='140%' height='140%'>$f</filter><g filter='url(#f)'><rect x='14' y='10' width='56' height='36' rx='6' fill='url(#line)'/><circle cx='70' cy='42' r='15' fill='#1b8' fill-opacity='.85'/></g>") }
+    out
+}
+
+priv fn card_sample(body: str) -> Painter fails { svg.Error, xml.Error } {
+    let p = Painter.new(96, 64)?
+    let px: Vec<u8> = []
+    for i in 0u64..24 * 20 { for c in [i * 10 % 256, i / 24 * 12, 255 - i / 2 % 256, 255 - i % 5 * 40] { px.push(c.to_u8()) } }
+    p.keep_picture("dots.png", Picture.from_straight(24, 20, px))
+    p.clear(rgb(240, 236, 228))
+    let defs = "<linearGradient id='line' x2='.4' y2='.2' spreadMethod='reflect'><stop stop-color='#26e'/><stop offset='1' stop-color='#f45' stop-opacity='.6'/></linearGradient><radialGradient id='ring' r='.3' fx='.4' spreadMethod='repeat'><stop stop-color='#fff'/><stop offset='1' stop-color='#73e'/></radialGradient><clipPath id='cut'><circle cx='45' cy='32' r='26'/></clipPath><mask id='veil'><rect width='96' height='64' fill='url(#line)'/></mask>"
+    draw_tree(mut p, Tree.parse("<svg viewBox='0 0 96 64'><defs>$defs</defs>$body</svg>")?, Fonts { list: [] })
+    p
+}
+
+test "the card draws inks, groups, blend modes and filters like the processor" {
+    provide { GpuSys } {
+        let id = GpuSys.open(96u32, 64u32)
+        if id != 0 {
+            let odd = ""
+            for body in card_samples() {
+                let (cpu, card) = (card_sample(body)?, card_sample(body)?)
+                cpu.flush()
+                let plain = Painter.new(96, 64)?
+                plain.clear(rgb(240, 236, 228))
+                plain.flush()
+                gpu_flush(id, mut card)?
+                let (mse, _) = difference(cpu.canvas.pixels.view_of(), card.canvas.pixels.view_of())
+                let (seen, _) = difference(cpu.canvas.pixels.view_of(), plain.canvas.pixels.view_of())
+                if mse >= 6.5 || seen < 6.5 { odd.push("$mse (of $seen) for $body\n") }
+            }
+            GpuSys.close(id)
+            assert odd == ""
+        }
+    }
+}

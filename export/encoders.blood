@@ -1,0 +1,84 @@
+/// Encoders on graphics cards that FFmpeg drives: which suit the card in this computer, what they want to be told, and whether they
+/// work. NVIDIA's can also be driven without FFmpeg, see `card_encodes`, and that is tried first.
+namespace bloodyframes
+
+/// As `--encoder` names them, which is how FFmpeg's names for them end: NVIDIA's, AMD's, Intel's, the one that Windows finds, the one of
+/// Linux, and Apple's.
+priv const CARD_ENCODERS: [str; 6] = ["nvenc", "amf", "qsv", "mf", "vaapi", "videotoolbox"]
+
+/// Whether FFmpeg's encoder `codec` runs on a card.
+priv fn encodes_on_card(codec: str) -> bool {
+    for e in CARD_ENCODERS { if codec.ends_with("_$e") { return true } }
+    false
+}
+
+/// What to try for a card of this `maker`, the best first. Makers are known by their number on the PCI bus.
+priv fn encoders_of(maker: u32, os: std.os.Os) -> Vec<str> {
+    // Every Mac has Apple's, whatever its card.
+    if os is .MacOs { return ["videotoolbox"] }
+    match maker {
+        // An old card that nothing can draw on may still encode.
+        0x10DEu32 | 0u32 => ["nvenc"],
+        _ => match os {
+            .Windows => match maker { 0x1002u32 => ["amf", "mf"], 0x8086u32 => ["qsv", "mf"], _ => ["mf"] },
+            .Linux => ["vaapi"],
+            _ => [],
+        },
+    }
+}
+
+/// The encoder on the processor for what `kind` begins with: `hevc`, `av1_nvenc`.
+priv fn on_processor(kind: str) -> str { if kind.starts_with("hevc") { "libx265" } else if kind.starts_with("av1") { "libsvtav1" } else { "libx264" } }
+
+/// The name that encoders on cards have for a pixel format.
+priv fn card_format(format: str) -> str { if format == "yuv420p10le" { "p010le" } else { format.clone() } }
+
+/// What an encoder on a card wants: words before the film is read, a filter that brings the frames to it, and settings of its own.
+priv struct CardWords { before: Vec<str>, filter: str, own: Vec<str> }
+
+priv fn card_words(codec: str, matrix: YuvMatrix) -> CardWords {
+    let w = CardWords { before: [], filter: "", own: [] }
+    if !encodes_on_card(codec) { return w }
+    if codec.ends_with("_mf") {
+        // The card's own, and not the slow one that comes with Windows. It takes no other format.
+        w.filter = "format=nv12"
+        w.own = ["-hw_encoding", "1"]
+        // High. Otherwise it encodes for the simplest players, which looks worse at the same size.
+        if codec == "h264_mf" { w.own.push("-profile:v"); w.own.push("100") }
+    }
+    if codec.ends_with("_vaapi") {
+        w.before = ["-vaapi_device", "/dev/dri/renderD128"]
+        w.filter = "format=nv12,hwupload"
+    }
+    // The name that Apple's players know.
+    if codec.starts_with("hevc_") { w.own.push("-tag:v"); w.own.push("hvc1") }
+    // Not every encoder writes into the film how its colours are meant, and players would have to guess.
+    if !codec.ends_with("_nvenc") {
+        let (of, range, primaries) = if codec.starts_with("av1_") { ("av1", "color_range=tv", "color_primaries") } else if codec.starts_with("hevc_") { ("hevc", "video_full_range_flag=0", "colour_primaries") } else { ("h264", "video_full_range_flag=0", "colour_primaries") }
+        w.own.push("-bsf:v")
+        w.own.push("${of}_metadata=$range:matrix_coefficients=${if matrix is .Bt709 { "1:$primaries=1:transfer_characteristics=1" } else { "6" }}")
+    }
+    w
+}
+
+/// Whether FFmpeg can encode the pictures of the film `out` with the settings of `e`.
+priv fn encoder_works(e: Export, out: str) -> bool needs { MediaSys, std.sys.Process } {
+    let r = recipe_for(e, out) catch { _ => { return false } }
+    let t = tried(Export { sound: "", ..e.clone() }, r, ["-f", "null", "-"])
+    t.wrong == "" && (e.format == "" || keeps_format(e.format, t.format))
+}
+
+/// FFmpeg's name of an encoder on a card that works for this film, or nothing. `asked` is `auto` or one of CARD_ENCODERS, and
+/// `kind` is `h264`, `hevc` or `av1`.
+priv fn encoder_on_card(e: Export, out: str, asked: str, kind: str) -> str needs { GpuSys, MediaSys, std.sys.Process } {
+    let names: Vec<str> = [asked.clone()]
+    if asked == "auto" { names = encoders_of(GpuSys.brand(), std.os.target()) }
+    for name in names {
+        let codec = "${kind}_$name"
+        // A quality is nothing to those that only know a bitrate, and none of them encodes without loss.
+        if e.crf >= 0.0 && (e.crf < 1.0 || quality_of(codec) is .None) { continue }
+        // Settings other than the usual ones are for FFmpeg's.
+        if (e.options.len() == 0 && (e.format == "" || e.format == "yuv420p") && card_encodes(codec, e.width, e.height)) || encoder_works(Export { codec: codec.clone(), ..e.clone() }, out) { return codec }
+    }
+    ""
+}

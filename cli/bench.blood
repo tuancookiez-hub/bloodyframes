@@ -40,9 +40,10 @@ pub fn draw_grid(mut p: Painter, font: Font, frame: u64) {
 
 /// Writes DIR/export.mp4 and prints the time from the first frame to the finished file.
 priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
-    let e = Export { width: W, height: H, fps: 30, first: WARMUP, frames, ffmpeg: ffmpeg.clone(), nvenc, gpu, jobs }
+    let e = Export { width: W, height: H, fps: 30, first: WARMUP, frames, ffmpeg: ffmpeg.clone(), nvenc, gpu, jobs, bitrate: "8M" }
     let began = now_ms()
-    export_film(e, "", Fonts { list: [font] }, dir, "$dir/export.mp4")?
+    let fonts = Fonts { list: [font] }
+    export_film(e, "", mut fonts, dir, "$dir/export.mp4")?
     std.sys.Stdio.write_out("export ${now_ms() - began} ms, $frames frames, ${std.tasks.Tasks.width()} threads\n")?
 }
 
@@ -52,7 +53,7 @@ priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: 
 /// `bench scene SCENE FROM COUNT FFMPEG`: where the time of a scene's frames goes, on one core.
 priv fn time_scene(given: str, from: u64, count: u64, ffmpeg: str) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, svg.Error, SceneError } {
     let path = scene_at(given)?
-    let m = Media.for_scene(media_of(path), ffmpeg, compiling(false))
+    let m = Media.for_scene(media_of(path), ffmpeg, compiling(Args {}, false))
     defer m.close()
     let fonts = Fonts.load(m.dir)?
     let r = open_reel(path, mut fonts, m)?
@@ -91,16 +92,18 @@ priv fn time_scene(given: str, from: u64, count: u64, ffmpeg: str) needs { Media
     std.sys.Stdio.write_out("$out, ${size / count} bytes of SVG\n")?
 }
 
-priv fn bench(args: Vec<str>) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError, SceneError } {
+/// Gives the exit status: 1 when `check` found frames that differ.
+priv fn bench(args: Vec<str>) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, GpuError, SceneError } {
     if args.len() < 3 || (args[0] == "frame" && args.len() < 4) || (args[0] == "export" && args.len() < 8) {
         fail SceneError { message: "frame FONT N OUT.png | time FONT COUNT | gputime FONT COUNT | check FONT COUNT\nexport FONT FRAMES DIR FFMPEG nvenc|x264 gpu|cpu JOBS" }
     }
-    if args[0] == "scene" { return time_scene(args[1], std.num.parse_u64(args[2]) ?? 0, if args.len() > 3 { std.num.parse_u64(args[3]) ?? 30 } else { 30 }, if args.len() > 4 { args[4].clone() } else { "ffmpeg" })? }
+    if args[0] == "scene" { time_scene(args[1], std.num.parse_u64(args[2]) ?? 0, if args.len() > 3 { std.num.parse_u64(args[3]) ?? 30 } else { 30 }, if args.len() > 4 { args[4].clone() } else { "ffmpeg" })?; return 0u8 }
     let font = Font.parse(std.sys.Fs.read(args[1])?)?
     let n = std.num.parse_u64(args[2]) ?? 0
-    if args[0] == "export" { return export_grid(move font, n, args[3], args[4], args[5] == "nvenc", args[6] == "gpu", std.num.parse_u64(args[7]) ?? 4)? }
+    if args[0] == "export" { export_grid(move font, n, args[3], args[4], args[5] == "nvenc", args[6] == "gpu", std.num.parse_u64(args[7]) ?? 4)?; return 0u8 }
     let p = Painter.new(W, H)?
     if args[0] == "check" {
+        let wrong = 0u8
         for f in 0..n {
             p.cull = true
             draw_grid(mut p, font, f * 7)
@@ -110,16 +113,17 @@ priv fn bench(args: Vec<str>) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys
             draw_grid(mut p, font, f * 7)
             p.flush()
             let same = fast == std.hash.wyhash(p.canvas.pixels.view_of(), 0u64)
+            if !same { wrong = 1u8 }
             std.sys.Stdio.write_out("frame ${f * 7} same bytes: $same\n")?
         }
-        return
+        return wrong
     }
     if args[0] == "frame" {
         draw_grid(mut p, font, n)
         p.flush()
         let s = svg.canvas_into_surface(move p.canvas)
         std.sys.Fs.write(args[3], image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels })?)?
-        return
+        return 0u8
     }
     let yuv = Vec.filled<u8>(yuv420_len(W, H), 0u8)
     let card: u64 = if args[0] == "gputime" { gpu_open(W, H)? } else { 0 }
@@ -137,4 +141,5 @@ priv fn bench(args: Vec<str>) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys
     if args.len() > 3 { std.sys.Fs.write(args[3], yuv)? }
     let k = n.to_f64()
     std.sys.Stdio.write_out("draw ${draw / k} ms/frame, convert ${convert / k} ms/frame\n")?
+    0u8
 }

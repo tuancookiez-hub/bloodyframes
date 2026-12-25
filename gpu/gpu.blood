@@ -1,5 +1,6 @@
-/// Draws a recorded frame on an NVIDIA card. Blood decides what is visible and sorts it into tiles;
-/// the card colours the pixels and converts them to the encoder's format.
+/// Draws a recorded frame on the graphics card. Blood decides what is visible and sorts it into tiles;
+/// the card colours the pixels and converts them to the encoder's format. It does not matter here whose card it is: gpu.c
+/// goes through CUDA on NVIDIA's and through Vulkan on all others.
 ///
 /// Every group becomes a sheet on the card, which the runs around it show like a picture. Work is only listed while a frame
 /// is gone through; it leaves in few pieces, and the one wait is for the finished frame.
@@ -8,8 +9,12 @@ namespace bloodyframes
 pub shareable extern service GpuSys {
     /// 1 when there is a card this program can draw on.
     priv fn there() -> i32 = "bf_gpu_there";
+    /// Who made it, as a number of the PCI bus.
+    priv fn brand() -> u32 = "bf_gpu_brand";
     priv fn open(w: u32, h: u32) -> u64 = "bf_gpu_open";
     priv fn close(id: u64) = "bf_gpu_close";
+    /// Gives back all that this program holds of the card, unless a worker is open.
+    priv fn rest() = "bf_gpu_rest";
     /// Gives up a frame.
     priv fn drop(id: u64) = "bf_gpu_drop";
     /// How many frames were given up, and how often the card had no memory left.
@@ -27,13 +32,15 @@ pub shareable extern service GpuSys {
     /// Pictures of the frame being drawn have numbers of their own.
     priv fn picture(id: u64, key: u64, table: u32, w: u32, h: u32, pixels: [u8]) -> i32 = "bf_gpu_picture";
     priv fn footage(id: u64, w: u32, h: u32, hd: u32, yuv: [u8]) -> i32 = "bf_gpu_footage";
+    /// The colours of a clip's frame that was decoded on the card.
+    priv fn fetch_picture(id: u64, number: i32, mut out: [u8]) -> i32 = "bf_gpu_clip_fetch";
     /// Runs filters on the sheet `source`, by the lists that paint/card_effect.blood makes. Gives a slot, or -1.
     priv fn filter(id: u64, source: i32, steps: [i32], data: [u32]) -> i32 = "bf_gpu_filter";
     priv fn pixels(id: u64, slot: i32, mut out: [u8]) -> i32 = "bf_gpu_pixels";
     priv fn yuv(id: u64, slot: i32, hd: u32, mut out: [u8]) -> i32 = "bf_gpu_yuv";
     priv fn again(id: u64, mut out: [u8]) -> i32 = "bf_gpu_again";
     /// The encoder on the card, see gpu_encode.c. Tickets stand for frames that lie there; 0 is none.
-    priv fn encoder_open(codec: u32, w: u32, h: u32, fps: u32, bitrate: u32, gop: u32, hd: u32, hands: u32) -> u64 = "bf_gpu_encoder_open";
+    priv fn encoder_open(codec: u32, w: u32, h: u32, fps: u32, bitrate: u32, quality: u32, gop: u32, hd: u32, hands: u32) -> u64 = "bf_gpu_encoder_open";
     priv fn encoder_close(id: u64) = "bf_gpu_encoder_close";
     priv fn encoder_places(id: u64) -> u32 = "bf_gpu_encoder_places";
     priv fn encoder_delay(id: u64) -> u32 = "bf_gpu_encoder_delay";
@@ -104,6 +111,7 @@ priv fn gpu_pixels(id: u64, mut p: Painter, mut out: [u8]) needs { GpuSys } fail
 
 /// Like `Painter.flush`, but drawn on the card: leaves the picture in `p.canvas`.
 pub fn gpu_flush(id: u64, mut p: Painter) needs { GpuSys } fails { GpuError } {
+    need_pixels(mut p)
     let pixels = std.mem.replace(mut p.canvas.pixels, [])
     let ok = true
     gpu_pixels(id, mut p, mut pixels.slice_mut(0, pixels.len())) catch { _ => { ok = false } }
@@ -112,6 +120,9 @@ pub fn gpu_flush(id: u64, mut p: Painter) needs { GpuSys } fails { GpuError } {
 }
 
 priv fn give_up(id: u64, mut p: Painter) needs { GpuSys } {
+    // Filtered layers were put aside for later frames before the card worked on them.
+    for k in p.card.kept { GpuSys.sheet_free(id, k.slot) }
+    p.card.kept.clear()
     GpuSys.drop(id)
     card_next(mut p.card)
 }

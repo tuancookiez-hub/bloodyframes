@@ -101,6 +101,9 @@ priv struct TextAsk {
     @std.Json(default: true) spacing: f64,
     @std.Json(rename: "wordSpacing", default: true) word_spacing: f64,
     stretch: f64 = 100.0,
+    /// As CSS writes them.
+    axes: str = "",
+    features: str = "",
     /// The room there is, for `fit` and `lines`.
     @std.Json(default: true) width: f64,
     marker: str = "…",
@@ -119,10 +122,24 @@ priv struct MetricsAnswer { ascent: f64, descent: f64, xHeight: f64, capHeight: 
 /// Opens the fonts it needs. `null` when there is no font or the question makes no sense.
 pub fn Fonts.answer(mut f: Fonts, ask: str) -> str needs { std.sys.Fs } {
     let q: TextAsk = std.json.decode<TextAsk>(ask) catch { std.json.Bad { .. } => { return "null" } }
+    f.prepare_text(asked_style(q), "${q.text}${q.marker}")
+    text_answer(f, q)
+}
+
+/// The same without opening anything. `None` when that would be needed.
+pub fn Fonts.answer_ready(f: Fonts, ask: str) -> Option<str> {
+    let q: TextAsk = std.json.decode<TextAsk>(ask) catch { std.json.Bad { .. } => { return .Some("null") } }
+    if f.ready_text(asked_style(q), "${q.text}${q.marker}") { .Some(text_answer(f, q)) } else { .None }
+}
+
+priv fn asked_style(q: TextAsk) -> TextStyle {
     let weight = if q.weight >= 1.0 && q.weight <= 1000.0 { q.weight.to_u64() } else { 400 }
-    let st = TextStyle { family: q.family.clone(), size: q.size, weight, italic: q.italic, spacing: q.spacing, word_spacing: q.word_spacing, stretch: q.stretch }
-    f.prepare_text(st, "${q.text}${q.marker}")
+    TextStyle { family: q.family.clone(), size: q.size, weight, italic: q.italic, spacing: q.spacing, word_spacing: q.word_spacing, stretch: q.stretch, axes: settings_of(q.axes), features: settings_of(q.features) }
+}
+
+priv fn text_answer(f: Fonts, q: TextAsk) -> str {
     if f.list.len() == 0 { return "null" }
+    let st = asked_style(q)
     match q.ask {
         "width" => std.json.encode(f.measure(st, q.text, q.whole))
         "fit" => std.json.encode(f.fit(st, q.text, q.width, q.marker, q.whole))

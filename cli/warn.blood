@@ -1,0 +1,35 @@
+/// Mistakes that do not stop a film: wrong names of tags, attributes, colours and fonts, and characters that no font has. `preview`
+/// and `render` tell them on standard error and go on.
+namespace bloodyframes
+
+priv const WARN_KINDS: str = " tag attribute color font character "
+/// So many moments are looked at besides the middle of each scene, and for so many milliseconds at most: a film should not wait.
+priv const WARN_MOMENTS: u64 = 12
+priv const WARN_MS: f64 = 100.0
+
+/// Tells what is wrong with the names in a film, but not again what is in `before`. Gives everything that is wrong now. `json`: each
+/// as a line of JSON, for a command whose progress is told in this way too.
+priv fn film_warnings(r: Reel, mut fonts: Fonts, m: Media, path: str, before: Vec<str>, json: bool = false) -> Vec<str> needs { SceneSys, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let (began, names): (f64, Checks) = (now_ms(), new_checks())
+    let (list, out): (Vec<Finding>, Vec<str>) = ([], [])
+    let frames = [std.num.min((s.start + s.end) / 2, r.info.frames - 1) for s in r.times.scenes]
+    for f in frames_across(0, r.info.frames, WARN_MOMENTS) { frames.push(f) }
+    for f in frames {
+        if now_ms() - began > WARN_MS { break }
+        // Whoever draws the film tells what stops it.
+        let doc: Option<str> = try scene_markup(r.id, f, mut fonts, m)
+        let .Some(d) = doc else { continue }
+        let tree: Option<Tree> = try Tree.of_frame(d)
+        let .Some(t) = tree else { continue }
+        check_values(t, d, m.dir, f, mut list)
+        check_names(mut names, t, d, fonts, f, mut list)
+    }
+    list.retain { x => WARN_KINDS.contains(" ${x.kind} ") }
+    check_places(mut list, r.files, path)
+    for x in list {
+        let line = if json { "{\"event\":\"warning\",${finding_json(x, r.times)[1..]}" } else { "warning: ${if x.line > 0 { "${x.file}, line ${x.line}" } else { moment_text(r.times, x.first) }}: ${x.text}" }
+        if !before.contains(line) { std.sys.Stdio.eprintln(line) }
+        out.push(line)
+    }
+    out
+}

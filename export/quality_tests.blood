@@ -1,0 +1,49 @@
+/// How good and how large films become, and what is read from the words of FFmpeg.
+namespace bloodyframes
+
+priv fn rates(codec: str, bitrate: str, crf: f64, options: Vec<str>) -> str {
+    std.text.join(rate_words(Export { width: 1920, height: 1080, fps: 30, first: 0, frames: 30, bitrate: bitrate.clone(), crf, options: options.clone() }, codec), " ")
+}
+
+test "every encoder gets a quality on its own scale, or a bitrate that suits the size" {
+    assert rates("libx264", "", -1.0, []) == "-crf 18"
+    assert rates("libvpx-vp9", "", 30.5, []) == "-b:v 0 -crf 30.5"
+    assert rates("h264_nvenc", "", -1.0, []) == "-rc vbr -b:v 0 -cq 19 -maxrate 20000000"
+    assert rates("h264_amf", "", -1.0, []) == "-b:v 8000000"
+    for codec in ["libx264", "h264_nvenc", "h264_amf", "mpeg4"] { assert rates(codec, "8M", -1.0, []) == "-b:v 8M" }
+    assert rates("prores_ks", "8M", 18.0, []) == "" && rates("librav1e", "", 20.0, []) == "-crf 20"
+    // What --set says about the size is not talked over. A limit goes well with a quality.
+    assert rates("libx264", "", -1.0, ["-qp", "5"]) == "" && rates("libx264", "", -1.0, ["-maxrate", "4M"]) == "-crf 18"
+    assert usual_bits(1920, 1080, 60) == 12000000 && usual_bits(3840, 2160, 30) == 32000000 && usual_bits(64, 64, 30) == 1000000
+}
+
+test "a pixel format that keeps less than the one asked for is noticed" {
+    for (asked, got) in [("yuv420p10le", "p010le"), ("yuv444p10le", "yuv444p16le"), ("yuv422p", "yuv444p"), ("yuv422p10le", "p210le"), ("yuv420p", "nv12")] { assert keeps_format(asked, got) }
+    for (asked, got) in [("yuv444p", "yuv420p"), ("yuv422p10le", "yuv422p"), ("yuva420p", "yuv420p"), ("yuv420p10le", "nv12")] { assert !keeps_format(asked, got) }
+}
+
+test "what FFmpeg chose is read from its words, and its complaints are made short" {
+    let t = trial_of("""
+        [info] Input #0, lavfi, from 'color=black':
+        [info]   Stream #0:0: Video: wrapped_avframe, rgba, 64x36, 30 fps
+        [info] Stream mapping:
+        [info]   Stream #0:0 -> #0:0 (wrapped_avframe (native) -> mpeg4 (native))
+        [info]   Stream #1:0 -> #0:1 (pcm_u8 (native) -> mp3 (libmp3lame))
+        [info] Output #0, avi, to 'try.avi':
+        [info]   Stream #0:0: Video: mpeg4 (FMP4 / 0x34504D46), yuv420p(tv, progressive), 64x36, q=2-31, 30 fps
+        """)
+    assert t.video == "mpeg4" && t.audio == "libmp3lame" && t.format == "yuv420p" && t.kind == "mpeg4"
+    assert complaint_in("[libx264 @ 01f] [error] Error setting preset/tune medium/no.\n[libx264 @ 01f] [info] Possible presets: fast\n[enc:libx264 @ 02a] [error] Error while opening encoder - maybe incorrect parameters") == "Error setting preset/tune medium/no."
+    assert complaint_in("[mp4 @ 01f] Could not find tag for codec prores\nConversion failed!") == "Could not find tag for codec prores"
+    // It only warns about a setting that the encoder does not have.
+    assert trial_of("[info]   Stream #0:0 -> #0:0 (wrapped_avframe (native) -> mpeg4 (native))\n[out#0/avi @ 01f] [warning] Codec AVOption tune (Set the tuning) has not been used for any stream. The most likely reason is").wrong == "mpeg4 has no setting \"tune\""
+    // Better its last words than none.
+    assert complaint_in("Conversion failed!\n") == "Conversion failed!"
+}
+
+test "an encoder with a slip in its name is found again" {
+    let list = " V..... = Video\n ------\n V....D libx264              H.264\n V....D libx265              H.265\n A....D aac                  AAC\n V....D libaom-av1           AV1\n"
+    let video = encoders_in(list, "V")
+    assert video == ["libx264", "libx265", "libaom-av1"] && encoders_in(list, "A") == ["aac"]
+    assert near_names("libx256", video) == ["libx265", "libx264"] && near_names("aom", video) == ["libaom-av1"] && near_names("theora", video).len() == 0
+}

@@ -50,7 +50,7 @@ test "a broken caption file is told with its line or its field" {
 priv fn words_told(t: CaptionTrack, width: f64, single: bool, at: f64) -> str {
     let look = CaptionLook { width, height: 94.0, family: "T", size: 10.0, weight: 600, italic: false, spacing: 0.0, line_height: 1.25, single }
     try {
-        let places = place_captions(t, "", look, { s => s.len().to_f64() * 10.0 })?
+        let places = place_captions(t, "", look, { s => .Some(s.len().to_f64() * 10.0) })? ?? []
         let out: Vec<str> = []
         for w in captions_at(t, "", places, look, captions_active(t, at), at, 13.0, 23.0)? { out.push("${w.text} ${w.state} ${w.progress} ${w.x} ${w.y} ${w.width}") }
         std.text.join(out, "|")

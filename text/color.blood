@@ -2,7 +2,7 @@
 namespace bloodyframes
 
 @derive(Copy, Eq)
-pub enum InkKind { Text, Flat, Linear, Radial }
+pub enum InkKind { Text, Flat, Linear, Radial, Picture }
 
 /// One layer of a coloured glyph, to be drawn over the ones before it.
 pub struct GlyphLayer {
@@ -20,6 +20,8 @@ pub struct GlyphLayer {
     pub fx: f64,
     pub fy: f64,
     pub fr: f64,
+    /// For `Picture`: the font and the glyph whose picture it is. `view` goes from its pixels to the drawing.
+    priv sticker: Option<(u64, u64)> = .None,
 }
 
 @derive(Copy)
@@ -29,9 +31,10 @@ pub struct InkStop { pub at: f64, pub color: svg.Rgba8 }
 pub fn Fonts.layers(f: Fonts, st: TextStyle, g: Glyph, x: f64, y: f64) -> Vec<GlyphLayer> {
     let out: Vec<GlyphLayer> = []
     let font: view Font = f.list[g.font]
+    if sticker_layer(font, st, g, x, y) is .Some(l) { out.push(l); return out }
     if font.at.colr == 0 || font.at.cpal == 0 { return out }
-    let k = st.size / font.units
-    let place = Place { xx: k, xy: 0.0, yx: 0.0, yy: -k, dx: x, dy: y }
+    let k = st.size * g.scale / font.units
+    let place = glyph_place(g, k, x, y)
     if !painted_layers(font, g.id, place, mut out) { flat_layers(font, g.id, place, mut out) }
     out
 }

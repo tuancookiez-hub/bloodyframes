@@ -1,0 +1,28 @@
+namespace bloodyframes
+
+test "small capitals are made of large ones when the font has none" {
+    let f = tiny_fonts(tiny_font("Tiny", 400, "AB_ab", [tiny_kern()]))?
+    let st = TextStyle { features: settings_of("'smcp'"), ..tiny_style("Tiny") }
+    let g = f.shape(st, "Ab_")
+    assert g.len() == 3 && g[0].id == 1 && g[1].id == 2 && g[2].id == 3
+    assert g[0].scale == 1.0 && g[1].scale == SMALL_CAPS && g[2].scale == 1.0 && f.width(st, "Ab_") == 27.0
+    assert f.width(TextStyle { features: settings_of("'smcp','c2sc'"), ..st.clone() }, "A_b") == 21.0
+    // Kerning pulls A and B together by 2, unless it is off.
+    assert f.width(tiny_style("Tiny"), "AB") == 18.0 && f.width(TextStyle { features: settings_of("'kern' 0"), ..st.clone() }, "AB") == 20.0
+}
+
+test "in a line that runs down Chinese stands and Latin lies" {
+    let f = tiny_fonts(tiny_font("Tiny", 400, "a\u{300C}\u{65E5}\u{FF01}", []))?
+    let st = TextStyle { flow: .Down, ..tiny_style("Tiny") }
+    // The bracket has no form of its own in this font, so it lies as Latin does.
+    let g = f.shape(st, "a\u{65E5}\u{FF01}\u{300C}")
+    assert [x.stands for x in g] == [false, true, true, false]
+    // The font is 1000 high, 800 of it above the baseline, and its letters are 1000 wide. The middle of a line is 300 above the baseline.
+    assert g[1].x == 10.0 + 8.0 && g[1].y == 5.0 - 3.0 && g[2].x == 28.0 && f.width(st, "a\u{65E5}\u{FF01}") == 30.0
+    assert f.shape(TextStyle { flow: .DownUpright, ..st.clone() }, "a")[0].stands && !f.shape(TextStyle { flow: .DownTurned, ..st.clone() }, "\u{65E5}")[0].stands
+    let path = svg.path_buf_new(8)
+    f.outline(st, g[1], g[1].x, g[1].y, mut path)
+    // The box is 5 wide and 7 high. Lying, it reaches 7 back from its top and 5 up from its left side.
+    let b = svg.path_bbox(path)
+    assert b.max_x == 18.0 && b.min_x == 11.0 && b.max_y == 2.0 && b.min_y == -3.0
+}

@@ -1,0 +1,207 @@
+/// Clips for the card. What needs no card is always checked, the rest only where there is one that decodes.
+namespace bloodyframes
+
+/// The packets that were found wrong, or are missing.
+priv fn lost_packets(path: str, i: ClipIndex) -> str needs { std.sys.Fs } {
+    let said: Option<str> = in_file<str>(path, { d =>
+        let .Some(map) = packet_map(d, i.packets) else { return .Some("not understood") }
+        let wrong = if map.track.codec == "h264" && map.track.head.len() < 20 { "no head;" } else { "" }
+        for n in 0..i.packets.len() {
+            let p = i.packets[n]
+            if std.compress.deflate.adler32_from(0u32, packet_part(d, map.at[n], map.at[n] + p.size)) != p.sum { wrong.push(" $n") }
+        }
+        .Some("$wrong${map.track.turn}")
+    })
+    said ?? "no file"
+}
+
+test "the packets of a film file are found where they are" {
+    provide { MediaSys, std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            let plain: Vec<str> = ["-f", "lavfi", "-i", "testsrc2=s=160x96:r=30:d=3", "-f", "lavfi", "-i", "sine=d=3", "-c:v", "libx264", "-g", "20", "-bf", "2", "-pix_fmt", "yuv420p"]
+            for name in ["a.mp4", "a.mov", "a.mkv"] {
+                let args = plain.clone()
+                args.push("$at/$name")
+                assert run_ffmpeg(args)
+                let i = m.clip(name)?
+                assert i.frames() == 90 && i.packets.len() == 90
+                assert lost_packets("$at/$name", i) == "0"
+            }
+            // Turned like the films of a phone, and cut without encoding: some packets come before the first frame.
+            for (degrees, turn) in [("90", "3"), ("180", "2"), ("270", "1")] {
+                assert run_ffmpeg(["-display_rotation", degrees.clone(), "-i", "$at/a.mp4", "-c", "copy", "$at/t$degrees.mp4"])
+                assert lost_packets("$at/t$degrees.mp4", m.clip("t$degrees.mp4")?) == turn
+            }
+            assert run_ffmpeg(["-ss", "0.95", "-i", "$at/a.mp4", "-c", "copy", "$at/cut.mp4"])
+            let cut = m.clip("cut.mp4")?
+            assert cut.frames() < cut.packets.len() && lost_packets("$at/cut.mp4", cut) == "0"
+            assert run_ffmpeg(["-i", "$at/a.mp4", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "$at/v.webm"])
+            assert lost_packets("$at/v.webm", m.clip("v.webm")?) == "0"
+            // FFmpeg turns, mirrors or finishes the frames of these after decoding, because the file or the stream says so.
+            assert run_ffmpeg(["-display_rotation", "180", "-i", "$at/a.mp4", "-c", "copy", "$at/t.mkv"])
+            assert run_ffmpeg(["-i", "$at/a.mp4", "-c", "copy", "-bsf:v", "h264_metadata=display_orientation=insert:rotate=180", "$at/s.mp4"])
+            assert run_ffmpeg(["-i", "$at/a.mp4", "-c:v", "libx264", "-x264-params", "intra-refresh=1:keyint=20", "$at/r.mp4"])
+            for name in ["t.mkv", "s.mp4", "r.mp4"] { assert lost_packets("$at/$name", m.clip(name)?) == "not understood" }
+            // Nothing here reads these. FFmpeg does.
+            assert run_ffmpeg(["-i", "$at/a.mp4", "-c", "copy", "-movflags", "+frag_keyframe+empty_moov", "$at/parts.mp4"])
+            assert lost_packets("$at/parts.mp4", m.clip("parts.mp4")?) == "not understood"
+            assert run_ffmpeg(["-i", "$at/a.mp4", "-c", "copy", "$at/a.ts"])
+            assert lost_packets("$at/a.ts", m.clip("a.ts")?) == "not understood"
+        }
+        // Lengths that lead out of the file, or nowhere.
+        let broken = std.bytes.of_str("\u{1}\u{1}\u{1}\u{1}moov\u{0}\u{0}\u{0}\u{0}trak")
+        let one: Vec<ClipPacket> = [ClipPacket { size: 4, sum: 1u32, key: true, time: .Some(0) }]
+        assert packet_map(broken.view_of(), one) is .None && packet_map(broken.view_of()[0..3], one) is .None
+        assert packet_map([0x1Au8, 0x45u8, 0xDFu8, 0xA3u8, 0x01u8, 0xFFu8, 0xFFu8], one) is .None
+    }
+}
+
+/// A clip of `count` frames, 30 a second.
+priv fn even_clip(count: u64) -> ClipIndex {
+    ClipIndex { path: "", width: 2, height: 2, seconds: count.to_f64() / 30.0, times: [n.to_i64() for n in 0..count], unit_num: 1, unit_den: 30, end: count.to_i64(), sample_rate: 0, channels: 0, matrix: "", decoder: "", opaque: true, seekable: true, plain: .None }
+}
+
+priv fn made_box(name: str, inside: Vec<u8>) -> Vec<u8> {
+    let out = box_numbers([inside.len() + 8])
+    for b in std.bytes.of_str(name) { out.push(b) }
+    for b in inside { out.push(b) }
+    out
+}
+
+/// Numbers of four bytes each, the highest first.
+priv fn box_numbers(numbers: Vec<u64>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in numbers { for k in 0u64..4 { out.push((n >> (24 - k * 8) & 255).to_u8()) } }
+    out
+}
+
+/// The head of an MP4 with one film track, whose tables of sizes and of chunks are given.
+priv fn film_with(sizes: Vec<u64>, chunks: (str, Vec<u64>)) -> Vec<u8> {
+    let upright: Vec<u64> = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000]
+    let entry = box_numbers([0 for _ in 0u64..19])
+    entry.push(0u8)
+    entry.push(0u8)
+    let kinds = box_numbers([0, 1])
+    for b in made_box("vp09", entry) { kinds.push(b) }
+    let tables: Vec<u8> = []
+    for t in [made_box("stsd", kinds), made_box("stsz", box_numbers(sizes)), made_box(chunks.0, box_numbers(chunks.1)), made_box("stsc", box_numbers([0, 1, 1, 3, 1]))] { for b in t { tables.push(b) } }
+    let kind = box_numbers([0, 0])
+    for b in std.bytes.of_str("vide") { kind.push(b) }
+    let media = made_box("hdlr", kind)
+    for b in made_box("minf", made_box("stbl", tables)) { media.push(b) }
+    let head = box_numbers([0 for _ in 0u64..10])
+    for b in box_numbers(upright) { head.push(b) }
+    let track = made_box("tkhd", head)
+    for b in made_box("mdia", media) { track.push(b) }
+    let about = box_numbers([0 for _ in 0u64..9])
+    for b in box_numbers(upright) { about.push(b) }
+    let film = made_box("mvhd", about)
+    for b in made_box("trak", track) { film.push(b) }
+    made_box("moov", film)
+}
+
+test "the tables of a broken film are not believed" {
+    let most: u64 = 0xFFFFFFFF
+    // Three packets of 5, 6 and 7 bytes, and three of 4.
+    let good = mp4_tracks(film_with([0, 0, 3, 5, 6, 7], ("stco", [0, 1, 40])).view_of())
+    assert good.len() == 1 && good[0].at == [40, 45, 51] && good[0].sizes == [5, 6, 7]
+    let even = mp4_tracks(film_with([0, 4, 3], ("co64", [0, 1, 0, 40])).view_of())
+    assert even.len() == 1 && even[0].at == [40, 44, 48] && even[0].sizes == [4, 4, 4]
+    // More packets than the file has bytes, or than the table has numbers.
+    assert mp4_tracks(film_with([0, 1, most], ("stco", [0, 1, 40])).view_of()).len() == 0
+    assert mp4_tracks(film_with([0, 0, most, 5, 6], ("stco", [0, 1, 40])).view_of()).len() == 0
+    // More chunks than there are, and one that lies beyond all numbers.
+    let few = mp4_tracks(film_with([0, 0, 6, 1, 1, 1, 1, 1, 1], ("stco", [0, most, 40])).view_of())
+    assert few.len() == 1 && few[0].at.len() == 3
+    let film = film_with([0, 0, 3, 5, 6, 7], ("co64", [0, 1, most, most]))
+    assert mp4_tracks(film.view_of())[0].at[0] >= film.len()
+}
+
+test "a decoder is told what the film shows next" {
+    let clip = even_clip(300)
+    let at = clip_asked("a.mp4#t=4.0")
+    // At its own speed: nine frames to each side, and two to read ahead.
+    let one = frames_around(clip, at, 120, 1.0 / 30.0)
+    assert one.low == 111 && one.high == 129 && one.ahead == 122 && one.soon.len() == 18
+    let fast = frames_around(clip, at, 120, 3.0 / 30.0)
+    assert fast.low == 93 && fast.high == 147 && fast.ahead == 126 && fast.soon.contains(123u32) && !fast.soon.contains(121u32)
+    let back = frames_around(clip, at, 120, -1.0 / 30.0)
+    assert back.low == 111 && back.high == 129 && back.ahead == 122
+    let still = frames_around(clip, at, 120, 0.0)
+    assert still.low == 120 && still.high == 120 && still.ahead == 120
+    // At both ends there is nothing more.
+    assert frames_around(clip, clip_asked("a.mp4#t=0.0"), 0, 1.0 / 30.0).low == 0
+    assert frames_around(clip, clip_asked("a.mp4#t=9.966667"), 299, 1.0 / 30.0).ahead == 299
+    // A loop that begins again: its start is told, but not read on to.
+    let round = frames_around(clip, clip_asked("a.mp4#t=9.966667&loop=1.0"), 299, 1.0 / 30.0)
+    assert round.ahead == 299 && round.low == 290 && round.soon.contains(30u32) && round.soon.contains(31u32)
+}
+
+priv fn clip_asked(name: str) -> ClipName { clip_name(name) ?? ClipName { file: "", second: 0.0, width: 0, loop_from: .None } }
+
+test "the pace of a clip is learnt from what is asked for" {
+    let fps = 30.0
+    let guess = ClipPace { index: 100, second: 2.0, step: 1.0 / fps, sure: false }
+    // Workers come in any order, and seconds have six digits.
+    let half = pace_after(guess, 103, 2.05, fps)
+    assert half.sure && half.step == 0.5 / fps && half.index == 100
+    assert pace_after(guess, 99, 1.976667, fps).step == 0.7 / fps
+    assert pace_after(guess, 101, 1.966667, fps).step == -1.0 / fps
+    assert pace_after(guess, 100, 2.0, fps).step == 1.0 / fps
+    // Measured from a new place after a while.
+    assert pace_after(half, 108, 2.133333, fps).index == 108
+    // Another clip of the same file is somewhere else.
+    assert pace_after(half, 104, 7.0, fps).step == half.step
+    assert pace_after(ClipPace { step: 0.0, ..half }, 104, 2.0, fps).step == 0.0
+}
+
+test "clips decoded on the card are those that FFmpeg decodes" {
+    provide { MediaSys, GpuSys, std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        let id = GpuSys.open(320u32, 180u32)
+        if id != 0 && have_ffmpeg() {
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            m.shown_at(30, 24)
+            let clips = Clips.shared()
+            defer clips.close()
+            assert run_ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=6,noise=alls=8:allf=t", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-x264-params", "open-gop=1:keyint=40", "-bf", "3", "$at/a.mp4"])
+            assert run_ffmpeg(["-display_rotation", "90", "-i", "$at/a.mp4", "-c", "copy", "$at/t.mp4"])
+            assert run_ffmpeg(["-i", "$at/a.mp4", "-pix_fmt", "yuv422p", "-c:v", "libx264", "$at/other.mp4"])
+            // In order, out of order, a jump, backwards, and two places at once.
+            let asked: Vec<(str, f64)> = [("a", 0.0), ("a", 0.1), ("a", 0.0333), ("a", 0.1333), ("a", 3.0), ("a", 2.9667), ("a", 2.9333), ("a", 0.2), ("t", 1.0), ("a", 5.9667), ("t", 1.0333), ("a", 0.2333)]
+            let there = false
+            for n in 0..asked.len() {
+                let name = "${asked[n].0}.mp4#t=${asked[n].1}"
+                let .Some(c) = clips.on_card(m, name, id, n)? else { continue }
+                there = true
+                let colors = Vec.filled<u8>(c.width * c.height * 4, 0u8)
+                assert GpuSys.fetch_picture(id, c.number, mut colors.slice_mut(0, colors.len())) == 0i32
+                let .Some(f) = clips.picture(m, name)? else { assert false; continue }
+                assert f.width == c.width && f.height == c.height && f.pixels == colors
+                GpuSys.drop(id)
+            }
+            // 4:2:2 is not for the card, nor is a clip past its end, one that FFmpeg makes smaller, or another picture.
+            for name in ["other.mp4#t=1", "a.mp4#t=7", "a.mp4#t=1&w=160", "a.png"] { assert clips.on_card(m, name, id, 20)? is .None }
+            if there { m.pool.with { mut all => assert all.card.reels.len() >= 2 } }
+            // A film that shows no clip for a while: the decoders give back their memory, and are there again when one comes.
+            rest_card(m, 50)
+            m.pool.with { mut all => assert !there || !all.card.reels.all { r => r.file == NOWHERE } }
+            rest_card(m, 200)
+            m.pool.with { mut all => assert all.card.reels.all { r => r.file == NOWHERE } }
+            assert !there || clips.on_card(m, "a.mp4#t=1", id, 201)? is .Some(_)
+            GpuSys.drop(id)
+            // When the card fails with a file, FFmpeg reads it from then on.
+            m.pool.with { mut all => all.lose_card(all.file_of(m, "a.mp4") ?? 0) }
+            assert clips.on_card(m, "a.mp4#t=1", id, 21)? is .None && clips.picture(m, "a.mp4#t=1")? is .Some(_)
+        }
+        if id != 0 { GpuSys.close(id) }
+    }
+}

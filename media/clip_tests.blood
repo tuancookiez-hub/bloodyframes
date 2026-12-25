@@ -18,6 +18,9 @@ priv fn run_ffmpeg(args: Vec<str>) -> bool needs { std.sys.Process } {
     out.is_some()
 }
 
+/// Deletes the folder of a test. On Windows a program that has just been stopped can still hold a file in it for a moment.
+priv fn let_go(move dir: std.r#test.TempDir) needs { std.sys.Fs } { dir.close() catch { std.sys.IoError { .. } => {} } }
+
 priv fn have_ffmpeg() -> bool needs { std.sys.Process, std.sys.Stdio } {
     if run_ffmpeg(["-version"]) { return true }
     std.sys.Stdio.eprintln("NOT CHECKED: ffmpeg is not on the PATH")
@@ -49,7 +52,7 @@ priv fn wrong_frames(m: Media, file: str, rate: f64, late: u64, order: Vec<u64>,
 test "every seek lands on the numbered frame, in every kind of file" {
     provide { MediaSys, std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer dir.close()?
+        defer let_go(move dir)
         let at = dir.path().clone()
         if have_ffmpeg() {
             let m = Media.open(at, "ffmpeg")
@@ -63,6 +66,9 @@ test "every seek lands on the numbered frame, in every kind of file" {
             assert make_numbered("$at/old.avi", "30", 150, ["-c:v", "mpeg4", "-bf", "2", "-q:v", "2"])
             // AVI cannot say that B-frames come late, so ffmpeg starts such a file one frame after 0.
             assert wrong_frames(m, "old.avi", 30.0, 1, order, 256)? == ""
+            // Its clock ticks once for each frame: there is no time between two of them.
+            assert make_numbered("$at/ticks.avi", "30", 150, ["-c:v", "mpeg4", "-q:v", "2"])
+            assert wrong_frames(m, "ticks.avi", 30.0, 0, order, 256)? == ""
             assert make_numbered("$at/cam.ts", "30", 150, ["-c:v", "libx264", "-g", "30", "-bf", "2", "-qp", "5"])
             assert wrong_frames(m, "cam.ts", 30.0, 0, order, 128)? == ""
         }
@@ -72,7 +78,7 @@ test "every seek lands on the numbered frame, in every kind of file" {
 test "a file cut without re-encoding starts at its cut" {
     provide { MediaSys, std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer dir.close()?
+        defer let_go(move dir)
         let at = dir.path().clone()
         if have_ffmpeg() {
             let m = Media.open(at, "ffmpeg")
@@ -92,6 +98,33 @@ test "a file cut without re-encoding starts at its cut" {
     }
 }
 
+test "a file that begins in the middle of a group of frames begins with the first one that can be decoded" {
+    provide { MediaSys, std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer let_go(move dir)
+        let at = dir.path().clone()
+        if have_ffmpeg() {
+            let m = Media.open(at, "ffmpeg")
+            defer m.close()
+            assert make_numbered("$at/b.mp4", "30", 150, ["-c:v", "libx264", "-g", "60", "-bf", "0", "-qp", "5"])
+            // Without its first 20 packets, so that 40 more lean on what is gone.
+            for name in ["late.mkv", "late.ts"] {
+                assert run_ffmpeg(["-i", "$at/b.mp4", "-c", "copy", "-copyinkf", "-bsf:v", "noise=drop='lt(n,20)'", "$at/$name"])
+                assert m.clip(name)?.frames() == 90
+                let clips = Clips.new()
+                defer clips.close()
+                // Half a frame early, because Matroska rounds to milliseconds.
+                for n in [60u64, 61, 62, 100, 99, 149, 60] {
+                    let .Some(f) = clips.picture(m, "$name#t=${((n - 20).to_f64() - 0.5) / 30.0}")? else { assert false; continue }
+                    assert frame_number(f.pixels, 256) == n
+                }
+                let .Some(first) = clips.picture(m, "$name#t=0")? else { assert false; return }
+                assert frame_number(first.pixels, 256) == 60
+            }
+        }
+    }
+}
+
 test "uneven frame rates, ends and loops follow the times in the file" {
     let c = ClipIndex { path: "", width: 2, height: 2, seconds: 0.5, times: [0, 100, 150, 400], unit_num: 1, unit_den: 1000, end: 500, sample_rate: 0, channels: 0, matrix: "", decoder: "", opaque: true, seekable: true, plain: .None }
     assert c.frame_at(0.0, .None) == .Some(0u64) && c.frame_at(0.1, .None) == .Some(1u64)
@@ -104,7 +137,7 @@ test "uneven frame rates, ends and loops follow the times in the file" {
 test "colours and transparency arrive as they were" {
     provide { MediaSys, std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer dir.close()?
+        defer let_go(move dir)
         let at = dir.path().clone()
         if have_ffmpeg() {
             let m = Media.open(at, "ffmpeg")
@@ -124,7 +157,7 @@ test "colours and transparency arrive as they were" {
 test "a sound keeps its place beside the picture" {
     provide { MediaSys, std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer dir.close()?
+        defer let_go(move dir)
         let at = dir.path().clone()
         if have_ffmpeg() {
             let m = Media.open(at, "ffmpeg")

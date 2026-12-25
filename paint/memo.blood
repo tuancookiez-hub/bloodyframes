@@ -1,0 +1,75 @@
+/// Outlines that frame after frame has in common: words once they are set, and the lines around shapes.
+namespace bloodyframes
+
+/// Stands for everything an outline depends on. Two that differ do not get the same 128 bits in practice.
+@derive(Copy, Eq, Hash)
+pub struct Print { a: u64 = 0x243F_6A88_85A3_08D3, b: u64 = 0x1319_8A2E_0370_7344 }
+
+@inline
+@overflow(wrap)
+pub fn Print.add(mut p: Print, n: u64) {
+    p.a = (p.a ^ n) * 0x9E37_79B9_7F4A_7C15
+    p.a ^= p.a >> 29
+    p.b = (p.b + n) * 0xC2B2_AE3D_27D4_EB4F
+    p.b ^= p.b >> 31
+}
+
+@inline
+pub fn Print.number(mut p: Print, x: f64) { p.add(std.f64.to_bits(x)) }
+
+pub fn Print.words(mut p: Print, s: str) {
+    let b: [u8] = s
+    p.add(b.len)
+    for c in b { p.add(c.to_u64()) }
+}
+
+pub fn Print.view(mut p: Print, v: svg.Transform) { for n in [v.a, v.b, v.c, v.d, v.e, v.f] { p.number(n) } }
+
+pub fn Print.path(mut p: Print, path: svg.PathBuf) {
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } => { p.add(1); p.number(x); p.number(y) }
+            .Line { x, y } => { p.add(2); p.number(x); p.number(y) }
+            .Quad { cx, cy, x, y } => { p.add(3); p.number(cx); p.number(cy); p.number(x); p.number(y) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { p.add(4); p.number(c1x); p.number(c1y); p.number(c2x); p.number(c2y); p.number(x); p.number(y) }
+            .Close => p.add(5)
+        }
+    }
+}
+
+/// What was worked out before, by the print of everything it depends on. New things go to `newer`. When that is full it becomes
+/// `older`, and what `older` still had is forgotten.
+pub struct Memo<T> { newer: Map<Print, MemoItem<T>>, older: Map<Print, MemoItem<T>>, size: u64, room: u64 }
+
+priv struct MemoItem<T> { it: T, size: u64 }
+
+/// `room` is the size of each half, in the units that `put` counts in.
+pub fn Memo.new<T: std.Storable>(room: u64) -> Memo<T> { Memo { newer: Map.new(), older: Map.new(), size: 0, room } }
+
+/// Takes something out. It is given back with `put` after use, which keeps it among the newer ones.
+pub fn Memo.take<T: std.Storable>(mut m: Memo<T>, key: Print) -> Option<T> {
+    let there = m.newer.remove(key)
+    if move there is .Some(k) { m.size -= k.size; let MemoItem { it, .. } = move k; return .Some(it) }
+    let old = m.older.remove(key)
+    if move old is .Some(k) { let MemoItem { it, .. } = move k; return .Some(it) }
+    .None
+}
+
+pub fn Memo.put<T: std.Storable>(mut m: Memo<T>, key: Print, move it: T, size: u64) {
+    m.size += size
+    m.newer.insert(key, MemoItem { it: move it, size })
+    if m.size > m.room { m.older = std.mem.replace(mut m.newer, Map.new()); m.size = 0 }
+}
+
+/// Outlines, and the coloured glyphs of a text.
+priv struct Outlines { paths: Vec<svg.PathBuf>, colored: Vec<ColoredPart> = [] }
+
+/// Steps of outlines that a painter keeps in each half of its memo, 56 bytes apiece.
+priv const OUTLINES_ROOM: u64 = 40000
+
+priv fn outlines_size(o: Outlines) -> u64 {
+    let n: u64 = 4
+    for p in o.paths { n += p.cmds.len() }
+    for c in o.colored { n += c.part.path.cmds.len() + 4 }
+    n
+}

@@ -1,0 +1,130 @@
+/// The text files that the page may show and change: the scene's own and those in its media folder. They are found only by
+/// their name in the listing of the two folders. No path is made from what the page sends.
+namespace bloodyframes
+
+/// `name` is what the page calls it: `scene.blood` for a file beside the scene, `media/voice.srt` for one in the media folder.
+@derive(Eq, Show)
+priv struct WebText { name: str, path: str }
+
+/// The kinds of files in a media folder that are text.
+priv const WEB_TEXT_KINDS: str = " vtt srt json txt csv tsv md glsl frag vert svg xml lrc "
+
+/// The largest text the page can change.
+priv const WEB_TEXT_LIMIT: u64 = 2 << 20
+
+/// How deep folders in the media folder are looked through, and how many files of it are listed.
+priv const WEB_DEEPEST: u64 = 6
+priv const WEB_MOST_FILES: u64 = 2000
+
+/// The name of a file in `dir` for every ordinary one in it and in its folders, such as `voice.srt` or `cuts/one.mp4`. Links are
+/// left out, and so is what the system hides.
+priv fn web_names_in(dir: str, before: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if out.len() >= WEB_MOST_FILES { return }
+        if e.hidden || e.name.starts_with(".") || e.name == "Thumbs.db" || e.name == "desktop.ini" { continue }
+        if e.kind is .File { out.push("$before${e.name}") }
+        if e.kind is .Dir && depth < WEB_DEEPEST { web_names_in("$dir/${e.name}", "$before${e.name}/", depth + 1, mut out) }
+    }
+}
+
+/// The ending of a file's name in small letters.
+priv fn web_ending(name: str) -> str {
+    let dot = name.rfind(".") ?? { return "" }
+    std.text.ascii_lower_str(name[dot + 1..name.len()].clone())
+}
+
+priv fn web_is_text(name: str) -> bool { WEB_TEXT_KINDS.contains(" ${web_ending(name)} ") }
+
+/// Every text of the film at `scene`: the scene file first, then those beside it, then the ones in its media folder.
+priv fn web_texts(scene: str) -> Vec<WebText> needs { std.sys.Fs } {
+    let folder = folder_of(scene)
+    let own = file_name(scene)
+    let names: Vec<str> = [own.clone()]
+    for path in scene_sources(folder) { if file_name(path) != own { names.push(file_name(path)) } }
+    let shelf: Vec<str> = []
+    web_names_in(media_of(scene), "", 0, mut shelf)
+    for n in shelf { if web_is_text(n) { names.push("media/$n") } }
+    [WebText { name: n.clone(), path: "$folder$n" } for n in names if web_really_in(folder, n)]
+}
+
+/// Whether the file `name` lies where its name says. A link would lead somewhere else, whether it is the file, a folder above it or
+/// the media folder itself.
+priv fn web_really_in(folder: str, name: str) -> bool needs { std.sys.Fs } {
+    let root = std.sys.Fs.resolve(if folder == "" { "." } else { folder }) ?? ""
+    let real = std.sys.Fs.resolve("$folder$name") ?? ""
+    if root == "" || real == "" { return false }
+    let (root_plain, real_plain) = (root.replace("\\", "/"), real.replace("\\", "/"))
+    real_plain == "${if root_plain.ends_with("/") { root_plain[0..root_plain.len() - 1].clone() } else { root_plain }}/$name"
+}
+
+/// The path of the text that the page calls `name`, or nothing when there is no such text.
+priv fn web_text_path(scene: str, name: str) -> str needs { std.sys.Fs } {
+    for t in web_texts(scene) { if t.name == name { return t.path.clone() } }
+    ""
+}
+
+/// What the page calls the file at `path`, or nothing when it is none of the film's.
+priv fn web_name_of(scene: str, path: str) -> str {
+    let (folder, plain) = (folder_of(scene), path.replace("\\", "/"))
+    if plain.starts_with(folder) { plain[folder.len()..plain.len()].clone() } else { "" }
+}
+
+/// Stands for exactly these bytes, to notice when somebody else has changed a file.
+priv fn web_version(d: [u8]) -> str {
+    let out = ""
+    out.push_hex_u64(std.hash.wyhash(d, 0), 16)
+    out
+}
+
+/// What is in a file, or nothing when it is larger than the page can show. Then it is not even read.
+priv fn web_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(path)?.len > WEB_TEXT_LIMIT { .None } else { .Some(std.sys.Fs.read(path)?) }
+}
+
+/// Text that the page can show, or nothing when `d` is something else.
+priv fn web_as_text(d: [u8]) -> Option<str> {
+    if d.len > WEB_TEXT_LIMIT || std.bytes.find_byte(d, 0, d.len, 0u8) < d.len { return .None }
+    let text: Option<str> = try std.text.from_utf8_slice(d)
+    text
+}
+
+/// `GET /text?name=`: a text and its version.
+priv fn web_read_text(scene: str, name: str) -> Answer needs { std.sys.Fs } {
+    let path = web_text_path(scene, name)
+    if path == "" { return say_text(404, "text/plain", "There is no such text in this film") }
+    let small = web_bytes(path) catch { _ => { return say_text(422, "text/plain", "$name could not be read") } }
+    let .Some(bytes) = small else { return say_text(422, "text/plain", "$name is larger than 2 MB") }
+    let .Some(text) = web_as_text(bytes) else { return say_text(422, "text/plain", "$name is not text in UTF-8") }
+    say_json(200, "{\"text\":${std.json.encode(text)},\"version\":\"${web_version(bytes)}\"}")
+}
+
+/// `POST /text?name=&base=`: writes `text` in the place of the version `base`. When the file has another one by now, nothing is
+/// written, and the answer is what it holds.
+priv fn web_write_text(scene: str, name: str, base: str, text: str) -> Answer needs { std.sys.Fs } {
+    let path = web_text_path(scene, name)
+    if path == "" { return say_text(404, "text/plain", "There is no such text in this film") }
+    let fresh = std.bytes.of_str(text)
+    if web_as_text(fresh) is .None { return say_text(422, "text/plain", "This is not text, or it is larger than 2 MB") }
+    let small = web_bytes(path) catch { _ => { return say_text(422, "text/plain", "$name could not be read") } }
+    let .Some(there) = small else { return say_text(422, "text/plain", "$name is larger than 2 MB") }
+    let (now, version) = (web_version(there), web_version(fresh))
+    if now != base && now != version {
+        let held = web_as_text(there) ?? ""
+        return say_json(409, "{\"text\":${std.json.encode(held)},\"version\":\"$now\"}")
+    }
+    if now != version { std.sys.Fs.write(path, fresh) catch { _ => { return say_text(422, "text/plain", "$name could not be written. Another program may be using it") } } }
+    say_json(200, "{\"version\":\"$version\"}")
+}
+
+/// The texts and their versions as JSON, for the news.
+priv fn web_texts_json(scene: str) -> str needs { std.sys.Fs } {
+    let out = "["
+    for t in web_texts(scene) {
+        let small: Option<Vec<u8>> = web_bytes(t.path) catch { _ => { continue } }
+        let .Some(bytes) = small else { continue }
+        out.push("${if out == "[" { "" } else { "," }}{\"name\":${std.json.encode(t.name)},\"version\":\"${web_version(bytes)}\"}")
+    }
+    out.push("]")
+    out
+}

@@ -31,7 +31,7 @@ README's [Install](https://github.com/tuancookiez-hub/bloodyframes#install) says
    The folder `.bloodyframes` that appears is what `bf` compiled. It can be deleted at any time.
 3. **Read [the reference](references/api.md),** first "The language in two minutes", then the parts you need. Do not guess names.
 4. **Write one scene, look at it, fix it,** then write the next. Compiling after a change takes a few seconds; looking again at the same scene takes none.
-5. **Tell the user to run** `bf preview my-film`. It follows every save.
+5. **Tell the user to run** `bf preview my-film`. It follows every save. Or start it yourself and read [their comments](#comments-from-the-preview).
 6. **Check** with the list below, then `bf render my-film film.mp4`.
 
 ```sh
@@ -41,6 +41,9 @@ bf strip my-film 0s..2s --count 12 --out sheet.png    # movement, on one sheet
 bf inspect my-film                             # mistakes
 bf render my-film film.mp4
 ```
+
+`bf new my-film --template story --size 1080x1920` starts with several scenes, captions and music instead.
+One scene, several films: `bf.option("title", "Take one")` in the scene, `--with title="Take two"` for any command.
 
 Open the pictures and look at them. A still shows whether a moment is right. A strip shows jumps, things that arrive late, and two things
 moving at once. In a film with scenes, `Intro@1.5s` is a moment of one and `Intro` is all of it.
@@ -91,16 +94,37 @@ More to copy from is in [`examples`](https://github.com/tuancookiez-hub/bloodyfr
   meet in a transition.
 - **Time from the sound.** Get word times from the voice file, and use the same numbers for the picture and the sound effects.
 - **Pixels are for shaders.** Draw shapes with SVG; textures, liquids and noise with a shader.
+- **Glass is one line.** `bf.Glass` for frosted panes and magnifiers; `uBackdrop` in a shader of your own for everything else that changes the picture below.
 
 ## Mistakes
 
 A message has the file, the line and mostly what to write instead. Mend the first one and run it again. The table "Traps" in the reference has
 the usual ones. If a picture is empty, `bf svg my-film 1.5s` shows what the scene wrote, and `bf.say("x is $x")` prints a value.
 
+## Comments from the preview
+
+The user can write on the film itself. A right click on the picture opens a field there, dragging with the right button draws first, with Shift a
+box, and Enter sends. To work from that:
+
+1. **Start the preview yourself,** in the background, with its output in a file or a pipe you can read while it runs:
+   `bf preview my-film --json > comments.jsonl` opens a window (Windows). With `--web` it is an editor in the browser, on every system, and its
+   address is the first line of standard error. Tell the user that a right click writes to you.
+2. **Read lines until the program ends.** Each line is one comment, printed the moment it was sent. No line means that nothing was said yet. When
+   the program ends, the user has closed the window.
+3. **Take the comments in the order they come.** `frame` counts from 0, and `scenes` names the scene and the frame within it. When there is an
+   `image_path`, open that picture first: it is the frame with what the user drew. With an empty `text`, the drawing is the comment.
+4. **Change the scene and save.** The open preview shows it; do not start it again. In the browser the user can change the scene's text too, so
+   read the file again before you write to it. Then look at the frame yourself: `bf still my-film 126 shot.png`.
+5. **Say what you did,** with the number in `id`. The user sees the same number.
+
+After a change of length, an older `frame` can show something else. Go by the scene and the picture then.
+[The reference](references/api.md#comments) lists the fields.
+
 ## Before calling it done
 
-`inspect` finds crashes, missing pictures, sounds and fonts, unknown colours, tags and attributes, wrong shaders, and text cut by the left or
-right edge. It says nothing about things on top of each other. `bf still NAME TIME out.png --ids` tells what elements are called, and
+`inspect` finds crashes, missing pictures, sounds, fonts and characters, unknown colours, tags and attributes, wrong shaders, text that an edge cuts or
+that never comes into the picture, and times when nothing is seen. `still` and `strip` tell the same of the frames they show.
+None of them says anything about things on top of each other. `bf still NAME TIME out.png --ids` tells what elements are called, and
 `--around ID --zoom 4` looks at one closely. In `bf onion NAME 1s..2s` the dots are evenly apart in time: close together is slow.
 
 - [ ] `bf inspect` reports 0 errors, and you know why for each warning.

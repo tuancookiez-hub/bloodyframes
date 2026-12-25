@@ -63,7 +63,7 @@ pub fn Album.drop_lent(mut a: Album) {
     let moved: Vec<u64> = []
     let i: u64 = 0
     for pic in move old {
-        if stays[i] { moved.push(NOWHERE); if a.spare.len() < 4 { a.spare.push(move pic.pixels) } } else { moved.push(a.list.len()); a.list.push(move pic); a.lent.push(false) }
+        if stays[i] { moved.push(NOWHERE); if a.spare.len() < 2 { a.spare.push(move pic.pixels) } } else { moved.push(a.list.len()); a.list.push(move pic); a.lent.push(false) }
         i += 1
     }
     let names: Map<str, u64> = Map.new()
@@ -137,7 +137,7 @@ priv fn is_drawing(d: [u8]) -> bool {
     std.bytes.find(head, 0, head.len, "<svg") < head.len || std.bytes.find(head, 0, head.len, "<?xml") < head.len
 }
 
-/// Decodes a picture file and keeps it as `name`. False when it is not a picture.
+/// Decodes a picture file, upright, and keeps it as `name`. False when it is not a picture.
 priv fn keep_file(mut p: Painter, name: str, data: Vec<u8>) -> bool {
     if is_drawing(data) {
         let text = std.text.from_utf8_slice(data) ?? { return false }
@@ -147,7 +147,7 @@ priv fn keep_file(mut p: Painter, name: str, data: Vec<u8>) -> bool {
             .None => { return false }
         }
     }
-    let got: Option<image.Image> = try image.decode(data, image.Caps { max_pixels: 100_000_000 })
+    let got: Option<image.Image> = try decoded_picture(data, 100_000_000)
     match move got {
         .Some(im) => { p.keep_picture(name, Picture.from_straight(im.w.to_u64(), im.h.to_u64(), move im.pixels)); true }
         .None => false,

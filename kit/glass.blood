@@ -1,0 +1,96 @@
+/// Glass: a shader that bends, blurs and lights the picture it lies on. It is made with `bf.Shader`, as yours can be.
+namespace bf
+
+/// A pane of glass on top of everything that is drawn before it. What stands on the glass comes after it:
+///
+///     ${bf.Glass { x: 200.0, y: 150.0, width: 640.0, height: 360.0 }.draw(f)}
+///     <text x="240" y="230">On the glass</text>
+///
+/// A magnifying glass is round, clear, and makes things larger: `radius: 150.0, blur: 0.0, zoom: 1.8` with a width and height of 300.
+pub struct Glass {
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    /// Left out, it is as large as the film.
+    pub width: f64 = -1.0,
+    pub height: f64 = -1.0,
+    /// Of the corners.
+    pub radius: f64 = 32.0,
+    /// How frosted it is. 0 is clear.
+    pub blur: f64 = 12.0,
+    /// How far from the edge the glass begins to get round, and so bends the picture. 0 is flat to the edge.
+    pub bevel: f64 = 28.0,
+    pub zoom: f64 = 1.0,
+    /// Lies over the picture as thickly as its alpha says.
+    pub tint: Color = Color { r: 255.0, g: 255.0, b: 255.0, a: 0.1 },
+    /// How much the edge shines.
+    pub shine: f64 = 1.0,
+    /// How dark its shadow is, 0 to 1.
+    pub shadow: f64 = 0.35,
+}
+
+pub fn Glass.draw(g: Glass, f: Frame) -> Svg needs { Renderer } {
+    let (w, h) = (if g.width == -1.0 { f.width.to_f64() } else { g.width }, if g.height == -1.0 { f.height.to_f64() } else { g.height })
+    for (what, n) in [("width", w), ("height", h), ("zoom", g.zoom)] { if !(n > 0.0) { return stopped<Svg>("The $what of the glass is $n, it must be a number above 0") } }
+    // The shadow needs room around the pane.
+    let around = if g.shadow > 0.0 { 64.0 } else { 1.0 }
+    // Only one that makes things smaller shows what is outside of it.
+    let reach = std.f64.max(0.0, (1.0 / g.zoom - 1.0) * std.f64.max(w, h) * 0.5) + 2.0
+    Shader { source: GLASS, x: g.x - around, y: g.y - around, width: w + around * 2.0, height: h + around * 2.0, reach }
+        .numbers("pane", [w, h])
+        .number("radius", std.f64.clamp(g.radius, 0.0, std.f64.min(w, h) * 0.5))
+        .number("bevel", std.f64.max(g.bevel, 0.01))
+        .number("zoom", g.zoom)
+        .color("tint", g.tint)
+        .number("shine", g.shine)
+        .number("shadow", g.shadow)
+        .input("frosted", BACKDROP, blur: g.blur)
+        .image(f)
+}
+
+priv const GLASS: str = """
+    uniform shader uBackdrop;
+    uniform shader frosted;
+    uniform float2 iResolution;
+    uniform float2 pane;
+    uniform float radius, bevel, zoom, shine, shadow;
+    uniform half4 tint;
+
+    // How far p is from the edge of the pane, less than 0 inside.
+    float edge(float2 p) {
+        float2 q = abs(p) - pane * 0.5 + radius;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    }
+
+    half4 main(float2 at) {
+        float2 middle = iResolution * 0.5, p = at - middle;
+        float d = edge(p);
+        half4 dark = half4(0.0, 0.0, 0.0, shadow * pow(1.0 - smoothstep(-30.0, 48.0, edge(p - float2(0.0, 14.0))), 1.5));
+        float cover = saturate(0.5 - d / length(dFdx(at)));
+        if (cover == 0.0) return dark;
+
+        // The way to the nearest edge, and how round the glass is here: 0 where it is flat, 1 at the edge.
+        float2 way = float2(edge(p + float2(0.5, 0.0)) - edge(p - float2(0.5, 0.0)), edge(p + float2(0.0, 0.5)) - edge(p - float2(0.0, 0.5)));
+        way /= max(length(way), 0.0001);
+        float curve = saturate(1.0 + d / bevel);
+        float2 bend = way * bevel * (1.0 - sqrt(1.0 - curve * curve));
+
+        // Red is bent less than blue. The edge is polished, the rest is frosted.
+        half4 color = half4(0.0);
+        for (int i = 0; i < 3; i++) {
+            float2 from = middle + p / zoom - bend * (0.94 + 0.06 * float(i));
+            half4 c = mix(frosted.eval(from), uBackdrop.eval(from), 0.7 * curve * curve);
+            color[i] = c[i];
+            color.a = max(color.a, c.a);
+        }
+        color.rgb = mix(half3(dot(color.rgb, half3(0.21, 0.72, 0.07))), color.rgb, 1.2);
+        color = color * (1.0 - tint.a) + half4(tint.rgb * tint.a, tint.a);
+
+        // Light from the upper left. It leaves again at the lower right.
+        float side = dot(way, float2(-0.6, -0.8));
+        float line = smoothstep(-2.6, -0.8, d) * (0.18 + 0.82 * side * side);
+        float glow = curve * curve * curve * (0.22 * max(side, 0.0) + 0.1 * max(-side, 0.0));
+        float light = shine * (0.75 * line + glow);
+        color = color * (1.0 - light) + half4(light);
+        return color * cover + dark * (1.0 - cover);
+    }
+    """

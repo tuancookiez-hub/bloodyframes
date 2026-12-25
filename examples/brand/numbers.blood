@@ -1,14 +1,14 @@
-/// Every measured number the pictures show. The table under "Speed" in README.md has the same ones: change both, then draw the
-/// pictures again with make_assets.py. Seconds, the middle of seven runs.
+/// Every measured number the pictures show. The table in README.md has the same ones: change both, then draw the
+/// pictures again with make_assets.py. The middle of three runs.
 namespace numbers
 
 @derive(Copy)
-pub struct Race { pub ours: f64, pub theirs: f64 }
+pub struct Use { pub ours: f64, pub fframes: f64, pub hyper: f64 }
 
-/// An ordinary film of 28 seconds, encoded on the card.
-pub const GPU: Race = Race { ours: 2.9, theirs: 7.2 }
-/// The same film, encoded with x264.
-pub const PROCESSOR: Race = Race { ours: 8.4, theirs: 11.3 }
+/// Processor time in seconds, all cores added up, for an ordinary film of 28 seconds made on the graphics card.
+pub const WORK: Use = Use { ours: 4.5, fframes: 7.4, hyper: 154.0 }
+/// The most memory of all its processes together, in gigabytes.
+pub const MEMORY: Use = Use { ours: 1.1, fframes: 2.8, hyper: 3.3 }
 
 /// Whether `a` is clearly less than `b`: a few percent is a tie on a busy PC.
 pub fn clearly(a: f64, b: f64) -> bool { a * 1.15 < b }
@@ -19,4 +19,4 @@ pub const REDRAW: f64 = 2.0
 /// Without a decimal when there is none: "2 s", "1.4 s".
 pub fn about(n: f64) -> str { if n == n.floor() { "${n.to_u64()} s" } else { seconds(n) } }
 
-pub fn seconds(n: f64) -> str { "${std.text.fmt_f64_fixed(n, 1)} s" }
+pub fn seconds(n: f64) -> str { "${std.text.fmt_f64_fixed(n, if n >= 20.0 { 0 } else { 1 })} s" }

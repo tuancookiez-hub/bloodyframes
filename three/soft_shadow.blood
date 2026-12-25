@@ -1,0 +1,237 @@
+/// Shadows without a graphics card: how far a light sees in every direction, and soft comparisons with that. Follows `shadow_view` in
+/// three.c and `lit` in three_shaders.h.
+namespace bloodyframes
+
+/// What a light sees. `row` gives the place in its map for a place relative to the camera; a row of the map has 8 points more than are
+/// seen, so that eight can be read at once anywhere. `low` and `high` are the nearest and farthest things in blocks of 8 by 8 points, and
+/// have 8 blocks more in a row.
+priv struct SoftShadow { way: [f32; 3], row: [[f32; 4]; 3], size: u64, texel: f32, bias: f32, soft: f32, strength: f32, map: Vec<f32>, low: Vec<f32>, high: Vec<f32> }
+
+/// The map stays still while the box moves, so that the edges of shadows do not crawl: it grows in small steps and lies on whole points.
+priv fn soft_shadow_view(c: SoftCaster, all: SoftBox, camera: V3) -> SoftShadow {
+    let b = if c.own { c.box } else { all }
+    let side = v3_unit(v3_cross(c.way, if c.way.y.abs() > 0.99 { v3(0.0, 0.0, 1.0) } else { v3(0.0, 1.0, 0.0) }), v3(1.0, 0.0, 0.0))
+    let axes: [V3; 3] = [side, v3_cross(side, c.way), c.way]
+    let (low, high): ([f64; 3], [f64; 3]) = ([0.0f64; 3], [0.0f64; 3])
+    for a in 0u64..3 {
+        for (k, p, q) in [(axes[a].x, b.low.x, b.high.x), (axes[a].y, b.low.y, b.high.y), (axes[a].z, b.low.z, b.high.z)] { low[a] += std.f64.min(k * p, k * q); high[a] += std.f64.max(k * p, k * q) }
+    }
+    let d = v3_sub(b.high, b.low)
+    let radius = std.f64.max(std.f64.sqrt(v3_dot(d, d)) * 0.5, 1e-3)
+    let wide = std.f64.max(high[0] - low[0], high[1] - low[1])
+    let pad = wide * 0.02 + 1e-3
+    let step = std.f64.exp2(std.f64.log2(std.f64.max(wide + pad * 2.0, 1e-6)).floor()) / 64.0
+    let extent = ((wide + pad * 2.0) / step).ceil() * step
+    let texel = extent / c.size.to_f64()
+    let left = (((low[0] + high[0]) * 0.5 - extent * 0.5) / texel).floor() * texel
+    let bottom = (((low[1] + high[1]) * 0.5 - extent * 0.5) / texel).floor() * texel
+    let part = extent / 16.0
+    let (near, far) = (((low[2] - radius * 4.0) / part).floor() * part, ((high[2] + pad) / part).ceil() * part)
+    let row: [[f32; 4]; 3] = [[0.0f32; 4]; 3]
+    let size = c.size.to_f64()
+    for (i, k, from) in [(0u64, size / extent, left), (1, size / extent, bottom), (2, 1.0 / (far - near), near)] {
+        let a = v3_times(axes[i], k)
+        row[i] = [a.x.to_f32(), a.y.to_f32(), a.z.to_f32(), (v3_dot(a, camera) - from * k).to_f32()]
+    }
+    SoftShadow { way: soft_of(c.way), row, size: c.size.to_u64(), texel: texel.to_f32(), bias: c.bias * (texel / (far - near)).to_f32(), soft: c.soft, strength: c.strength, map: [], low: [], high: [] }
+}
+
+/// Draws what throws shadows into the map.
+priv fn soft_shadow(scene: SoftScene, now: SoftMoment, spec: [u8], moved: Vec<Vec<u8>>, c: SoftCaster) -> SoftShadow {
+    let all = soft_nowhere()
+    for m in now.meshes { if m.cast && !m.blended && soft_is_box(m.box) { all = soft_stretch(soft_stretch(all, m.box.low), m.box.high) } }
+    if !soft_is_box(all) { all = SoftBox { low: v3(-1.0, -1.0, -1.0), high: v3(1.0, 1.0, 1.0) } }
+    let s = soft_shadow_view(c, all, now.camera)
+    let wide = s.size + 8
+    let map = Vec.filled<f32>(wide * s.size, 1.0f32)
+    let whole = map.len()
+    for i in 0..now.meshes.len() {
+        let m = now.meshes[i]
+        if !m.cast || m.blended { continue }
+        let body = scene.shapes[m.shape]
+        let (b, at): ([u8], u64) = if moved[i].len() > 0 { (moved[i].view_of(), 0) } else { (body.b, SHAPE_AT) }
+        let outer = Pose { at: v3_sub(m.pose.at, now.camera), ..m.pose }
+        let (n, from): (u64, u64) = if m.copies >= 0 { scene.copies[m.copies.to_u64()] } else { (1, 0) }
+        let points = Vec.filled<u8>(body.points * 16, 0u8)
+        let room = points.len()
+        for k in 0..n {
+            let place = if m.copies >= 0 { pose_in(outer, soft_pose(spec, from + k * 60)) } else { outer }
+            soft_shadow_points(mut points.slice_mut(0, room), body.points, b, at, s, place)
+            for t in 0..body.corners / 3 {
+                let index = body.index + t * 12
+                soft_shadow_face(mut map.slice_mut(0, whole), s.size, points.view_of(), soft_whole(body.b, index) * 16, soft_whole(body.b, index + 4) * 16, soft_whole(body.b, index + 8) * 16)
+            }
+        }
+    }
+    let blocks = (s.size + 7) / 8 + 8
+    let (low, high) = (Vec.filled<f32>(blocks * blocks, 1.0f32), Vec.filled<f32>(blocks * blocks, 1.0f32))
+    let many = low.len()
+    soft_shadow_blocks(mut low.slice_mut(0, many), mut high.slice_mut(0, many), map.view_of(), s.size, blocks)
+    SoftShadow { map: move map, low: move low, high: move high, ..s }
+}
+
+priv fn soft_shadow_points(mut out: [u8], n: u64, b: [u8], at: u64, s: SoftShadow, place: Pose) {
+    let (x, y, z, t) = (soft_row_way(s, place.x, 0.0), soft_row_way(s, place.y, 0.0), soft_row_way(s, place.z, 0.0), soft_row_way(s, place.at, 1.0))
+    for i in 0..n { std.simd.f32x4.store(soft_placed(x, y, z, t, std.simd.f32x4.load(b, at + i * 12)), mut out, i * 16) }
+}
+priv fn soft_row_way(s: SoftShadow, p: V3, whole: f64) -> simd<f32, 4> {
+    let out: [f64; 3] = [0.0f64; 3]
+    for i in 0u64..3 { let r = s.row[i]; out[i] = r[0].to_f64() * p.x + r[1].to_f64() * p.y + r[2].to_f64() * p.z + r[3].to_f64() * whole }
+    soft_four(v3(out[0], out[1], out[2]), 0.0)
+}
+
+/// One triangle: the nearest depth in every point whose middle it covers.
+@inline @overflow(wrap) priv fn soft_shadow_face(mut map: [f32], size: u64, p: [u8], a: u64, b: u64, c: u64) {
+    let (x0, y0, x1, y1, x2, y2) = (soft_real(p, a), soft_real(p, a + 4), soft_real(p, b), soft_real(p, b + 4), soft_real(p, c), soft_real(p, c + 4))
+    let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    if !(area != 0.0f32) { return }
+    let (left, right) = soft_range(std.f32.min(x0, std.f32.min(x1, x2)), std.f32.max(x0, std.f32.max(x1, x2)), 1, size)
+    let (low, high) = soft_range(std.f32.min(y0, std.f32.min(y1, y2)), std.f32.max(y0, std.f32.max(y1, y2)), 1, size)
+    if left > right || low > high { return }
+    let k = 1.0f32 / area
+    let (z0, z1, z2) = (soft_real(p, a + 8), soft_real(p, b + 8), soft_real(p, c + 8))
+    // Shares of the second and the third point, as planes over the map, and what they add to the depth of the first.
+    let (bx, by, cx, cy) = ((y2 - y0) * k, (x0 - x2) * k, (y0 - y1) * k, (x1 - x0) * k)
+    // A little beyond the edges, so that no point is left out between two triangles.
+    let (less, more) = (v8(-1e-5f32), v8(1.00001f32))
+    let steps = std.simd.f32x8.from_array([0.5f32, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]) + v8(left.to_f32() - x0)
+    let (near, far) = (v8(std.f32.max(std.f32.min(z0, std.f32.min(z1, z2)), 0.0f32)), v8(std.f32.min(std.f32.max(z0, std.f32.max(z1, z2)), 1.0f32)))
+    let row = low.to_u64() * (size + 8) + left.to_u64()
+    for y in low..=high {
+        let up = y.to_f32() + 0.5f32 - y0
+        let x = steps
+        for n in 0..((right - left).to_u64() / 8 + 1) {
+            let s = v8_mad(x, v8(bx), v8(up * by))
+            let t = v8_mad(x, v8(cx), v8(up * cy))
+            let there = (s >= less) & (t >= less) & (s + t <= more)
+            if there.any() {
+                let was = std.simd.f32x8.load_slice(map, row + n * 8)
+                // Between the depths of the corners, also where a thin triangle makes the shares inexact.
+                let z = v8_max(v8_min(v8(z0) + s * v8(z1 - z0) + t * v8(z2 - z0), far), near)
+                std.simd.f32x8.store_slice(v8_pick(there & (z < was), z, was), mut map, row + n * 8)
+            }
+            x = x + v8(8.0f32)
+        }
+        row += size + 8
+    }
+}
+
+/// The nearest and farthest depth in blocks of 8 by 8 points.
+priv fn soft_shadow_blocks(mut low: [f32], mut high: [f32], map: [f32], size: u64, blocks: u64) {
+    for by in 0..blocks - 8 {
+        for bx in 0..blocks - 8 {
+            let (l, h) = (v8(1.0f32), v8(0.0f32))
+            for y in by * 8..std.num.min<u64>(by * 8 + 8, size) { let v = std.simd.f32x8.load_slice(map, y * (size + 8) + bx * 8); l = v8_min(l, v); h = v8_max(h, v) }
+            low[by * blocks + bx] = std.simd.f32x8.reduce_min(l)
+            high[by * blocks + bx] = std.simd.f32x8.reduce_max(h)
+        }
+    }
+}
+
+/// How much of the light reaches eight places, whose surface has the normal `n`, `nl` of it towards the light. The place moves out along
+/// the normal, further for softer shadows and flatter light, so that no surface shades itself.
+@inline(never) priv fn soft_lit(s: SoftShadow, rel: Three8, n: Three8, nl: simd<f32, 8>) -> simd<f32, 8> {
+    let (zero, one, half) = (v8(0.0f32), v8(1.0f32), v8(0.5f32))
+    let out = v8(s.texel) * v8_mad(v8(1.42f32 * (s.soft + 0.5f32)), v8_root(one - v8_min(nl * nl, one)), one)
+    let p = v8_add(rel, v8_times(n, out))
+    let (a, b, c) = (s.row[0], s.row[1], s.row[2])
+    let x = v8_dot(p, v8_three(a[0], a[1], a[2])) + v8(a[3] - 0.5f32)
+    let y = v8_dot(p, v8_three(b[0], b[1], b[2])) + v8(b[3] - 0.5f32)
+    // The map ends behind the last thing that throws a shadow, and the shadow goes on.
+    let z = v8_min(v8_dot(p, v8_three(c[0], c[1], c[2])) + v8(c[3]), one)
+    let end = v8(s.size.to_f32() - 0.5f32)
+    let there = (nl > zero) & (x > zero - half) & (x < end) & (y > zero - half) & (y < end)
+    if !there.any() { return one }
+    let depth = z - v8(s.bias)
+    let shade = soft_same(s, there, x, y, depth)
+    if shade >= 0.0f32 { return v8_pick(there, v8(1.0f32 - s.strength * shade), one) }
+    let (xs, ys, zs, on) = (std.simd.f32x8.to_array(x), std.simd.f32x8.to_array(y), std.simd.f32x8.to_array(depth), there.bitmask())
+    let out: [f32; 8] = [1.0f32; 8]
+    for i in 0u64..8 { if on & (1u32 << i.to_u32()) != 0u32 { out[i] = 1.0f32 - s.strength * (1.0f32 - soft_share(s, xs[i], ys[i], zs[i])) } }
+    std.simd.f32x8.from_array(out)
+}
+
+/// 0 when all places in `there` are in the light, 1 when all are in the shadow, told by the blocks around them, or -1 when they have to be
+/// looked at one by one.
+@inline(always) @overflow(wrap) priv fn soft_same(s: SoftShadow, there: simd<bool, 8>, x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8>) -> f32 {
+    let (far, last) = (v8(1e9f32), (s.size - 1).to_f32())
+    let (left, right) = (std.simd.f32x8.reduce_min(v8_pick(there, x, far)) - s.soft, std.simd.f32x8.reduce_max(v8_pick(there, x, v8(-1e9f32))) + s.soft + 1.0f32)
+    let (low, high) = (std.simd.f32x8.reduce_min(v8_pick(there, y, far)) - s.soft, std.simd.f32x8.reduce_max(v8_pick(there, y, v8(-1e9f32))) + s.soft + 1.0f32)
+    let (i, j) = (std.f32.clamp(left, 0.0f32, last).to_u64() >> 3u32, std.f32.clamp(low, 0.0f32, last).to_u64() >> 3u32)
+    let (columns, rows) = ((std.f32.clamp(right, 0.0f32, last).to_u64() >> 3u32) - i, (std.f32.clamp(high, 0.0f32, last).to_u64() >> 3u32) - j)
+    if columns >= 8 || rows >= 8 { return -1.0f32 }
+    let (inside, blocks) = (soft_steps() <= v8(columns.to_f32()), (s.size + 7) / 8 + 8)
+    let (nearest, farthest) = (v8(1.0f32), v8(0.0f32))
+    for r in j..=j + rows {
+        nearest = v8_min(nearest, v8_pick(inside, std.simd.f32x8.load_slice(s.low, r * blocks + i), v8(1.0f32)))
+        farthest = v8_max(farthest, v8_pick(inside, std.simd.f32x8.load_slice(s.high, r * blocks + i), v8(0.0f32)))
+    }
+    if std.simd.f32x8.reduce_max(v8_pick(there, z, v8(-1e9f32))) <= std.simd.f32x8.reduce_min(nearest) { return 0.0f32 }
+    if std.simd.f32x8.reduce_min(v8_pick(there, z, far)) > std.simd.f32x8.reduce_max(farthest) { return 1.0f32 }
+    -1.0f32
+}
+
+/// The mean of 4 by 4 soft comparisons around a place of the map, `soft` points to every side.
+@inline @overflow(wrap) priv fn soft_share(s: SoftShadow, x: f32, y: f32, z: f32) -> f32 {
+    let (left, low) = ((x - s.soft).floor(), (y - s.soft).floor())
+    let last = (s.size - 1).to_f32()
+    // As many points as the comparisons touch, but for the first.
+    let reach = (s.soft + s.soft).ceil() + 1.0f32
+    if left < 0.0f32 || low < 0.0f32 || left + reach > last || low + reach > last { return soft_share_wide(s, x, y, z) }
+    let (i, j, n) = (left.to_u64(), low.to_u64(), reach.to_u64())
+    // Nothing near is nearer to the light, or everything is.
+    let (nearest, farthest) = (v8(1.0f32), v8(0.0f32))
+    let blocks = (s.size + 7) / 8 + 8
+    let columns = ((i + n) >> 3u32) - (i >> 3u32)
+    if columns < 8 {
+        let inside = soft_steps() <= v8(columns.to_f32())
+        for r in j >> 3u32..=(j + n) >> 3u32 {
+            nearest = v8_min(nearest, v8_pick(inside, std.simd.f32x8.load_slice(s.low, r * blocks + (i >> 3u32)), v8(1.0f32)))
+            farthest = v8_max(farthest, v8_pick(inside, std.simd.f32x8.load_slice(s.high, r * blocks + (i >> 3u32)), v8(0.0f32)))
+        }
+        if (v8(z) <= nearest).all() { return 1.0f32 }
+        if (v8(z) > farthest).all() { return 0.0f32 }
+    }
+    let wide = s.size + 8
+    let (sum, at) = (v8(0.0f32), j * wide + i)
+    if n < 8 {
+        let (across, up) = (soft_weights(x - left, s.soft), std.simd.f32x8.to_array(soft_weights(y - low, s.soft)))
+        for k in 0..=n { sum = v8_mad(v8_pick(std.simd.f32x8.load_slice(s.map, at + k * wide) >= v8(z), across, v8(0.0f32)), v8(up[k]), sum) }
+        return std.simd.f32x8.reduce_add(sum)
+    }
+    if n >= 16 || i + 16 > s.size { return soft_share_wide(s, x, y, z) }
+    let (a, b) = (soft_weights(x - left, s.soft), soft_weights(x - left - 8.0f32, s.soft))
+    let up: [[f32; 8]; 2] = [std.simd.f32x8.to_array(soft_weights(y - low, s.soft)), std.simd.f32x8.to_array(soft_weights(y - low - 8.0f32, s.soft))]
+    for k in 0..=n {
+        let share = up[k >> 3u32][k & 7]
+        // Between the comparisons there are rows that do not count.
+        if share == 0.0f32 { continue }
+        let row = v8_pick(std.simd.f32x8.load_slice(s.map, at + k * wide) >= v8(z), a, v8(0.0f32)) + v8_pick(std.simd.f32x8.load_slice(s.map, at + k * wide + 8) >= v8(z), b, v8(0.0f32))
+        sum = v8_mad(row, v8(share), sum)
+    }
+    std.simd.f32x8.reduce_add(sum)
+}
+/// How much each of eight points in a row counts, when four soft comparisons lie evenly from `at - soft` to `at + soft`.
+@inline(always) priv fn soft_weights(at: f32, soft: f32) -> simd<f32, 8> {
+    let place = soft_steps() - v8(at)
+    let sum = v8(0.0f32)
+    for k in 0u64..4 { sum = sum + v8_max(v8(1.0f32) - v8_abs(place - v8((k.to_f32() - 1.5f32) / 1.5f32 * soft)), v8(0.0f32)) }
+    sum * v8(0.25f32)
+}
+/// The same one by one, for the softest shadows and at the edge of the map.
+@inline(never) @overflow(wrap) priv fn soft_share_wide(s: SoftShadow, x: f32, y: f32, z: f32) -> f32 {
+    let (sum, wide, last) = (0.0f32, s.size + 8, (s.size - 1).to_f32())
+    for i in 0u64..4 {
+        let v = std.f32.clamp(y + (i.to_f32() - 1.5f32) / 1.5f32 * s.soft, 0.0f32, last)
+        let (row, fy) = (v.floor().to_u64(), v - v.floor())
+        for k in 0u64..4 {
+            let u = std.f32.clamp(x + (k.to_f32() - 1.5f32) / 1.5f32 * s.soft, 0.0f32, last)
+            let (at, fx) = (row * wide + u.floor().to_u64(), u - u.floor())
+            // The point beyond the last one has no share, and there is room for it to the right, but not above.
+            let up = if row + 1 < s.size { at + wide } else { at }
+            let (a, b) = (if s.map[at] >= z { 1.0f32 - fx } else { 0.0f32 } + (if s.map[at + 1] >= z { fx } else { 0.0f32 }), if s.map[up] >= z { 1.0f32 - fx } else { 0.0f32 } + (if s.map[up + 1] >= z { fx } else { 0.0f32 }))
+            sum += a + (b - a) * fy
+        }
+    }
+    sum * 0.0625f32
+}

@@ -1,0 +1,59 @@
+/// `timeline`: the length of a film, its scenes, and every sound in it.
+namespace bloodyframes
+
+/// `timeline SCENE`.
+priv fn print_timeline(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, SceneError } {
+    let path = scene_path(a, "timeline SCENE")?
+    let _ = after_scene(a, "timeline", [], false)?
+    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(a, true))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let tracks = audio_tracks(scene_sound(r.id, mut fonts, m) catch { SceneError { message } => { fail scene_mistake(message, r.files, path) } })?
+    scene_close(r.id)
+    let (i, fps) = (r.info, r.info.fps.to_f64())
+    let film = i.frames.to_f64() / fps
+    let (lines, scenes, sounds): (str, Vec<str>, Vec<str>) = ("", [], [])
+    for n in 0..r.times.scenes.len() {
+        let s = r.times.scenes[n]
+        let (start, end) = (s.start.to_f64() / fps, s.end.to_f64() / fps)
+        lines.push("#$n ${s.name}: frames ${s.start}..${s.end}, ${seconds_text(start)}..${seconds_text(end)}\n")
+        scenes.push("{\"name\":${std.json.encode(s.name)},\"start\":${s.start},\"end\":${s.end},\"startSeconds\":${timeline_number(start)},\"endSeconds\":${timeline_number(end)}}")
+    }
+    for t in tracks {
+        let there = m.has_file(t.file)
+        let end = track_end(t, m, film)
+        let owner = if t.scene == "" { "null" } else { std.json.encode(t.scene) }
+        lines.push("sound ${t.file}: ${seconds_text(t.start)}..${seconds_text(end)}, ${tenth(t.gain_db)} dB, ${if t.scene == "" { "of the film" } else { "of ${t.scene}" }}${track_told(t)}${if there { "" } else { ". There is no such file in ${m.dir}" }}\n")
+        sounds.push("{\"file\":${std.json.encode(t.file)},\"startSeconds\":${timeline_number(t.start)},\"endSeconds\":${timeline_number(end)},\"gainDb\":${json_number(t.gain_db)},\"scene\":$owner,\"voice\":${t.voice},\"duck\":${t.duck is .Some(_)},\"loops\":${t.looping},\"offset\":${timeline_number(t.offset)},\"speed\":${timeline_number(t.rate)},\"pan\":${json_number(t.pan)},\"fadeIn\":${timeline_number(t.fade_in)},\"fadeOut\":${timeline_number(t.fade_out)},\"missing\":${!there}}")
+    }
+    std.sys.Stdio.write_out(if a.has("json") {
+        "{\"width\":${i.width},\"height\":${i.height},\"fps\":${i.fps},\"frames\":${i.frames},\"seconds\":${timeline_number(film)},\"scenes\":[${std.text.join(scenes, ",")}],\"sounds\":[${std.text.join(sounds, ",")}]}\n"
+    } else { "${i.width}x${i.height}, ${i.fps} fps, ${i.frames} frames, ${seconds_text(film)}\n$lines" })?
+}
+
+/// Seconds to the thousandth, without zeros at the end.
+priv fn timeline_number(x: f64) -> str { "${std.f64.round(x * 1000.0) / 1000.0}" }
+
+/// The second of the film at which a track ends. A file that cannot be read counts as one without any length.
+priv fn track_end(t: AudioTrack, m: Media, film: f64) -> f64 needs { std.sys.Fs, std.sys.Process } {
+    let end = if t.end is .Some(e) { e } else if t.looping { film } else {
+        let length: f64 = m.shelf.with { mut s => try { let at = shelve(mut s, m, t.file)?; s.sounds[at].1.seconds() } catch { _ => 0.0 } }
+        t.start + std.f64.max(length - t.offset, 0.0) / t.rate
+    }
+    std.f64.min(end, film)
+}
+
+/// What is special about a track, for those who read it.
+priv fn track_told(t: AudioTrack) -> str {
+    let out = ""
+    if t.voice { out.push(", voice") }
+    if t.duck is .Some(_) { out.push(", quieter under a voice") }
+    if t.looping { out.push(", in a loop") }
+    if t.offset > 0.0 { out.push(", from ${seconds_text(t.offset)} of the file") }
+    if t.rate != 1.0 { out.push(", at ${timeline_number(t.rate)} times its speed") }
+    if t.pan != 0.0 { out.push(", ${look_px(std.f64.abs(t.pan) * 100.0)}% to the ${if t.pan < 0.0 { "left" } else { "right" }}") }
+    if t.fade_in > 0.0 { out.push(", fades in over ${seconds_text(t.fade_in)}") }
+    if t.fade_out > 0.0 { out.push(", fades out over ${seconds_text(t.fade_out)}") }
+    out
+}

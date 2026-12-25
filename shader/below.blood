@@ -1,0 +1,202 @@
+/// Shaders that read what is painted below them: glass, lenses, ripples. While a frame is recorded each of them only gets its place.
+/// Then, from back to front, the processor paints what lies below one, no more of it than the shader looks at, and the shader is drawn
+/// with that as one of its pictures. From there on it is a picture like any other, so nothing else has to know of it: clips, masks and
+/// opacity work on it, and the graphics card can draw the frame.
+namespace bloodyframes
+
+/// How the address of such a shader begins. The rest is as in `bf-shader:`, except for its first line: width and height in units of the
+/// scene, pixels for each unit, how far it looks around itself or -1, and the mode.
+priv const BELOW: str = "bf-below:"
+/// What an input is called that is no file but the picture below.
+priv const BACKDROP: str = "bf-backdrop"
+
+/// Runs `from..to` of `nested`, or of the frame itself. `all` is how far their picture reaches, and `turn` takes a point of it to the
+/// picture around it, for a group that is drawn upright first and turned afterwards.
+@derive(Copy)
+priv struct BelowPart { nested: bool, from: u64, to: u64, all: Area, turn: Option<svg.Transform> = .None }
+
+priv fn below_numbers(name: str) -> Vec<f64> { [std.num.parse_f64(n) ?? 0.0 for n in name[BELOW.len()..name.find("%0A") ?? name.len()].clone().split("%20")] }
+
+/// Width and height of the shader at the address `name`.
+priv fn below_size(name: str) -> (f64, f64) { let n = below_numbers(name); if n.len() == 5 { (n[0], n[1]) } else { (0.0, 0.0) } }
+
+/// Keeps a place for the shader. `inv` takes a point of the frame to the units of the shader.
+priv fn below_shade(mut p: Painter, name: str, inv: svg.Transform) -> u64 {
+    p.shaders.push(name.clone())
+    add_shade(mut p, Shade { kind: .Below, inv, from: p.shaders.len() - 1 })
+}
+
+/// Draws all of them, once everything is recorded.
+priv fn draw_below(mut p: Painter, m: Media, mut clips: Clips) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    if p.shaders.len() == 0 { return }
+    let all = Area { x0: 0, y0: 0, x1: p.canvas_w.to_i64(), y1: p.canvas_h.to_i64() }
+    let under: Vec<BelowPart> = []
+    below_within(mut p, BelowPart { nested: false, from: 0, to: p.runs.len(), all }, mut under, all, m, mut clips)?
+}
+
+/// Goes through the runs of `part` in the order in which they are painted. Only `area` of them shows. `under` is what lies below all of
+/// them: a group lets a shader see through it, so that it can be faded, cut, masked and turned.
+priv fn below_within(mut p: Painter, part: BelowPart, mut under: Vec<BelowPart>, area: Area, m: Media, mut clips: Clips) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    for i in part.from..part.to {
+        let run = if part.nested { p.nested[i] } else { p.runs[i] }
+        if run.ink is .Solid { continue }
+        under.push(BelowPart { to: i, ..part })
+        if run.ink is .Shade {
+            let sh = p.shades[run.at]
+            if sh.kind is .Below { below_draw(mut p, run, under, area, m, mut clips)? }
+            // The tile of a pattern lies on nothing.
+            if sh.kind is .Tile && sh.wrap { below_alone(mut p, sh.from, sh.to, sh.area, sh.area, m, mut clips)? }
+            if sh.kind is .Tile && !sh.wrap {
+                if sh.inv.invert() is .Some(onto) {
+                    let turn = svg.tf_mul(onto, svg.tf_translate(-sh.area.x0.to_f64(), -sh.area.y0.to_f64()))
+                    let all = area_of(placed(box_of(part.all), turn.invert() ?? svg.tf_identity()))
+                    below_within(mut p, BelowPart { nested: true, from: sh.from, to: sh.to, all, turn: .Some(turn) }, mut under, sh.area, m, mut clips)?
+                }
+            }
+        } else {
+            let l = p.layers[run.at]
+            // A filter may need what is outside of the frame.
+            let shown = if l.effects_to > l.effects_from { area.grow(part.all.width().to_i64(), part.all.height().to_i64()) } else { area.meet(l.area) }
+            below_within(mut p, BelowPart { nested: true, from: l.from, to: l.to, all: part.all }, mut under, shown, m, mut clips)?
+            for k in l.mattes_from..l.mattes_to { let matte = p.mattes[k]; below_alone(mut p, matte.from, matte.to, part.all, shown, m, mut clips)? }
+        }
+        let _ = under.try_pop()
+    }
+}
+
+/// The same for runs with nothing below them: those of masks and patterns.
+priv fn below_alone(mut p: Painter, from: u64, to: u64, all: Area, area: Area, m: Media, mut clips: Clips) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let under: Vec<BelowPart> = []
+    below_within(mut p, BelowPart { nested: true, from, to, all }, mut under, area, m, mut clips)?
+}
+
+/// Draws the shader that `run` shows, and makes an ordinary picture of it.
+priv fn below_draw(mut p: Painter, run: Run, under: Vec<BelowPart>, area: Area, m: Media, mut clips: Clips) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    let sh = p.shades[run.at]
+    let name = p.shaders[sh.from].clone()
+    let numbers = below_numbers(name)
+    let .Some(onto) = sh.inv.invert() else { return }
+    if numbers.len() != 5 { return }
+    let (high, density, reach, mode) = (numbers[1], numbers[2], numbers[3], numbers[4].to_u64())
+    let all = under[under.len() - 1].all
+    // Its pixels are those of the frame.
+    let to = area_of(loose_box(p.texts[run.from], run.view)).meet(area)
+    let scale = std.f64.max(std.f64.hypot(onto.a, onto.b), std.f64.hypot(onto.c, onto.d))
+    let far = if reach < 0.0 { all } else { let r = std.f64.ceil(std.f64.min(reach * scale, FAR)).to_i64() + 1; to.grow(r, r).meet(all) }
+    if to.is_empty() || far.is_empty() { return }
+    let (w, h) = (below_pixels(to.width(), density), below_pixels(to.height(), density))
+    let (kx, ky) = (to.width().to_f64() / w.to_f64(), to.height().to_f64() / h.to_f64())
+
+    let bytes = plain_bytes(name[BELOW.len()..name.len()])
+    let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+    let inputs = shader_inputs(text)
+    let out = std.bytes.Bytes.with_capacity(far.width() * far.height() * 4 + bytes.len() + 1024)
+    out.push_u32_le(inputs.len().to_u32())
+    let others = [i.clone() for i in inputs if i.name != BACKDROP]
+    let sizes = push_inputs(mut out, others, m, mut clips, mut p)?
+    // The code knows this picture by its size, so no other one may be just as large.
+    let seen = far
+    while (sizes.any { z => z.0 == seen.width() && z.1 == seen.height() }) { seen.x1 += 1 }
+    let most = 0.0
+    for i in inputs { if i.name == BACKDROP { most = std.f64.max(most, i.blur * scale) } }
+    let sheet = below_sheet(mut p, under, under.len(), far.grow(blur_margin(most), blur_margin(most)).meet(all))
+    for i in inputs {
+        if i.name != BACKDROP { continue }
+        if i.blur == 0.0 && sheet.area() == seen { push_picture(mut out, seen.width(), seen.height(), sheet.canvas.pixels); continue }
+        let part = softened(mut p, sheet, seen, i.blur * scale)
+        push_picture(mut out, seen.width(), seen.height(), part.canvas.pixels)
+        give_back(mut p, move part)
+    }
+    give_back(mut p, move sheet)
+
+    // OpenGL counts from the lower left corner, and so does Shadertoy, in its pictures too.
+    let (wide, tall) = (seen.width().to_f64(), seen.height().to_f64())
+    let up = if mode < 2 { svg.Transform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 0.0, f: high } } else { svg.tf_identity() }
+    let read = if mode < 2 { svg.Transform { a: 1.0 / wide, b: 0.0, c: 0.0, d: -1.0 / tall, e: -seen.x0.to_f64() / wide, f: seen.y1.to_f64() / tall } }
+        else { svg.Transform { a: 1.0 / wide, b: 0.0, c: 0.0, d: 1.0 / tall, e: -seen.x0.to_f64() / wide, f: -seen.y0.to_f64() / tall } }
+    let place = svg.tf_mul(up, svg.tf_mul(sh.inv, svg.Transform { a: kx, b: 0.0, c: 0.0, d: -ky, e: to.x0.to_f64(), f: to.y1.to_f64() }))
+    let at = svg.tf_mul(read, svg.tf_mul(onto, up))
+    let head = "$w $h $mode\nu bf_place ${below_matrix(place)}\nu bf_at ${below_matrix(at)}\nu bf_span ${numbers[0]} $high\nu bf_size ${seen.width()} ${seen.height()}"
+    let whole = "$head${text[text.find("\n") ?? text.len()..text.len()]}"
+    out.push_bytes(std.bytes.of_str(whole))
+    let pic = shader_made(out.view_of(), whole, w, h, m)?
+    let number = p.album.add(move pic, true)
+    p.shades[run.at] = Shade { kind: .Picture, picture: number, inv: svg.Transform { a: 1.0 / kx, b: 0.0, c: 0.0, d: 1.0 / ky, e: -to.x0.to_f64() / kx, f: -to.y0.to_f64() / ky } }
+}
+
+priv fn below_pixels(n: u64, density: f64) -> u64 { std.f64.clamp(std.f64.round(n.to_f64() * density), 1.0, 8192.0).to_u64() }
+
+/// The three columns of `t` as a mat3.
+priv fn below_matrix(t: svg.Transform) -> str { "${t.a} ${t.b} 0 ${t.c} ${t.d} 0 ${t.e} ${t.f} 1" }
+
+/// Paints `area` of the first `many` parts of `under`.
+priv fn below_sheet(mut p: Painter, under: Vec<BelowPart>, many: u64, area: Area) -> Sheet {
+    if many == 0 || area.is_empty() { return take_sheet(mut p, area) }
+    let u = under[many - 1]
+    if !u.nested && !p.card.used {
+        // The processor draws this frame, so it goes on from here later.
+        paint_until(mut p, u.to)
+        let whole = lift_canvas(mut p)
+        let part = cut_out(mut p, whole, area)
+        p.canvas = move whole.canvas
+        return part
+    }
+    let s = if u.turn is .Some(turn) { below_turned(mut p, under, many - 1, area, turn) } else { below_sheet(mut p, under, many - 1, area) }
+    if !u.nested { let n = s.canvas.pixels.len(); fill_pixels(mut s.canvas.pixels.slice_mut(0, n), p.back) }
+    for i in u.from..u.to { let run = if u.nested { p.nested[i] } else { p.runs[i] }; paint_run(mut p, run, mut s) }
+    s
+}
+
+/// The same, seen from a group that is turned later.
+priv fn below_turned(mut p: Painter, under: Vec<BelowPart>, many: u64, area: Area, turn: svg.Transform) -> Sheet {
+    let out = take_sheet(mut p, area)
+    let there = area_of(placed(box_of(area), turn)).grow(1, 1).meet(under[many - 1].all)
+    if there.is_empty() { return out }
+    let s = below_sheet(mut p, under, many, there)
+    let pic = Picture { width: there.width(), height: there.height(), pixels: move s.canvas.pixels }
+    let lie = Lie { inv: svg.tf_mul(svg.tf_translate(-there.x0.to_f64(), -there.y0.to_f64()), turn), smooth: true, wrap: false }
+    let wide = area.width() * 4
+    for y in area.y0..area.y1 { let at = out.offset(area, y); picture_row(pic, lie, area.x0, y, mut out.canvas.pixels.slice_mut(at, at + wide)) }
+    out
+}
+
+priv fn box_of(a: Area) -> svg.BBox { svg.BBox { valid: !a.is_empty(), min_x: a.x0.to_f64(), min_y: a.y0.to_f64(), max_x: a.x1.to_f64(), max_y: a.y1.to_f64() } }
+
+/// In pixels. A blur beyond this looks no different: one even colour.
+priv const SOFTEST: f64 = 512.0
+
+/// How far a blur reaches.
+priv fn blur_margin(deviation: f64) -> i64 { if deviation < 0.01 { 0 } else { std.f64.ceil(std.f64.min(deviation, SOFTEST) * 3.0).to_i64() + 1 } }
+
+/// The part `to` of a sheet, blurred. Outside of the sheet its last pixels go on, so that no edge gets darker.
+priv fn softened(mut p: Painter, s: Sheet, to: Area, deviation: f64) -> Sheet {
+    let around = blur_margin(deviation)
+    if around == 0 { return cut_out(mut p, s, to) }
+    let wide = to.grow(around, around)
+    let large = cut_out(mut p, s, wide)
+    let soft = std.f64.min(deviation, SOFTEST)
+    blur(mut large.canvas.pixels, wide.width(), wide.height(), soft, soft)
+    let out = cut_out(mut p, large, to)
+    give_back(mut p, move large)
+    out
+}
+
+/// The same without a blur.
+priv fn cut_out(mut p: Painter, s: Sheet, to: Area) -> Sheet {
+    let out = take_sheet(mut p, to)
+    let from = s.area()
+    let middle = to.meet(from)
+    if middle.is_empty() { return out }
+    let row = to.width() * 4
+    let (left, long) = ((middle.x0 - to.x0).to_u64() * 4, middle.width() * 4)
+    for y in to.y0..to.y1 {
+        let at = (y - to.y0).to_u64() * row
+        let src = s.offset(middle, std.num.clamp<i64>(y, from.y0, from.y1 - 1))
+        let line = out.canvas.pixels.slice_mut(at, at + row)
+        copy_pixels(mut line, left, s.canvas.pixels, src, long)
+        let (first, last) = (std.bytes.load_u32_le(line, left), std.bytes.load_u32_le(line, left + long - 4))
+        for x in 0..left / 4 { std.bytes.store_u32_le_slice(mut line, x * 4, first) }
+        for x in (left + long) / 4..row / 4 { std.bytes.store_u32_le_slice(mut line, x * 4, last) }
+    }
+    out
+}

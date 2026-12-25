@@ -1,4 +1,5 @@
-// What all kernels share. They run in groups of 16 x 16, one item for each pixel.
+// What kernels in C share, which only CUDA runs. Those for every card are GLSL, see gpu_both.glsl. Groups are of 16 x 16, one item for
+// each pixel.
 #ifndef BF_GPU_KERNEL_H
 #define BF_GPU_KERNEL_H
 typedef unsigned u32; typedef unsigned char u8; typedef long long i64; typedef unsigned long long u64;

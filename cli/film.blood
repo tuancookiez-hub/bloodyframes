@@ -41,6 +41,54 @@ priv fn scene_path(a: Args, how: str) -> str needs { std.sys.Fs } fails { SceneE
     scene_at(a.words[0])?
 }
 
+/// Endings that no moment and no scene has, so that a file of the wrong kind is told as one.
+priv const FILE_ENDINGS: str = " png jpg jpeg webp gif bmp tif tiff svg pdf json txt srt vtt wav mp3 m4a aac ogg opus flac mp4 mov mkv webm avi "
+
+/// What follows SCENE: a moment or a range, unless the command is not `timed`, and the file to write, which its ending tells,
+/// whichever comes first. Both can be options instead.
+priv fn after_scene(a: Args, command: str, endings: Vec<str>, timed: bool = true) -> (str, str) fails { SceneError } {
+    let writes = if endings.len() == 0 { "" } else { ". It writes .${std.text.join(endings, ", .")}" }
+    let (when, out) = (a.get("at", a.get("range", "")), a.get("out", ""))
+    for i in 1..a.words.len() {
+        let word = a.words[i].clone()
+        let file = endings.contains(ending_of(word)) || (endings.len() > 0 && FILE_ENDINGS.contains(" ${ending_of(word)} "))
+        if (if file { out != "" } else { when != "" || !timed }) { fail SceneError { message: "$command has no use for \"$word\"$writes. `help $command` shows what it takes" } }
+        if file { out = word } else { when = word }
+    }
+    if out != "" && endings.len() > 0 && !endings.contains(ending_of(out)) { fail SceneError { message: "$command cannot write $out$writes" } }
+    (when, out)
+}
+
+/// The frames that `when` names: a moment, or several with commas between them.
+priv fn moments_of(t: SceneTimeline, when: str) -> Vec<u64> fails { SceneError } {
+    let spec = if when == "" { "start" } else { when }
+    let one: Option<u64> = try t.frame_at(spec)
+    // The name of a scene can have a comma in it.
+    if one is .Some(frame) { return [frame] }
+    let out: Vec<u64> = []
+    for part in spec.split(",") { let frame = t.frame_at(part)?; if !out.contains(frame) { out.push(frame) } }
+    out
+}
+
+/// The scene that is on top at `frame`, or nothing when the film has none.
+priv fn scene_on(t: SceneTimeline, frame: u64) -> str {
+    let out = ""
+    for s in t.scenes { if frame >= s.start && frame < s.end { out = s.name.clone() } }
+    out
+}
+
+/// `frame 45, 1.50s, Intro`.
+priv fn moment_text(t: SceneTimeline, frame: u64) -> str {
+    let scene = scene_on(t, frame)
+    "frame $frame, ${seconds_text(frame.to_f64() / t.fps.to_f64())}${if scene == "" { "" } else { ", $scene" }}"
+}
+
+/// The same as fields of a JSON object.
+priv fn moment_json(t: SceneTimeline, frame: u64) -> str {
+    let scene = scene_on(t, frame)
+    "\"frame\":$frame,\"seconds\":${std.text.fmt_f64_fixed(frame.to_f64() / t.fps.to_f64(), 3)},\"scene\":${if scene == "" { "null" } else { std.json.encode(scene) }}"
+}
+
 /// The scene file that `given` means: itself, or the `scene.blood` in the folder of that name.
 priv fn scene_at(given: str) -> str needs { std.sys.Fs } fails { SceneError } {
     let path = given.replace("\\", "/")
@@ -77,9 +125,9 @@ priv fn open_reel(path: str, mut fonts: Fonts, m: Media) -> Reel needs { SceneSy
     let id = scene_open()?
     load_reel(id, path, mut fonts, m) catch {
         SceneError { message } => {
-            let why = explain(message, scene_files(id), path)
+            let why = scene_mistake(message, scene_files(id), path)
             scene_close(id)
-            fail SceneError { message: told(why) }
+            fail why
         }
     }
 }

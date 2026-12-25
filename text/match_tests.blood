@@ -66,3 +66,25 @@ test "no fonts at all still measures and draws nothing" {
     assert f.fit(tiny_style("Any"), "abc", 5.0, "…", false) == "abc"
     assert f.metrics(tiny_style("Any")).ascent == 8.0
 }
+
+priv fn named_glyphs(f: Fonts, st: TextStyle, s: str) -> Vec<str> { [f.list[g.font].face.names[0].clone() for g in f.shape(st, s)] }
+
+test "emoji come from the first font in colour: of the style, of the scene, of the system" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/fonts")?
+        std.sys.Fs.write("/fonts/plain.ttf", tiny_font("Plain", 400, "a\u{1F680}", []))?
+        std.sys.Fs.write("/fonts/named.ttf", tiny_font("Named", 400, "\u{1F680}", [TinyTable { tag: "COLR", data: zeros(14) }]))?
+        std.sys.Fs.write("/fonts/system.ttf", tiny_font("Segoe UI Emoji", 400, "\u{1F680}", [TinyTable { tag: "COLR", data: zeros(14) }]))?
+        let words = "a\u{1F680}"
+        let doc = "<text font-family='Plain, Named'>$words</text><text font-family='Plain'>$words</text>"
+        let f = Fonts { list: [Font.parse(tiny_font("Mine", 400, "a", []))?], own: 1, folders: ["/fonts"] }
+        f.prepare(doc)
+        assert named_glyphs(f, tiny_style("Plain, Named"), words) == ["plain", "named"]
+        assert named_glyphs(f, tiny_style("Plain"), words) == ["plain", "segoe ui emoji"]
+        // A scene that brings a font of emoji looks the same on every computer.
+        let own = Fonts { list: [Font.parse(tiny_font("Mine", 400, "\u{1F680}", [TinyTable { tag: "COLR", data: zeros(14) }]))?], own: 1, folders: ["/fonts"] }
+        own.prepare(doc)
+        assert named_glyphs(own, tiny_style("Plain, Named"), words) == ["plain", "named"]
+        assert named_glyphs(own, tiny_style("Plain"), words) == ["plain", "mine"]
+    }
+}

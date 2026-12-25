@@ -1,0 +1,573 @@
+/// From the tree of a shader to C that draws eight pixels at once, two rows of four, as graphics cards draw in blocks of 2x2.
+///
+/// Every number is one of two things in C: `wide`, with a value for each of the eight, or a single one that all eight share. What is
+/// which is found out while writing: all begin as single numbers, and when something turns out to be wide, all is written once more,
+/// until nothing changes.
+///
+/// Where the pixels go different ways, both ways are walked, and a mask says for whom it counts. A `GlslFrame` is such a stretch.
+/// soft_value.blood writes values, and soft_kit.h is what the C stands on.
+namespace bloodyframes
+
+@derive(Copy, Eq)
+priv enum GlslWay { Function, Branch, Loop, Body, Switch }
+
+/// `loose`: pixels may be missing here that are there again later. `mask` names those at work, `end` the place to go when none is
+/// left, and `owner` the frame that both belong to: a stretch that all walk together uses those around it. `next` is the end of the
+/// body of a loop, and `node` the loop or switch. `marked`: somebody goes to its end.
+priv struct GlslFrame { way: GlslWay, loose: bool, mask: str, end: str, owner: u64, next: str = "", node: u64 = NOWHERE, id: u64 = 0, marked: bool = false }
+
+/// What is known about a shader while it is written.
+///
+///     wide      for each variable whether its pixels differ
+///     spots     for each global variable whether each block of pixels has its own, and not the whole picture one
+///     fixed     the C of constants, for each variable that is one
+///     homes     for each variable how many frames were open where it was declared
+///     cells     for each variable its first place among the values of the picture, or NOWHERE
+///     asked     for each variable whether something that is ever walked reads or changes it
+///     gives     for each function whether its result is wide
+///     early     for each function whether pixels return from it at different times
+///     partly    for each function whether some call is for a part of the pixels only
+///     loose     for each node: a loop that pixels leave at different times, or a choice whose result is wide
+///     skips     for each loop whether pixels `continue` at different times
+///
+/// `room` is what lists need for each block of pixels, in bytes.
+priv struct GlslOut {
+    code: std.bytes.Bytes, statics: str, count: u64, line: u64, room: u64, frames: Vec<GlslFrame>, func: u64, returned: bool, changed: bool,
+    wide: Vec<bool>, spots: Vec<bool>, fixed: Vec<Vec<str>>, homes: Vec<u64>, cells: Vec<u64>, asked: Vec<bool>,
+    gives: Vec<bool>, early: Vec<bool>, partly: Vec<bool>, loose: Vec<bool>, skips: Vec<bool>,
+}
+
+/// The lists of a shader may take this many bytes for a block of pixels. They lie on the stack, and nothing in a shader calls itself.
+priv const GLSL_ROOM: u64 = 6000000
+
+/// Clang merges the functions of a shader, which makes it faster, but takes many seconds when a lot of C comes together. From so many
+/// bytes on, functions of more than GLSL_APART bytes are kept apart.
+priv const GLSL_LARGE: u64 = 50000
+priv const GLSL_APART: u64 = 1500
+
+/// The C of a shader, to be compiled behind soft_kit.h.
+priv fn glsl_code(t: GlslTree) -> str fails { GlslWrong } {
+    let (vars, funcs, nodes) = (t.vars.len(), t.funcs.len(), t.nodes.len())
+    let o = GlslOut {
+        code: std.bytes.Bytes.new(), statics: "", count: 0, line: 0, room: 0, frames: [], func: NOWHERE, returned: false, changed: true,
+        wide: Vec.filled<bool>(vars, false), spots: Vec.filled<bool>(vars, false), fixed: [[] for _i in 0..vars], homes: Vec.filled<u64>(vars, 0), cells: Vec.filled<u64>(vars, NOWHERE), asked: Vec.filled<bool>(vars, false),
+        gives: Vec.filled<bool>(funcs, false), early: Vec.filled<bool>(funcs, false), partly: Vec.filled<bool>(funcs, false), loose: Vec.filled<bool>(nodes, false), skips: Vec.filled<bool>(nodes, false),
+    }
+    let order: Vec<u64> = []
+    let seen = Vec.filled<bool>(funcs, false)
+    glsl_reach(t, t.funcs[t.main].body, mut o.asked, mut order, mut seen)
+    order.push(t.main)
+    // The first value of a global variable can look at others, mostly at those before it.
+    let (more, walked) = (true, Vec.filled<bool>(vars, false))
+    while more {
+        more = false
+        for i in 1..=t.globals.len() {
+            let v = t.globals[t.globals.len() - i]
+            if o.asked[v] && !walked[v] { walked[v] = true; more = true; glsl_reach(t, t.vars[v].start, mut o.asked, mut order, mut seen) }
+        }
+    }
+    o.wide[t.coord] = true
+    o.asked[t.coord] = true
+    for v in t.globals {
+        let one = t.vars[v]
+        o.spots[v] = !(one.store is .Uniform) && (one.sets > 0 || one.start == NOWHERE || glsl_calls_own(t, one.start))
+    }
+    let out = ""
+    while o.changed {
+        o.changed = false
+        o.statics = ""
+        o.count = 0
+        o.room = 0
+        for i in 0..vars { o.cells[i] = NOWHERE }
+        out = glsl_program(mut o, t, order)
+        if o.room > GLSL_ROOM { fail GlslWrong { line: 0, what: "its lists take ${o.room / 32} numbers for each pixel, which is too much for the processor" } }
+    }
+    out
+}
+
+/// Whether a value calls a function of the shader's own, which may look at anything.
+priv fn glsl_calls_own(t: GlslTree, at: u64) -> bool {
+    if t.nodes[at].op is .Call { if t.funcs[t.nodes[at].n].own { return true } }
+    for i in t.nodes[at].list { if i != NOWHERE && glsl_calls_own(t, i) { return true } }
+    false
+}
+
+/// Marks what a stretch of the shader has to do with: variables, and functions, each behind those it calls.
+priv fn glsl_reach(t: GlslTree, at: u64, mut asked: Vec<bool>, mut order: Vec<u64>, mut seen: Vec<bool>) {
+    if at == NOWHERE { return }
+    let n = t.nodes[at]
+    if n.op is .Var { asked[n.n] = true }
+    if n.op is .Call && !seen[n.n] { seen[n.n] = true; glsl_reach(t, t.funcs[n.n].body, mut asked, mut order, mut seen); order.push(n.n) }
+    let known: Option<f64> = if n.op is .If | .Pick { glsl_constant(t, n.list[0]) } else { .None }
+    for i in 0..n.list.len() {
+        // One way of an `if` may never be taken.
+        if known is .Some(yes) { if i != (if yes != 0.0 { 1u64 } else { 2u64 }) { continue } }
+        glsl_reach(t, n.list[i], mut asked, mut order, mut seen)
+    }
+}
+
+priv fn glsl_put(mut o: GlslOut, text: str) { o.code.push_str(text); o.code.push_byte('\n') }
+/// What was put there so far. The next one begins anew.
+priv fn glsl_written(mut o: GlslOut) -> str { std.mem.replace(mut o.code, std.bytes.Bytes.new()).to_str() ?? "" }
+priv fn glsl_new(mut o: GlslOut) -> u64 { o.count += 1; o.count }
+
+/// The type of one number in C.
+priv fn glsl_c(base: u32, wide: bool) -> str {
+    match base { GLSL_FLOAT => if wide { "F" } else { "float" }, GLSL_UINT => if wide { "U" } else { "uint" }, _ => if wide { "I" } else { "int" } }
+}
+
+/// What stands behind the name of a list where C declares it, `[3]`, or nothing for a single number. Counts the room that it takes.
+priv fn glsl_many(mut o: GlslOut, many: u64) -> str { o.room += many * 32; if many > 0 { "[$many]" } else { "" } }
+
+/// One pass over everything.
+priv fn glsl_program(mut o: GlslOut, t: GlslTree, order: Vec<u64>) -> str {
+    // The values from outside come first, in the order of the shader.
+    let cells: u64 = 0
+    for v in t.globals { if t.vars[v].store is .Uniform { o.cells[v] = cells; cells += glsl_numbers(t, t.vars[v].ty) } }
+    // Then what is the same for the whole picture, and is calculated once.
+    o.func = NOWHERE
+    o.frames = [GlslFrame { way: .Function, loose: false, mask: "m", end: "leave", owner: 0 }]
+    let first = glsl_shared(mut o, t, true, mut cells)
+    let once = glsl_shared(mut o, t, false, mut cells)
+    // What each block begins with.
+    let fields = ""
+    for v in t.globals {
+        if !o.spots[v] || !o.asked[v] { continue }
+        glsl_field(mut o, t, v, mut fields)
+        if v == t.coord { continue }
+        let value = if t.vars[v].start != NOWHERE { glsl_value(mut o, t, t.vars[v].start) } else { glsl_zero(mut o, t, t.vars[v].ty) }
+        glsl_write(mut o, t, glsl_place_of(o, t, v), value)
+    }
+    let begin = glsl_written(mut o)
+    let parts = [(glsl_function_out(mut o, t, f), glsl_written(mut o)) for f in order]
+    o.room += cells * 4
+    let size: u64 = 0
+    for p in parts { size += p.1.len() }
+    let (heads, bodies) = ("", "")
+    for p in parts {
+        if size > GLSL_LARGE && p.1.len() > GLSL_APART { heads.push("__attribute__((noinline)) ") }
+        heads.push("${p.0};\n")
+        bodies.push("${p.0} {\n${p.1}}\n")
+    }
+    let colour = [glsl_slot(o, t, t.result, k) for k in 0u64..4]
+    let shown = std.text.join([if o.wide[t.result] { c.clone() } else { "(F)($c)" } for c in colour], ", ")
+    let slots = ""
+    for v in t.globals { if t.vars[v].store is .Uniform && o.asked[v] { glsl_slots(t, t.vars[v].name, t.vars[v].ty, o.cells[v], 0, 1, mut slots) } }
+    let out = "typedef struct Spot { const Tex *tex; const volatile int *stop; I dead;\n"
+    out.push(fields)
+    out.push("} Spot;\n")
+    out.push(o.statics)
+    out.push(heads)
+    out.push(bodies)
+    out.push("static void bf_first(Cell *u) { static const volatile int never; Spot spot = {.stop = &never}, *g = &spot; M m = ALL; (void)g; (void)m;\n$first}\n")
+    out.push("static void bf_once(Cell *u, const Tex *tex, const volatile int *stop) { Spot spot = {0}, *g = &spot; M m = ALL; g->tex = tex; g->stop = stop; (void)m;\n$once}\n")
+    out.push("static void bf_rows(const Cell *u, const Tex *tex, const volatile int *stop, unsigned char *out, int w, int h, int y) {\nfor (int x = 0; x < w; x += 4) {\nSpot spot, *g = &spot; M m = ALL; g->tex = tex; g->stop = stop; g->dead = NONE;\n")
+    let at = t.coord
+    out.push("g->v${at}_0 = (F){0.5f, 1.5f, 2.5f, 3.5f, 0.5f, 1.5f, 2.5f, 3.5f} + (float)x; g->v${at}_1 = (F){0.5f, 0.5f, 0.5f, 0.5f, 1.5f, 1.5f, 1.5f, 1.5f} + (float)y; g->v${at}_2 = (F)(0.5f); g->v${at}_3 = (F)(1.0f);\n")
+    out.push(begin)
+    out.push("f${t.main}(g, u, m);\nshow_(out, w, h, x, y, g->dead, $shown);\n}\n}\n")
+    out.push("static const SoftSlot bf_slots[] = {\n$slots{0, 0, 0, 0, 0, 0}};\nBF_LIBRARY($cells)\n")
+    out
+}
+
+/// Writes the first values of global variables that are the same for the whole picture. `early`: constants, and what the shader itself gives
+/// to the values from outside. The others may look at those.
+priv fn glsl_shared(mut o: GlslOut, t: GlslTree, early: bool, mut cells: u64) -> str {
+    for v in t.globals {
+        let one = t.vars[v]
+        if !o.asked[v] || o.spots[v] || one.start == NOWHERE || (one.store is .Const | .Uniform) != early { continue }
+        let value = glsl_value(mut o, t, one.start)
+        if value.wide || glsl_reads_spot(o, t, one.start) { o.spots[v] = true; o.changed = true; continue }
+        if !(one.store is .Uniform) {
+            if glsl_fix(mut o, t, v, value) { continue }
+            o.cells[v] = cells
+            cells += glsl_numbers(t, one.ty)
+        }
+        glsl_to_cells(mut o, t, v, value)
+    }
+    glsl_written(mut o)
+}
+
+/// Whether a value looks at a variable that each block of pixels has for itself.
+priv fn glsl_reads_spot(o: GlslOut, t: GlslTree, at: u64) -> bool {
+    if t.nodes[at].op is .Var { return o.spots[t.nodes[at].n] }
+    for i in t.nodes[at].list { if i != NOWHERE && glsl_reads_spot(o, t, i) { return true } }
+    false
+}
+
+/// Adds the C for a variable that each block has.
+priv fn glsl_field(mut o: GlslOut, t: GlslTree, v: u64, mut out: str) {
+    let leaves = glsl_leaves(t, t.vars[v].ty)
+    for k in 0..leaves.len() { out.push("${glsl_c(leaves[k].base, o.wide[v])} v${v}_$k${glsl_many(mut o, leaves[k].many)};\n") }
+}
+
+/// Puts the value of a variable among those of the picture.
+priv fn glsl_to_cells(mut o: GlslOut, t: GlslTree, v: u64, value: GlslValue) {
+    let leaves = glsl_leaves(t, t.vars[v].ty)
+    let at = o.cells[v]
+    for k in 0..leaves.len() {
+        let kind = glsl_cell(leaves[k].base)
+        if leaves[k].many == 0 { glsl_put(mut o, "u[$at].$kind = ${value.parts[k]};"); at += 1; continue }
+        glsl_put(mut o, "for (int k = 0; k < ${leaves[k].many}; k++) u[$at + k].$kind = (${value.parts[k]})[k];")
+        at += leaves[k].many
+    }
+}
+
+/// Remembers the C of a constant, if it is one. True when nothing else has to be done for it.
+priv fn glsl_fix(mut o: GlslOut, t: GlslTree, v: u64, value: GlslValue) -> bool {
+    if !value.fixed || value.wide { return false }
+    o.fixed[v] = value.parts.clone()
+    true
+}
+
+/// What can be given from outside under the name `name`: OpenGL lists every member of a struct by itself. `at` is the first place of
+/// its first number, `one` which thing of a list it is, and `many` how many things such a list has.
+priv fn glsl_slots(t: GlslTree, name: str, ty: u32, at: u64, one: u64, many: u64, mut out: str) {
+    if glsl_is_struct(ty) {
+        let from = at
+        for f in t.structs[(ty - GLSL_STRUCT).to_u64()].fields { glsl_slots(t, "$name.${f.0}", f.1, from, one, many, mut out); from += glsl_numbers(t, f.1) * many }
+        return
+    }
+    let (of, length, list): (u32, u64, u64) = (ty, 1, 0)
+    if glsl_is_list(ty) {
+        let (inner, n) = t.lists[(ty - GLSL_LIST).to_u64()]
+        if glsl_is_struct(inner) { for i in 0..n { glsl_slots(t, "$name[$i]", inner, at, one * n + i, many * n, mut out) }; return }
+        of = inner
+        length = n
+        list = 1
+    }
+    let size = glsl_size(of)
+    let kind: u32 = if of == GLSL_PICTURE { 0x8B5E } else if glsl_is_matrix(of) { if glsl_columns(of) == glsl_rows(of) { 0x8B5A + glsl_rows(of) - 2 } else { 0x8B65 } } else {
+        match glsl_base(of) {
+            GLSL_FLOAT => if size == 1 { 0x1406 } else { 0x8B50 + size - 2 }, GLSL_INT => if size == 1 { 0x1404 } else { 0x8B53 + size - 2 },
+            GLSL_UINT => if size == 1 { 0x1405 } else { 0x8DC6 + size - 2 }, GLSL_BOOL => 0x8B56 + size - 1, _ => 0x8B60,
+        }
+    }
+    out.push("{\"$name\", $kind, $length, $list, ${at + one * length}, ${many * length}},\n")
+}
+
+/// Writes a function and gives its heading.
+priv fn glsl_function_out(mut o: GlslOut, t: GlslTree, f: u64) -> str {
+    let func = t.funcs[f]
+    o.func = f
+    o.returned = false
+    o.frames = [GlslFrame { way: .Function, loose: o.early[f], mask: "m", end: "leave", owner: 0 }]
+    let head = "Spot *restrict g, const Cell *restrict u, M m"
+    let last = ""
+    for v in func.params {
+        let store = t.vars[v].store
+        o.homes[v] = if store is .In { 1 } else { 0 }
+        let leaves = glsl_leaves(t, t.vars[v].ty)
+        for k in 0..leaves.len() {
+            let (c, n, name) = (glsl_c(leaves[k].base, o.wide[v]), leaves[k].many, "${v}_$k")
+            // A list that goes in is lent, and copied if the function changes it.
+            if store is .In && (n == 0 || t.vars[v].sets == 0) { head.push(if n == 0 { ", $c v$name" } else { ", const $c *v$name" }); continue }
+            let many = glsl_many(mut o, n)
+            if store is .In { head.push(", const $c *p$name"); glsl_put(mut o, "$c v$name$many; for (int k = 0; k < $n; k++) v$name[k] = p$name[k];"); continue }
+            head.push(", $c *restrict p$name")
+            let get = store is .InOut
+            if n == 0 { glsl_put(mut o, "$c v$name = ${if get { "*p$name" } else { "{0}" }};"); last.push("*p$name = v$name;\n") }
+            else { glsl_put(mut o, "$c v$name$many${if get { "; for (int k = 0; k < $n; k++) v$name[k] = p$name[k]" } else { " = {0}" }};"); last.push("for (int k = 0; k < $n; k++) p$name[k] = v$name[k];\n") }
+        }
+    }
+    let leaves = glsl_leaves(t, func.ty)
+    let alone = leaves.len() == 1 && leaves[0].many == 0
+    for k in 0..leaves.len() {
+        let (c, n) = (glsl_c(leaves[k].base, o.gives[f]), leaves[k].many)
+        let many = glsl_many(mut o, n)
+        glsl_put(mut o, "$c r$k$many = {0};")
+        if alone { last.push("return r$k;\n"); break }
+        head.push(", $c *restrict q$k")
+        last.push(if n == 0 { "*q$k = r$k;\n" } else { "for (int k = 0; k < $n; k++) q$k[k] = r$k[k];\n" })
+    }
+    // Functions that call others twice take as long as a loop, so they end with it.
+    if t.nodes[func.body].cost >= GLSL_LONG { glsl_put(mut o, "if (*g->stop) goto leave;") }
+    let _ = glsl_say(mut o, t, func.body)
+    glsl_put(mut o, "leave: ;")
+    glsl_put(mut o, last)
+    "static ${if alone { glsl_c(leaves[0].base, o.gives[f]) } else { "void" }} CALL f$f($head)"
+}
+
+/// The mask of the pixels at work.
+priv fn glsl_mask(o: GlslOut) -> str { o.frames[o.frames.len() - 1].mask.clone() }
+
+/// Opens a stretch that all walk who are at work, or with `mask` only those.
+priv fn glsl_open(mut o: GlslOut, way: GlslWay, mask: str, loose: bool, id: u64, node: u64) {
+    let last = o.frames.len() - 1
+    if mask == "" { let up = o.frames[last].clone(); o.frames.push(GlslFrame { way, loose, mask: up.mask, end: up.end, owner: up.owner, id, node }); return }
+    o.frames.push(GlslFrame { way, loose, mask: mask.clone(), end: "e$id", owner: last + 1, id, node })
+}
+
+/// Closes it, and sets the mark of its end if somebody goes there.
+priv fn glsl_close(mut o: GlslOut) {
+    let f = o.frames.try_pop() ?? { return }
+    if f.marked && f.owner == o.frames.len() { glsl_put(mut o, "${f.end}: ;") }
+}
+
+/// Goes to the end of the stretch that the mask belongs to.
+priv fn glsl_leave(mut o: GlslOut, only: str) {
+    let owner = o.frames[o.frames.len() - 1].owner
+    o.frames[owner].marked = true
+    let end = o.frames[owner].end.clone()
+    glsl_put(mut o, "${only}goto $end;")
+}
+
+/// After a stretch in which pixels may have left: those in `left` are still here.
+priv fn glsl_still(mut o: GlslOut, left: str) {
+    let mask = glsl_mask(o)
+    glsl_put(mut o, "$mask = $left;")
+    glsl_leave(mut o, "if (!any_($mask)) ")
+}
+
+/// Sets a mark that a loop or a choice is wide after all.
+priv fn glsl_loosen(mut o: GlslOut, at: u64) { if !o.loose[at] { o.loose[at] = true; o.changed = true } }
+
+/// Writes a statement. True when nobody gets past it.
+priv fn glsl_say(mut o: GlslOut, t: GlslTree, at: u64) -> bool {
+    let n = t.nodes[at]
+    if n.line != o.line && !(n.op is .Block) && n.line > 0 { o.line = n.line; glsl_put(mut o, "#line ${n.line}") }
+    match n.op {
+        .Block => {
+            if n.n == 1 { glsl_put(mut o, "{") }
+            let over = false
+            for i in n.list { if glsl_say(mut o, t, i) { over = true; break } }
+            if n.n == 1 { glsl_put(mut o, "}") }
+            return over
+        }
+        .Let => glsl_let(mut o, t, at),
+        .Run => { let _ = glsl_value(mut o, t, n.list[0]) }
+        .If => { return glsl_if(mut o, t, at) }
+        .For | .Do => glsl_repeat(mut o, t, at),
+        .Switch => glsl_switch_out(mut o, t, at),
+        .Break => { glsl_break(mut o); return true }
+        .Next => { glsl_skip(mut o); return true }
+        .Return | .Discard => { glsl_return(mut o, t, at); return true }
+        _ => {}
+    }
+    false
+}
+
+priv fn glsl_let(mut o: GlslOut, t: GlslTree, at: u64) {
+    let (v, ty) = (t.nodes[at].n, t.nodes[at].ty)
+    let leaves = glsl_leaves(t, ty)
+    o.homes[v] = o.frames.len()
+    if t.nodes[at].list.len() == 0 {
+        // GLSL does not say what is in it, and cards have a 0 there.
+        for k in 0..leaves.len() { let many = glsl_many(mut o, leaves[k].many); glsl_put(mut o, "${glsl_c(leaves[k].base, o.wide[v])} v${v}_$k$many = {0};") }
+        return
+    }
+    let value = glsl_value(mut o, t, t.nodes[at].list[0])
+    if t.vars[v].sets == 0 && glsl_fix(mut o, t, v, value) { return }
+    if value.wide && !o.wide[v] { o.wide[v] = true; o.changed = true }
+    for k in 0..leaves.len() {
+        let (c, n) = (glsl_c(leaves[k].base, o.wide[v]), leaves[k].many)
+        if n == 0 { glsl_put(mut o, "$c v${v}_$k = ${glsl_part(value, k, leaves[k].base, o.wide[v])};"); continue }
+        let many = glsl_many(mut o, n)
+        glsl_put(mut o, "$c v${v}_$k$many; for (int k = 0; k < $n; k++) v${v}_$k[k] = ${glsl_widened("(${value.parts[k]})[k]", leaves[k].base, o.wide[v] && !value.wide)};")
+    }
+}
+
+/// Opens a branch for those pixels at work whose `if` says yes, and gives the name of their mask. `cheap` branches are walked in any
+/// case: that takes less time than asking.
+priv fn glsl_fork(mut o: GlslOut, yes: str, cheap: bool) -> str {
+    let id = glsl_new(mut o)
+    let mask = glsl_mask(o)
+    glsl_put(mut o, "M m$id = $mask & $yes;")
+    glsl_put(mut o, if cheap { "{" } else { "if (any_(m$id)) {" })
+    glsl_open(mut o, .Branch, "m$id", true, id, NOWHERE)
+    "m$id"
+}
+
+priv fn glsl_if(mut o: GlslOut, t: GlslTree, at: u64) -> bool {
+    let n = t.nodes[at]
+    let (then, other) = (n.list[1], n.list[2])
+    if glsl_constant(t, n.list[0]) is .Some(yes) { return if yes != 0.0 { glsl_say(mut o, t, then) } else if other != NOWHERE { glsl_say(mut o, t, other) } else { false } }
+    let c = glsl_value(mut o, t, n.list[0])
+    if !c.wide {
+        glsl_put(mut o, "if (${c.parts[0]}) {")
+        glsl_open(mut o, .Branch, "", false, 0, NOWHERE)
+        let a = glsl_say(mut o, t, then)
+        glsl_close(mut o)
+        glsl_put(mut o, "}")
+        if other == NOWHERE { return false }
+        glsl_put(mut o, "else {")
+        glsl_open(mut o, .Branch, "", false, 0, NOWHERE)
+        let b = glsl_say(mut o, t, other)
+        glsl_close(mut o)
+        glsl_put(mut o, "}")
+        return a && b
+    }
+    let a = glsl_fork(mut o, c.parts[0], !n.jumps && t.nodes[then].cost <= GLSL_CHEAP)
+    let _ = glsl_say(mut o, t, then)
+    glsl_close(mut o)
+    glsl_put(mut o, "}")
+    if other != NOWHERE {
+        let b = glsl_fork(mut o, "~${c.parts[0]}", !n.jumps && t.nodes[other].cost <= GLSL_CHEAP)
+        let _ = glsl_say(mut o, t, other)
+        glsl_close(mut o)
+        glsl_put(mut o, "}")
+        if n.jumps { glsl_still(mut o, "$a | $b") }
+    } else if n.jumps { let mask = glsl_mask(o); glsl_still(mut o, "$a | ($mask & ~${c.parts[0]})") }
+    false
+}
+
+/// Writes `for`, `while` and `do`.
+priv fn glsl_repeat(mut o: GlslOut, t: GlslTree, at: u64) {
+    let n = t.nodes[at]
+    let begins = n.op is .For
+    let (again, body) = if begins { (n.list[1], n.list[3]) } else { (n.list[1], n.list[0]) }
+    let (loose, skips, gone, id) = (o.loose[at], o.skips[at], n.gone, glsl_new(mut o))
+    let around = glsl_mask(o)
+    glsl_put(mut o, "{")
+    glsl_open(mut o, .Loop, "", loose, id, at)
+    let me = o.frames.len() - 1
+    if begins { let _ = glsl_say(mut o, t, n.list[0]) }
+    if loose {
+        glsl_put(mut o, "M in$id = $around, out$id = NONE;")
+        o.frames[me].mask = "in$id"
+        o.frames[me].owner = me
+        o.frames[me].end = "e$id"
+    }
+    glsl_put(mut o, "for (;;) {")
+    if begins { glsl_ask(mut o, t, at, again) }
+    let inner = glsl_new(mut o)
+    if loose || skips { let mask = glsl_mask(o); glsl_put(mut o, "M m$inner = $mask;") }
+    glsl_put(mut o, "{")
+    glsl_open(mut o, .Body, if loose || skips { "m$inner" } else { "" }, skips, inner, at)
+    o.frames[me + 1].next = "n$inner"
+    let _ = glsl_say(mut o, t, body)
+    glsl_close(mut o)
+    glsl_put(mut o, "n$inner: ;")
+    glsl_put(mut o, "}")
+    if loose && t.nodes[body].jumps { glsl_put(mut o, "if (!any_(in$id)) break;") }
+    if begins { if n.list[2] != NOWHERE { let _ = glsl_value(mut o, t, n.list[2]) } } else { glsl_ask(mut o, t, at, again) }
+    if !glsl_short(t, at) { glsl_put(mut o, "if (*g->stop) break;") }
+    glsl_put(mut o, "}")
+    glsl_close(mut o)
+    if loose && gone { glsl_still(mut o, "out$id") }
+    glsl_put(mut o, "}")
+}
+
+/// Asks the condition of the loop at `at`, and leaves it with those for whom it is over.
+priv fn glsl_ask(mut o: GlslOut, t: GlslTree, at: u64, again: u64) {
+    if again == NOWHERE { return }
+    if glsl_constant(t, again) is .Some(v) { if v != 0.0 { return } }
+    let c = glsl_value(mut o, t, again)
+    let id = o.frames[o.frames.len() - 1].id
+    if c.wide {
+        glsl_loosen(mut o, at)
+        glsl_put(mut o, "out$id |= in$id & ~${c.parts[0]}; in$id &= ${c.parts[0]}; if (!any_(in$id)) break;")
+    } else { glsl_put(mut o, if o.loose[at] { "if (!${c.parts[0]}) { out$id |= in$id; break; }" } else { "if (!${c.parts[0]}) break;" }) }
+}
+
+/// Whether a loop counts to a small number that is known and has little work in it, so that nobody has to see to it that it ends.
+priv fn glsl_short(t: GlslTree, at: u64) -> bool {
+    let n = t.nodes[at]
+    if !(n.op is .For) || t.nodes[n.list[3]].cost >= GLSL_LONG || n.list[1] == NOWHERE || n.list[2] == NOWHERE || t.nodes[n.list[0]].list.len() != 1 { return false }
+    let (start, ask, step) = (t.nodes[t.nodes[n.list[0]].list[0]].clone(), t.nodes[n.list[1]].clone(), t.nodes[n.list[2]].clone())
+    if !(start.op is .Let) || start.list.len() != 1 || !(ask.op is .Two) || !(step.op is .Count) || step.text != "+" || !(ask.text == "<" || ask.text == "<=") { return false }
+    let v = start.n
+    if t.vars[v].sets != 1 || !(t.nodes[step.list[0]].op is .Var) || t.nodes[step.list[0]].n != v { return false }
+    let side = t.nodes[ask.list[0]].clone()
+    // `i < 5`, or `float(i) < 5.0`
+    while side.op is .Make && side.list.len() == 1 { side = t.nodes[side.list[0]].clone() }
+    if !(side.op is .Var) || side.n != v { return false }
+    let (from, to) = (glsl_constant(t, start.list[0]) ?? { return false }, glsl_constant(t, ask.list[1]) ?? { return false })
+    // Beyond that, adding 1 may change nothing or start over.
+    from >= -1.0e6 && to <= 1.0e6 && to - from <= 32.0
+}
+
+/// The frame of the loop or switch around this point, or only of a loop.
+priv fn glsl_around(o: GlslOut, loops: bool) -> u64 {
+    let i = o.frames.len() - 1
+    while i > 0 && !(o.frames[i].way is .Loop) && (loops || !(o.frames[i].way is .Switch)) { i -= 1 }
+    i
+}
+
+priv fn glsl_break(mut o: GlslOut) {
+    let at = glsl_around(o, false)
+    let (mask, owner, id) = (glsl_mask(o), o.frames[o.frames.len() - 1].owner, o.frames[at].id)
+    if o.frames[at].way is .Switch { glsl_put(mut o, "$mask = NONE;"); glsl_leave(mut o, ""); return }
+    // All that are in the loop leave it together.
+    if owner < at || (owner == at && !o.frames[at].loose) { glsl_put(mut o, "break;"); return }
+    glsl_loosen(mut o, o.frames[at].node)
+    glsl_put(mut o, "out$id |= $mask; in$id &= ~$mask; $mask = NONE;")
+    glsl_leave(mut o, "")
+}
+
+priv fn glsl_skip(mut o: GlslOut) {
+    let at = glsl_around(o, true)
+    let (mask, owner) = (glsl_mask(o), o.frames[o.frames.len() - 1].owner)
+    if owner <= at + 1 { let next = o.frames[at + 1].next.clone(); glsl_put(mut o, "goto $next;"); return }
+    let node = o.frames[at].node
+    if !o.skips[node] { o.skips[node] = true; o.changed = true }
+    for i in at + 1..owner + 1 { if o.frames[i].way is .Switch { glsl_put(mut o, "in${o.frames[i].id} &= ~$mask;") } }
+    glsl_put(mut o, "$mask = NONE;")
+    glsl_leave(mut o, "")
+}
+
+/// Writes `return` and `discard`.
+priv fn glsl_return(mut o: GlslOut, t: GlslTree, at: u64) {
+    let mask = glsl_mask(o)
+    let (owner, f) = (o.frames[o.frames.len() - 1].owner, o.func)
+    if t.nodes[at].op is .Discard { glsl_put(mut o, "g->dead |= $mask;") }
+    if t.nodes[at].list.len() > 0 {
+        let value = glsl_value(mut o, t, t.nodes[at].list[0])
+        let (some, loops) = (false, false)
+        for w in o.frames { if w.loose { some = true }; if w.way is .Loop { loops = true } }
+        if (some || value.wide) && !o.gives[f] { o.gives[f] = true; o.changed = true }
+        let leaves = glsl_leaves(t, t.funcs[f].ty)
+        // Whoever returns later writes over what the first ones leave behind.
+        let mixes = some && (o.returned || loops)
+        for k in 0..leaves.len() {
+            let (n, base) = (leaves[k].many, leaves[k].base)
+            let new = if n == 0 { glsl_part(value, k, base, o.gives[f]) } else { glsl_widened("(${value.parts[k]})[k]", base, o.gives[f] && !value.wide) }
+            let to = if n == 0 { "r$k" } else { "r$k[k]" }
+            glsl_put(mut o, "${if n == 0 { "" } else { "for (int k = 0; k < $n; k++) " }}$to = ${if mixes { "sel_($mask, $new, $to)" } else { new }};")
+        }
+        o.returned = true
+    }
+    if owner == 0 { glsl_put(mut o, "goto leave;"); return }
+    if !o.early[f] { o.early[f] = true; o.changed = true }
+    for i in 0..owner + 1 { if o.frames[i].way is .Loop | .Switch {
+        if o.frames[i].way is .Loop { glsl_loosen(mut o, o.frames[i].node) }
+        glsl_put(mut o, "in${o.frames[i].id} &= ~$mask;")
+    } }
+    glsl_put(mut o, "$mask = NONE;")
+    glsl_leave(mut o, "")
+}
+
+/// Writes a `switch`: every pixel comes in at its own `case` and stays at work until its `break`.
+priv fn glsl_switch_out(mut o: GlslOut, t: GlslTree, at: u64) {
+    let n = t.nodes[at]
+    let id = glsl_new(mut o)
+    let around = glsl_mask(o)
+    glsl_put(mut o, "{")
+    let value = glsl_value(mut o, t, n.list[0])
+    let base = glsl_base(value.ty)
+    let what = glsl_hold(mut o, base, true, glsl_part(value, 0, base, true))
+    glsl_put(mut o, "M in$id = $around, m$id = NONE, known$id = NONE;")
+    for i in n.list { if t.nodes[i].op is .Case { let v = glsl_value(mut o, t, t.nodes[i].list[0]); glsl_put(mut o, "known$id |= $what == ${v.parts[0]};") } }
+    glsl_open(mut o, .Switch, "m$id", true, id, at)
+    let me = o.frames.len() - 1
+    let i: u64 = 1
+    while i < n.list.len() {
+        // The cases that begin here, and what they do up to the next one.
+        while i < n.list.len() && (t.nodes[n.list[i]].op is .Case | .Default) {
+            if t.nodes[n.list[i]].op is .Default { glsl_put(mut o, "m$id |= in$id & ~known$id;") }
+            else { let v = glsl_value(mut o, t, t.nodes[n.list[i]].list[0]); glsl_put(mut o, "m$id |= in$id & ($what == ${v.parts[0]});") }
+            i += 1
+        }
+        let end = "e${glsl_new(mut o)}"
+        o.frames[me].end = end.clone()
+        o.frames[me].marked = false
+        glsl_leave(mut o, "if (!any_(m$id)) ")
+        let over = false
+        while i < n.list.len() && !(t.nodes[n.list[i]].op is .Case | .Default) { if !over { over = glsl_say(mut o, t, n.list[i]) }; i += 1 }
+        glsl_put(mut o, "$end: ;")
+    }
+    o.frames[me].marked = false
+    glsl_close(mut o)
+    if n.jumps { glsl_still(mut o, "in$id") }
+    glsl_put(mut o, "}")
+}

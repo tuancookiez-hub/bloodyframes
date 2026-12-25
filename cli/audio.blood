@@ -4,24 +4,23 @@ namespace bloodyframes
 /// The rate of the sound in rendered films, so that what is measured is what they have.
 priv const FILM_RATE: u64 = 44100
 
-/// `audio SCENE [RANGE]`.
+/// `audio SCENE [RANGE] [OUT.wav]`.
 priv fn audio(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, svg.Error, image.Error, SceneError } {
-    let path = scene_path(a, "audio SCENE [RANGE]")?
-    if a.words.len() > 2 { fail SceneError { message: "audio takes a scene and one range. `help audio` lists the options." } }
+    let path = scene_path(a, "audio SCENE [RANGE] [OUT.wav]")?
     // Told before the scene is compiled.
-    let (out, picture) = (a.get("out", ""), a.get("waveform", ""))
-    let kinds: Vec<str> = ["wav", "mp3", "m4a", "flac"]
-    if out != "" && !kinds.contains(ending_of(out)) { fail SceneError { message: "Sound can be .wav, .mp3, .m4a or .flac, not $out" } }
+    let (when, out) = after_scene(a, "audio", ["wav", "mp3", "m4a", "flac"])?
+    let picture = a.get("waveform", "")
+    if a.has("float") && ending_of(out) != "wav" { fail SceneError { message: "--float is for a .wav file: write its name too" } }
     if picture != "" && ending_of(picture) != "png" { fail SceneError { message: "The picture of the sound is a .png, not $picture" } }
     let width = a.whole("width", 1600)?
 
-    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(true))
+    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(a, true))
     defer m.close()
     let fonts = Fonts.load(m.dir)?
     let r = open_reel(path, mut fonts, m)?
-    let sound = scene_sound(r.id, mut fonts, m) catch { SceneError { message } => { fail SceneError { message: told(explain(message, r.files, path)) } } }
+    let sound = scene_sound(r.id, mut fonts, m) catch { SceneError { message } => { fail scene_mistake(message, r.files, path) } }
     scene_close(r.id)
-    let spec = if a.words.len() > 1 { a.words[1].clone() } else { a.get("range", "all") }
+    let spec = if when == "" { "all" } else { when }
     let (from, to) = r.times.frames_in(spec)?
     let tracks = audio_tracks(sound)?
     if tracks.len() == 0 {
@@ -29,7 +28,7 @@ priv fn audio(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
         std.sys.Stdio.write_out(if a.has("json") { "{\"sound\":false}\n" } else { "${name_of(path)} has no sound\n" })?
         return
     }
-    for t in tracks { if !m.has_file(t.file) { fail SceneError { message: told(explain("There is no ${t.file} in ${m.dir}", r.files, path)) } } }
+    for t in tracks { if !m.has_file(t.file) { fail scene_mistake("There is no ${t.file} in ${m.dir}", r.files, path) } }
 
     // One frame is too short to hear or to measure.
     let moment: Option<u64> = if to == from + 1 && spec != "all" && !spec.contains("..") { .Some(from) } else { .None }
@@ -38,7 +37,7 @@ priv fn audio(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
         to = std.num.min(at + r.info.fps, r.info.frames)
     }
     let (rate, fps) = (FILM_RATE, r.info.fps)
-    let mixer = m.mixer(tracks, r.info.frames.to_f64() / fps.to_f64(), from * rate / fps, to * rate / fps, rate, Master {})?
+    let mixer = m.mixer(tracks, r.info.frames.to_f64() / fps.to_f64(), from * rate / fps, to * rate / fps, rate, audio_master(sound)?) catch { SceneError { message } => { fail scene_mistake(message, r.files, path) } }
     let mix = mixer.finish()
     let sections: Vec<Section> = []
     for s in r.times.scenes {
@@ -95,7 +94,7 @@ priv fn write_sound(mix: Sound, out: str, a: Args) needs { MediaSys, std.sys.Fs,
     let samples = Vec.with_capacity<f32>(mix.left.len() * 2)
     for i in 0..mix.left.len() { samples.push(mix.left[i]); samples.push(mix.right[i]) }
     let end = ending_of(out)
-    if end == "wav" { std.sys.Fs.write(out, wav_of(samples, mix.rate))?; return }
+    if end == "wav" { std.sys.Fs.write(out, wav_of(samples, mix.rate, a.has("float")))?; return }
     let args: Vec<str> = ["-y", "-loglevel", "error", "-f", "f32le", "-ar", "${mix.rate}", "-ac", "2", "-i", "-"]
     if end != "flac" { args.push("-b:a"); args.push(a.get("bitrate", "192k")) }
     args.push(out.clone())

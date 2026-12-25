@@ -86,12 +86,24 @@ test "a photo is read as on Shadertoy, films and other shaders plainly" {
     }
 }
 
+test "what is below a shader is a picture too, and comes after the others" {
+    provide { Known } {
+        let source = "uniform shader uBackdrop;\nuniform shader soft;\nuniform shader photo;\nhalf4 main(float2 p) { return uBackdrop.eval(p) + soft.eval(p) + photo.eval(p); }"
+        let s = Shader { source, width: 100.0, height: 50.0, reach: 4.0 }.input("soft", BACKDROP, blur: 3.0).input("photo", "a.png")
+        let text = behind(s.href(shader_frame()))
+        assert text.starts_with("bf-below:100.0 50.0 1.0 4.0 2\ni photo linear clamp a.png\ni soft linear clamp bf-backdrop\nb 3.0\ni uBackdrop linear clamp bf-backdrop\n\n\n1 4\n")
+        assert text.contains("return bf_below(uBackdrop, p) + bf_below(soft, p) + bf_eval(photo, p); }")
+        let toy = Shader { source: "void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, p / iResolution.xy); }" }
+        assert behind(toy.input("iChannel0", BACKDROP).href(shader_frame())).starts_with("bf-below:640.0 360.0 1.0 -1.0 0\nu iResolution 640.0 360.0 1\ni iChannel0 linear clamp bf-backdrop\n")
+    }
+}
+
 priv fn told_of(s: Shader) -> str {
     let f = shader_frame()
     let (w, h) = size(s, f)
     let code = words_of(s.source)
     let given = given_names(f, w, h)
-    wrong_in(s, code, read_code(s.source, code, mut given), w, h)
+    wrong_in(s, code, read_code(s.source, code, [], mut given), w, h)
 }
 
 test "a mistake in a shader is told in words" {

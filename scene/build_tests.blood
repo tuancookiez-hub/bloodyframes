@@ -34,7 +34,7 @@ pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
 "#)?
             let fonts = Fonts.load(dir.path())?
             // As the preview has it, so that a library made without optimising is tested too.
-            let m = Media.for_scene(dir.path(), "ffmpeg", compiling(true))
+            let m = Media.for_scene(dir.path(), "ffmpeg", compiling(Args {}, true))
             defer m.close()
             assert uncompiled(path)
             let r = open_reel(path, mut fonts, m)?

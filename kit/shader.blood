@@ -1,5 +1,5 @@
-/// Shaders: small programs that give every pixel its colour, run by the graphics card. The address of the picture holds the
-/// whole program and its values. shade.c draws it.
+/// Shaders: small programs that give every pixel its colour. The address of the picture holds the whole program and its values.
+/// shade.c draws it with OpenGL, and soft_run.c without.
 namespace bf
 
 /// A shader, where it goes, and the values it gets:
@@ -21,11 +21,15 @@ pub struct Shader {
     /// Left out, it is as large as the film.
     pub width: f64 = -1.0,
     pub height: f64 = -1.0,
-    /// Pixels for each unit of width and height. 2 is finer, 0.5 is quicker. The shader's coordinates stay the same.
+    /// Pixels for each unit of width and height, or for each pixel of the film when the shader reads what is below it. 2 is finer, 0.5
+    /// is quicker. The shader's coordinates stay the same.
     pub density: f64 = 1.0,
     /// Uses the alpha that `mainImage` writes; the colour is an ordinary one, not multiplied. Skia's form always does, and its
     /// colour must be multiplied by alpha, as in Skia.
     pub transparent: bool = false,
+    /// For one that reads what is below it: how far outside of its own rectangle it looks. Left out, it sees the whole film. A
+    /// small number is quicker.
+    pub reach: f64 = -1.0,
     /// What `number`, `color` and `input` add.
     pub uniforms: Vec<Uniform> = [],
     pub inputs: Vec<Input> = [],
@@ -42,7 +46,18 @@ pub struct Input { pub name: str, pub picture: str, pub how: Reading }
 pub enum Filter { Auto, Linear, Nearest, Mipmap }
 /// What it reads outside of the picture. Left out, Shadertoy's form repeats a picture, and everything else ends at the edge.
 pub enum Wrap { Auto, Clamp, Repeat }
-pub struct Reading { pub filter: Filter = .Auto, pub wrap: Wrap = .Auto }
+/// `blur` softens the picture first, as `blur()` does in CSS. It counts in pixels of the picture, and for what is below the shader in
+/// units of the scene.
+pub struct Reading { pub filter: Filter = .Auto, pub wrap: Wrap = .Auto, pub blur: f64 = 0.0 }
+
+/// What is painted below the shader so far, for `input`: `.input("iChannel0", bf.BACKDROP)`. The name `uBackdrop` stands for it
+/// without being asked, so that a shader can bend, blur or colour the picture it lies on:
+///
+///     uniform shader uBackdrop;
+///     half4 main(float2 p) { return uBackdrop.eval(p + float2(6.0 * sin(p.y * 0.05), 0.0)); }
+///
+/// It sees through the `<g>` it is in, so such a shader can be faded, turned, cut and masked like any picture.
+pub const BACKDROP: str = "bf-backdrop"
 
 /// Gives a `uniform` its value. One that is left out has the value the shader gives it, or 0.
 pub fn Shader.number(s: Shader, name: str, value: f64) -> Shader { with_uniform(s.clone(), Uniform { name: name.clone(), values: [value] }) }
@@ -56,8 +71,8 @@ pub fn Shader.color(s: Shader, name: str, value: Color) -> Shader { with_uniform
 /// The colours of a list.
 pub fn Shader.colors(s: Shader, name: str, values: Vec<Color>) -> Shader { with_uniform(s.clone(), Uniform { name: name.clone(), values: parts_of(values), colors: true }) }
 
-/// A picture for a `sampler2D` such as iChannel0: a file in `media`, or the `href` of a clip or of another shader. How it is read
-/// can follow: `.input("iChannel0", "photo.jpg", filter: .Nearest)`.
+/// A picture for a `sampler2D` such as iChannel0: a file in `media`, the `href` of a clip or of another shader, or `bf.BACKDROP`.
+/// How it is read can follow: `.input("iChannel0", "photo.jpg", filter: .Nearest)`.
 pub fn Shader.input(s: Shader, name: str, picture: str, how: Reading = Reading {}) -> Shader {
     let s = s.clone()
     s.inputs.retain { i => i.name != name }
@@ -90,13 +105,18 @@ pub fn Shader.href(s: Shader, f: Frame) -> str needs { Renderer } {
     let down = std.f64.max(1.0, (h * s.density).round()).to_u64()
     let body = plain_source(if s.file == "" { s.source.clone() } else { read(s.file) })
     let code = words_of(body)
+    let inputs = s.inputs.clone()
+    if has(code, "uBackdrop") && !(inputs.any { i => i.name == "uBackdrop" }) { inputs.push(Input { name: "uBackdrop", picture: BACKDROP, how: Reading {} }) }
+    let under: Vec<str> = [i.name.clone() for i in inputs if i.picture == BACKDROP]
+    let below = under.len() > 0
     let given = given_names(f, w, h)
-    let r = read_code(body, code, mut given)
+    let r = read_code(body, code, under, mut given)
     let wrong = wrong_in(s, code, r, w, h)
     if wrong != "" { stop(wrong) }
 
     let mode: u64 = if !r.toy { 2 } else if s.transparent { 1 } else { 0 }
-    let head = "$across $down $mode\nu bf_view ${w / across.to_f64()} ${h / down.to_f64()} $down 0\n"
+    // One that reads what is below it is drawn where it lies in the film, pixel by pixel, and only the renderer knows where that is.
+    let head = if below { "$w $h ${s.density} ${s.reach} $mode\n" } else { "$across $down $mode\nu bf_view ${w / across.to_f64()} ${h / down.to_f64()} $down 0\n" }
     if r.flat { given[0].value = "$w $h" }
     for u in s.uniforms { for g in mut given { if g.name == u.name { g.value = "" } } }
     // Only what the shader reads, so that frames that look the same have the same address.
@@ -106,13 +126,20 @@ pub fn Shader.href(s: Shader, f: Frame) -> str needs { Renderer } {
         for v in u.values { head.push(" $v") }
         head.push("\n")
     }
-    for i in s.inputs { head.push("i ${i.name} ${reading(i, r.toy)} ${i.picture}\n") }
+    // What is below comes last: the renderer looks at the other pictures first.
+    for last in [false, true] {
+        for i in inputs {
+            if (i.picture == BACKDROP) != last { continue }
+            head.push("i ${i.name} ${reading(i, r.toy)} ${i.picture}\n")
+            if i.how.blur > 0.0 { head.push("b ${i.how.blur}\n") }
+        }
+    }
 
     // Named in what the driver says about it.
     let file = if s.file == "" { "" } else { "media/${s.file}" }
     let last = body.trim_end_view().count("\n") + 1
-    let out = "bf-shader:"
-    std.enc.push_percent(mut out, "$head\n$file\n1 $last\n${program(edited(body, r.edits), given, r.toy, s.transparent)}", .Component)
+    let out = if below { "bf-below:" } else { "bf-shader:" }
+    std.enc.push_percent(mut out, "$head\n$file\n1 $last\n${program(edited(body, r.edits), given, r.toy, s.transparent, below)}", .Component)
     // A comment may say NaN, which `finish` would take for a number that went wrong.
     out.replace("NaN", "%4EaN")
 }
@@ -123,12 +150,16 @@ priv fn wrong_in(s: Shader, code: Vec<Word>, r: Reads, w: f64, h: f64) -> str {
     for (what, n) in [("width", w), ("height", h), ("density", s.density)] {
         if !(n > 0.0) || !n.is_finite() { return "The $what of a shader is $n, it must be a number above 0" }
     }
+    if !s.reach.is_finite() { return "The reach of a shader is ${s.reach}, it must be a number" }
     for u in s.uniforms {
         if !has(code, u.name) { return "The shader has no uniform ${u.name}" }
         if u.values.len() == 0 { return "The uniform ${u.name} is an empty list" }
         for v in u.values { if !v.is_finite() { return "The uniform ${u.name} is $v, it must be a number" } }
     }
-    for i in s.inputs { if !has(code, i.name) { return "The shader has no input ${i.name}" } }
+    for i in s.inputs {
+        if !has(code, i.name) { return "The shader has no input ${i.name}" }
+        if !i.how.blur.is_finite() { return "The blur of ${i.name} is ${i.how.blur}, it must be a number" }
+    }
     ""
 }
 
@@ -166,6 +197,7 @@ priv fn given_names(f: Frame, w: f64, h: f64) -> Vec<Given> {
         Given { name: "iChannel1", kind: "sampler2D" },
         Given { name: "iChannel2", kind: "sampler2D" },
         Given { name: "iChannel3", kind: "sampler2D" },
+        Given { name: "uBackdrop", kind: "sampler2D" },
     ]
 }
 
@@ -226,8 +258,8 @@ priv fn has(code: Vec<Word>, name: str) -> bool {
 /// `edits` are the parts to replace: from, to, and the new text.
 priv struct Reads { toy: bool, skia: bool, flat: bool, edits: Vec<(u64, u64, str)> }
 
-/// Goes through the code once, and marks the given names that it uses.
-priv fn read_code(body: str, code: Vec<Word>, mut given: Vec<Given>) -> Reads {
+/// Goes through the code once, and marks the given names that it uses. `under` are those that stand for what is below the shader.
+priv fn read_code(body: str, code: Vec<Word>, under: Vec<str>, mut given: Vec<Given>) -> Reads {
     let r = Reads { toy: false, skia: false, flat: false, edits: [] }
     let declaring = false
     let children: Vec<str> = []
@@ -244,9 +276,9 @@ priv fn read_code(body: str, code: Vec<Word>, mut given: Vec<Given>) -> Reads {
             // Skia's `uniform shader photo;`, `photo.eval(at)` and `layout(color)`.
             "shader" => { if before == "uniform" { children.push(next.to_owned()); r.edits.push((code[i].at, code[i].at + 6, "sampler2D")) } }
             "layout" => { if next == "(" && code[i + 2].text == "color" { r.edits.push((code[i].at, code[i + 3].at + 1, "")) } }
-            _ => { if call && children.contains(word) { r.edits.push((code[i].at, code[i + 3].at + 1, "bf_eval($word, ")) } }
+            _ => { if call && children.contains(word) { r.edits.push((code[i].at, code[i + 3].at + 1, "${if under.contains(word) { "bf_below" } else { "bf_eval" }}($word, ")) } }
         }
-        if before == "." || !word.starts_with("i") { continue }
+        if before == "." || !(word.starts_with("i") || word == "uBackdrop") { continue }
         for g in mut given {
             if g.name != word { continue }
             g.used = true
@@ -265,19 +297,21 @@ priv fn edited(body: str, edits: Vec<(u64, u64, str)>) -> str {
 }
 
 /// The whole program in GLSL. `#line` keeps the line numbers of the author; what comes after is numbered from a million.
-priv fn program(body: str, given: Vec<Given>, toy: bool, transparent: bool) -> str {
+priv fn program(body: str, given: Vec<Given>, toy: bool, transparent: bool, below: bool) -> str {
+    let view = if below { UNDER.clone() } else { "uniform vec4 bf_view;" }
     if !toy {
+        let at = if below { "(bf_place * vec3(gl_FragCoord.xy, 1.0)).xy" } else { "vec2(gl_FragCoord.x, bf_view.z - gl_FragCoord.y) * bf_view.xy" }
         return """
             #version 330 core
             out vec4 bf_color;
-            uniform vec4 bf_view;
+            $view
             $SKIA
             #line 1
             $body
             #line 1000000
             #undef main
             void main() {
-            bf_color = clamp(bf_main(vec2(gl_FragCoord.x, bf_view.z - gl_FragCoord.y) * bf_view.xy), 0.0, 1.0);
+            bf_color = clamp(bf_main($at), 0.0, 1.0);
             bf_color.rgb = min(bf_color.rgb, bf_color.a);
             }
 
@@ -286,23 +320,52 @@ priv fn program(body: str, given: Vec<Given>, toy: bool, transparent: bool) -> s
     let declared = ""
     for g in given { if g.used && !g.own { declared.push("uniform ${g.kind} ${g.name}${g.list};\n") } }
     let color = if transparent { "vec4(bf_color.rgb * bf_color.a, bf_color.a)" } else { "vec4(bf_color.rgb, 1.0)" }
+    let reading = if below { TOY_UNDER.clone() } else { "\x23define texture2D texture" }
+    let at = if below { "(bf_place * vec3(gl_FragCoord.xy, 1.0)).xy" } else { "gl_FragCoord.xy * bf_view.xy" }
     """
     #version 330 core
     out vec4 bf_color;
-    uniform vec4 bf_view;
-    $declared#define texture2D texture
+    $view
+    $declared$reading
     #line 1
     $body
     #line 1000000
     void main() {
     bf_color = vec4(0.0, 0.0, 0.0, 1.0);
-    mainImage(bf_color, gl_FragCoord.xy * bf_view.xy);
+    mainImage(bf_color, $at);
     bf_color = clamp(bf_color, 0.0, 1.0);
     bf_color = $color;
     }
 
     """
 }
+
+/// For a shader that reads what is below it. `bf_place` takes a pixel to the units of the shader, and `bf_at` a point there to the
+/// picture below, which reaches beyond the shader and may lie at a slant. `bf_span` is the size of the shader, `bf_size` that of the picture.
+priv const UNDER: str = """
+    uniform mat3 bf_place;
+    uniform mat3 bf_at;
+    uniform vec2 bf_span;
+    uniform ivec2 bf_size;
+    vec4 bf_below(sampler2D s, vec2 at) { return texture(s, (bf_at * vec3(at, 1.0)).xy); }
+    """
+
+/// Shadertoy reads its pictures from 0 to 1, so there the one below has to look as if it were as large as the shader. A sampler cannot
+/// be compared with another; it is known by its size, which the renderer gives to no other picture.
+priv const TOY_UNDER: str = """
+    bool bf_is_below(sampler2D s) { return textureSize(s, 0) == bf_size; }
+    vec2 bf_uv(sampler2D s, vec2 uv) { return bf_is_below(s) ? (bf_at * vec3(uv * bf_span, 1.0)).xy : uv; }
+    vec4 bf_texture(sampler2D s, vec2 uv) { return texture(s, bf_uv(s, uv)); }
+    vec4 bf_texture(sampler2D s, vec2 uv, float bias) { return texture(s, bf_uv(s, uv), bias); }
+    vec4 bf_lod(sampler2D s, vec2 uv, float lod) { return textureLod(s, bf_uv(s, uv), lod); }
+    vec4 bf_texel(sampler2D s, ivec2 at, int lod) { return bf_is_below(s) ? textureLod(s, (bf_at * vec3((vec2(at) + 0.5) * exp2(float(lod)), 1.0)).xy, float(lod)) : texelFetch(s, at, lod); }
+    ivec2 bf_sizes(sampler2D s, int lod) { return bf_is_below(s) ? max(ivec2(bf_span) >> lod, ivec2(1)) : textureSize(s, lod); }
+    #define texture bf_texture
+    #define texture2D bf_texture
+    #define textureLod bf_lod
+    #define texelFetch bf_texel
+    #define textureSize bf_sizes
+    """
 
 /// Skia's names for the same things.
 priv const SKIA: str = """
@@ -326,6 +389,7 @@ priv const SKIA: str = """
     #define half4x4 mat4
     #define half float
     #define saturate(x) clamp(x, 0.0, 1.0)
+    vec4 unpremul(vec4 c) { return vec4(c.rgb / max(c.a, 0.0001), c.a); }
     vec4 bf_eval(sampler2D s, vec2 at) { return texture(s, at / vec2(textureSize(s, 0))); }
     #define main bf_main
     """

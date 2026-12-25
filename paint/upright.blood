@@ -1,0 +1,111 @@
+/// Photos the right way up. A camera held sideways stores a picture that lies, and writes into the file how to turn it (EXIF). Browsers
+/// follow that, and so do scenes, shaders and 3D surfaces here. Only the pictures of a 3D model stay as they are, for it is made for them.
+namespace bloodyframes
+
+/// A picture file as pixels, turned upright.
+priv fn decoded_picture(data: [u8], most: u64) -> image.Image fails { image.Error } {
+    let im = image.decode(data, image.Caps { max_pixels: most })?
+    let lies = photo_lies(data)
+    if lies == 1 { return move im }
+    let (w, h) = (im.w, im.h)
+    let pixels = turned_pixels(im.pixels.view_of(), w.to_u64(), h.to_u64(), lies)
+    if lies < 5 { image.Image { w, h, pixels } } else { image.Image { w: h, h: w, pixels } }
+}
+
+/// How large a picture file is when it is upright, or an SVG file as it says. 0 when it is neither.
+priv fn picture_size(d: [u8]) -> (f64, f64) {
+    if is_drawing(d) {
+        let tree: Option<Tree> = try Tree.parse(std.text.from_utf8_slice(d) ?? "")
+        return if tree is .Some(t) { size_of(t) } else { (0.0, 0.0) }
+    }
+    let .Some(p) = image.probe(d, image.Caps { max_pixels: 100_000_000 }) else { return (0.0, 0.0) }
+    if photo_lies(d) < 5 { (p.w.to_f64(), p.h.to_f64()) } else { (p.h.to_f64(), p.w.to_f64()) }
+}
+
+/// How the picture in a file lies, as EXIF counts it. 1 is upright, 3 upside down, 6 and 8 lie on a side; the others are mirrored as well.
+priv fn photo_lies(d: [u8]) -> u64 {
+    if u16_at(d, 0) == 0xFFD8 {
+        // JPEG: pieces with their length, up to the pixels.
+        let at: u64 = 2
+        while at + 4 <= d.len && d[at] == 255u8 && d[at + 1] != 0xDAu8 {
+            if d[at + 1] == 0xE1u8 && u32_at(d, at + 4) == 0x4578_6966 { return exif_lies(d, at + 10) }
+            at += if d[at + 1] == 255u8 { 1 } else { 2 + u16_at(d, at + 2) }
+        }
+    } else if u32_at(d, 0) == 0x8950_4E47 {
+        // PNG: the piece `eXIf`.
+        let at: u64 = 8
+        while at + 12 <= d.len { if u32_at(d, at + 4) == 0x6558_4966 { return exif_lies(d, at + 8) }; at += 12 + u32_at(d, at) }
+    } else if u32_at(d, 0) == 0x5249_4646 && u32_at(d, 8) == 0x5745_4250 {
+        // WebP: the piece `EXIF`, where some programs repeat the name.
+        let at: u64 = 12
+        while at + 8 <= d.len {
+            if u32_at(d, at) == 0x4558_4946 { return exif_lies(d, at + (if u32_at(d, at + 8) == 0x4578_6966 { 14 } else { 8 })) }
+            let size = exif_number(d, at + 4, 4, true)
+            at += 8 + size + size % 2
+        }
+    }
+    1
+}
+
+priv fn exif_number(d: [u8], at: u64, size: u64, small_first: bool) -> u64 {
+    let out: u64 = 0
+    for i in 0..size { let k = if small_first { at + size - 1 - i } else { at + i }; out = (out << 8) | (if k < d.len { d[k].to_u64() } else { 0 }) }
+    out
+}
+
+/// The entry for how a picture lies in the list that EXIF starts with.
+priv fn exif_lies(d: [u8], start: u64) -> u64 {
+    if start + 8 > d.len { return 1 }
+    let small_first = d[start] == 'I'
+    if exif_number(d, start + 2, 2, small_first) != 42 { return 1 }
+    let list = start + exif_number(d, start + 4, 4, small_first)
+    for i in 0..exif_number(d, list, 2, small_first) {
+        let at = list + 2 + i * 12
+        if exif_number(d, at, 2, small_first) != 0x112 { continue }
+        let lies = exif_number(d, at + 8, 2, small_first)
+        return if lies >= 1 && lies <= 8 { lies } else { 1 }
+    }
+    1
+}
+
+/// The pixels of a `w` by `h` picture that lies as `lies` says, upright.
+priv fn turned_pixels(from: [u8], w: u64, h: u64, lies: u64) -> Vec<u8> {
+    let (wide, high) = (w.to_i64(), h.to_i64())
+    // Where the first pixel comes from, and how far it is from there to the next one, across and down.
+    let (first, across, down): (i64, i64, i64) = match lies {
+        2 => (wide - 1, -1, wide)
+        3 => (wide * high - 1, -1, -wide)
+        4 => (wide * (high - 1), 1, -wide)
+        5 => (0, wide, 1)
+        6 => (wide * (high - 1), -wide, 1)
+        7 => (wide * high - 1, -wide, -1)
+        8 => (wide - 1, wide, -1)
+        _ => (0, 1, wide)
+    }
+    let (columns, rows) = if lies < 5 { (w, h) } else { (h, w) }
+    let out = Vec.filled<u8>(w * h * 4, 0u8)
+    let to = out.slice_mut(0, w * h * 4)
+    for y in 0..rows {
+        let at = first + y.to_i64() * down
+        for x in 0..columns {
+            std.bytes.store_u32_le_slice(mut to, (y * columns + x) * 4, std.bytes.load_u32_le(from, at.to_u64() * 4))
+            at += across
+        }
+    }
+    out
+}
+
+test "a photo is turned upright in all eight ways a camera can hold it" {
+    // An upright picture of three columns and two rows, each pixel its own number, and how it is stored when it lies.
+    let stored: [(u64, u64, [u8; 6]); 8] = [
+        (3, 2, [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]), (3, 2, [3u8, 2u8, 1u8, 6u8, 5u8, 4u8]), (3, 2, [6u8, 5u8, 4u8, 3u8, 2u8, 1u8]), (3, 2, [4u8, 5u8, 6u8, 1u8, 2u8, 3u8]),
+        (2, 3, [1u8, 4u8, 2u8, 5u8, 3u8, 6u8]), (2, 3, [3u8, 6u8, 2u8, 5u8, 1u8, 4u8]), (2, 3, [6u8, 3u8, 5u8, 2u8, 4u8, 1u8]), (2, 3, [4u8, 1u8, 5u8, 2u8, 6u8, 3u8]),
+    ]
+    for i in 0u64..8 {
+        let (w, h, list) = stored[i]
+        let pixels: Vec<u8> = []
+        for n in list { for _k in 0u64..4 { pixels.push(n) } }
+        let up = turned_pixels(pixels.view_of(), w, h, i + 1)
+        assert [up[k * 4] for k in 0u64..6] == [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    }
+}

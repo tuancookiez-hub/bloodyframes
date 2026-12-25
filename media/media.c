@@ -4,13 +4,25 @@
 #define _GNU_SOURCE
 #endif
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define SAID (1 << 20)
 
+// Whether what ffmpeg says is shown, as -v asks: set with 0 or 1, and only told with -1.
+static int loud;
+int32_t bf_media_loud(int32_t on) { if (on >= 0) loud = on; return loud; }
+void bf_media_say(const uint8_t *words, uint64_t len) { fprintf(stderr, "%.*s\n", (int)len, (const char *)words); }
+
 #ifdef _WIN32
 #include <windows.h>
+
+// Everything else on the computer comes first from now on, also before the programs that are started later.
+void bf_media_step_back(void) {
+    HANDLE me = GetCurrentProcess();
+    if (GetPriorityClass(me) != IDLE_PRIORITY_CLASS) SetPriorityClass(me, BELOW_NORMAL_PRIORITY_CLASS);
+}
 
 typedef struct { HANDLE process, pipe, errors; } Tool;
 
@@ -44,6 +56,12 @@ static wchar_t *command_line(const uint8_t *words, uint64_t len) {
     return wide;
 }
 
+// Our own standard error, for a program that writes to it as well.
+static HANDLE own_errors(void) {
+    HANDLE own = NULL, us = GetCurrentProcess();
+    return DuplicateHandle(us, GetStdHandle(STD_ERROR_HANDLE), us, &own, 0, TRUE, DUPLICATE_SAME_ACCESS) ? own : NULL;
+}
+
 // Starts a program. `words` are its path and arguments, each ending in 0. With `feeds` its input is written to and what
 // it complains about is kept; otherwise its output is read. 0 when it does not start.
 uint64_t bf_media_start(const uint8_t *words, uint64_t len, int32_t feeds) {
@@ -53,6 +71,7 @@ uint64_t bf_media_start(const uint8_t *words, uint64_t len, int32_t feeds) {
     HANDLE theirs = NULL, complaints = NULL, null = nothing();
     BOOL ok = t && line && (feeds ? CreatePipe(&theirs, &t->pipe, &open, 1 << 20) && CreatePipe(&t->errors, &complaints, &open, SAID)
                                   : CreatePipe(&t->pipe, &theirs, &open, 1 << 20));
+    if (!feeds && loud) complaints = own_errors();
     if (ok) {
         SetHandleInformation(t->pipe, HANDLE_FLAG_INHERIT, 0);
         if (feeds) SetHandleInformation(t->errors, HANDLE_FLAG_INHERIT, 0);
@@ -66,13 +85,16 @@ uint64_t bf_media_start(const uint8_t *words, uint64_t len, int32_t feeds) {
         s.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         s.StartupInfo.hStdInput = feeds ? theirs : null;
         s.StartupInfo.hStdOutput = feeds ? null : theirs;
-        s.StartupInfo.hStdError = feeds ? complaints : null;
+        s.StartupInfo.hStdError = complaints ? complaints : null;
         s.lpAttributeList = list;
         PROCESS_INFORMATION p = { 0 };
         ok = list && InitializeProcThreadAttributeList(list, 1, 0, &size);
+        // It shares our console, without our Ctrl+C. When we have none, it gets a hidden one, which is one more process. It cannot do
+        // without: `ffmpeg` may be a small program that only starts the real one (Chocolatey), and then its output would be lost.
+        DWORD console = GetConsoleCP() ? CREATE_NEW_PROCESS_GROUP : CREATE_NO_WINDOW;
         if (ok) {
-            ok = UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, give, (feeds ? 3 : 2) * sizeof *give, NULL, NULL)
-                && CreateProcessW(NULL, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, NULL, NULL, &s.StartupInfo, &p);
+            ok = UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, give, (complaints ? 3 : 2) * sizeof *give, NULL, NULL)
+                && CreateProcessW(NULL, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | console, NULL, NULL, &s.StartupInfo, &p);
             DeleteProcThreadAttributeList(list);
         }
         free(list);
@@ -141,8 +163,14 @@ void bf_media_abort(uint64_t id) {
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+// Everything else on the computer comes first from now on, also before the programs that are started later.
+void bf_media_step_back(void) {
+    if (getpriority(PRIO_PROCESS, 0) < 10) (void)setpriority(PRIO_PROCESS, 0, 10);
+}
 
 extern char **environ;
 typedef struct { pid_t process; int pipe, errors; } Tool;
@@ -193,7 +221,7 @@ uint64_t bf_media_start(const uint8_t *words, uint64_t len, int32_t feeds) {
     } else {
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
         posix_spawn_file_actions_adddup2(&files, data[1], 1);
-        posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+        if (!loud) posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
     }
     int failed = posix_spawnp(&t->process, args[0], &files, &how, args, environ);
     posix_spawn_file_actions_destroy(&files);

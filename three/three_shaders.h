@@ -118,8 +118,9 @@ static const char *const fs_mesh = GLSL(
         vec4 look = shadow_look[i];
         vec4 w = vec4(world + n * look.x * (1.0 + 1.42 * (look.z + 0.5) * sqrt(1.0 - min(nl * nl, 1.0))), 1.0);
         vec3 p = vec3(dot(light_row[i * 3], w), dot(light_row[i * 3 + 1], w), dot(light_row[i * 3 + 2], w)) * 0.5 + 0.5;
-        if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z > 1.0) return 1.0;
-        p.z -= shadow_size[i].x * look.y;
+        if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0) return 1.0;
+        // The map ends behind the last thing that throws a shadow, and the shadow goes on.
+        p.z = min(p.z, 1.0) - shadow_size[i].x * look.y;
         float sum = 0.0;
         for (int k = 0; k < 16; k++) {
             vec3 q = p + vec3((vec2(k & 3, k >> 2) - 1.5) / 1.5 * look.z / shadow_size[i].y, 0.0);
@@ -227,9 +228,9 @@ static const char *const fs_mesh = GLSL(
                 float nl = dot(n, l);
                 if (nl <= 0.0) continue;
                 vec3 h = unit(l + v, n); float nh = max(dot(n, h), 0.0); float vh = max(dot(v, h), 0.0);
-                vec3 f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+                vec3 f = f0 + (1.0 - f0) * pow(max(1.0 - vh, 0.0), 5.0);
                 vec3 one = (body * (1.0 - f) / PI + f * (ggx(nh, a) * smith(nl, nv, a))) * power * nl;
-                if (coat > 0.0) { float c = (0.04 + 0.96 * pow(1.0 - vh, 5.0)) * coat; one = one * (1.0 - c) + power * (ggx(nh, a_c) * smith(nl, nv, a_c) * c * nl); }
+                if (coat > 0.0) { float c = (0.04 + 0.96 * pow(max(1.0 - vh, 0.0), 5.0)) * coat; one = one * (1.0 - c) + power * (ggx(nh, a_c) * smith(nl, nv, a_c) * c * nl); }
                 sum += one;
             }
             sum += glow;
