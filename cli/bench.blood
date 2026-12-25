@@ -40,7 +40,7 @@ pub fn draw_grid(mut p: Painter, font: Font, frame: u64) {
 
 /// Writes DIR/export.mp4 and prints the time from the first frame to the finished file.
 priv fn export_grid(move font: Font, frames: u64, dir: str, ffmpeg: str, nvenc: bool, gpu: bool, jobs: u64) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
-    let e = Export { width: W, height: H, fps: 30, first: WARMUP, frames, ffmpeg: ffmpeg.clone(), nvenc, gpu, jobs, bitrate: "8M" }
+    let e = Export { width: W, height: H, fps: whole_rate(30), first: WARMUP, frames, ffmpeg: ffmpeg.clone(), nvenc, gpu, jobs, bitrate: "8M" }
     let began = now_ms()
     let fonts = Fonts { list: [font] }
     export_film(e, "", mut fonts, dir, "$dir/export.mp4")?

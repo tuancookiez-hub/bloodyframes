@@ -60,6 +60,7 @@ priv fn run(args: Vec<str>) -> u8 needs { MediaSys, std.sys.Fs, std.sys.Env, std
         "timeline" => print_timeline(a)?,
         "audio" => audio(a)?,
         "captions" => print_captions(a)?,
+        "beats" => print_beats(a)?,
         _ => { return inspect(a)? }
     }
     0u8

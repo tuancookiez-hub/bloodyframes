@@ -205,7 +205,7 @@ pub struct Compiling {
     /// The film's own options, given with `--with`.
     with: Vec<Attr> = [],
     /// Frames in a second, when not as many as the film says.
-    fps: u64 = 0,
+    fps: Option<Rate> = .None,
     /// Whether somebody watches the film while it is drawn.
     preview: bool = false,
     /// Whether to say that the scene is being compiled. The preview shows it in its window, and whoever reads JSON wants nothing else.
@@ -224,7 +224,7 @@ pub fn Compiling.option(c: Compiling, name: str) -> str {
 priv fn compiling(a: Args, quick: bool) -> Compiling needs { std.sys.Env } {
     let with: Vec<Attr> = []
     for w in a.all("with") { with.push(attr_of(w)) }
-    let c = Compiling { quick, clang: std.sys.Env.var("BLOOD_CC") ?? "", with, fps: std.num.parse_u64(a.get("fps", "")) ?? 0, preview: a.command == "preview", aloud: a.command != "preview" && !a.has("json") }
+    let c = Compiling { quick, clang: std.sys.Env.var("BLOOD_CC") ?? "", with, fps: rate_of(a.get("fps", "")), preview: a.command == "preview", aloud: a.command != "preview" && !a.has("json") }
     if !(std.os.target() is .Windows) || std.sys.Env.var("LIB").is_none() { return c }
     Compiling { env: .Some(["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != "LIB" && v.0 != "Lib" && v.0 != "lib"]), ..c }
 }

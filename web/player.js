@@ -1,7 +1,7 @@
 // The film: its time, its sound, and its pictures, which are asked for ahead and shown when they are due.
 'use strict'
 
-/// { width, height, fps, frames, scenes: [{ name, start, end }] } once the scene has worked for the first time.
+/// { width, height, fps, rate, frames, scenes: [{ name, start, end }] } once the scene has worked for the first time.
 let scene = null
 /// Which load of the scene that is.
 let film = 0

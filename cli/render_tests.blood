@@ -22,7 +22,7 @@ test "the options of render become a plan" {
 
 test "the command line wins over what the film says itself" {
     let export: Vec<Wish> = [Wish { name: w.0.clone(), value: w.1.clone() } for w in [("out", "own.mkv"), ("codec", "h265"), ("crf", "24"), ("preset", "fast"), ("set", "tune=grain"), ("colors", "bt709")]]
-    let info = SceneInfo { width: 64, height: 36, fps: 30, frames: 30, background: "", export }
+    let info = SceneInfo { width: 64, height: 36, fps: whole_rate(30), frames: 30, background: "", export }
     let a = with_own(Args.parse(["film", "--crf", "30", "--set", "aq-mode=2"])?, info, "film/scene.blood")
     assert a.get("crf", "") == "30" && a.get("codec", "") == "h265" && a.get("preset", "") == "fast" && a.get("out", "") == "own.mkv"
     // The last one counts for FFmpeg.
@@ -36,7 +36,7 @@ test "the command line wins over what the film says itself" {
 test "a film's own settings are for its own kind of file" {
     for (line, out, kept) in [("codec=h265 crf=24", "x.mov", "h265 24 no"), ("codec=h265 crf=24", "x.gif", "- - no"), ("codec=h265 crf=24", "x.avi", "- - no"), ("codec=prores alpha=yes", "x.mov", "prores - yes"), ("codec=prores alpha=yes", "x.mp4", "- - no"), ("out=a.webm alpha=yes crf=30", "x.webp", "- - yes")] {
         let export: Vec<Wish> = [Wish { name: attr_of(w).name.clone(), value: attr_of(w).value.clone() } for w in line.split(" ")]
-        let info = SceneInfo { width: 64, height: 36, fps: 30, frames: 30, background: "", export }
+        let info = SceneInfo { width: 64, height: 36, fps: whole_rate(30), frames: 30, background: "", export }
         let a = with_own(Args { words: ["film", out.clone()] }, info, "film/scene.blood")
         assert "${a.get("codec", "-")} ${a.get("crf", "-")} ${if a.has("alpha") { "yes" } else { "no" }}" == kept
         assert plan_of(a, "film/scene.blood")?.out == out

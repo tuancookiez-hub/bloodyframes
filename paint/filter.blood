@@ -24,7 +24,10 @@ priv fn add_filters(mut p: Painter, d: Doc, value: str, s: Style, box: svg.BBox,
             continue
         }
         let r = new_reading()
-        css_filter(call.0, call.1, s, mut r)
+        if call.0 == GRADE_CALL {
+            let .Some(cube) = grade_named(p, call.1) else { continue }
+            r.steps.push(Step { kind: .Grade { cube }, a: .Source, b: .Nothing, area: NO_AREA, linear: false, linear_b: false })
+        } else { css_filter(call.0, call.1, s, mut r) }
         let e = finish(r, NO_AREA)
         area = area.grow(e.reach_x, e.reach_y)
         for st in mut e.steps { st.area = area }

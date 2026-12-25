@@ -184,8 +184,8 @@ priv fn given_names(f: Frame, w: f64, h: f64) -> Vec<Given> {
     [
         Given { name: "iResolution", kind: "vec3", value: "$w $h 1" },
         Given { name: "iTime", kind: "float", value: "$now" },
-        Given { name: "iTimeDelta", kind: "float", value: "${1.0 / f.fps.to_f64()}" },
-        Given { name: "iFrameRate", kind: "float", value: "${f.fps}" },
+        Given { name: "iTimeDelta", kind: "float", value: "${1.0 / f.rate}" },
+        Given { name: "iFrameRate", kind: "float", value: "${f.rate}" },
         Given { name: "iFrame", kind: "int", value: "${f.index}" },
         Given { name: "iMouse", kind: "vec4", value: "0 0 0 0" },
         Given { name: "iSampleRate", kind: "float", value: "44100" },

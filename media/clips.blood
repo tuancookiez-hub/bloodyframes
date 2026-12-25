@@ -36,13 +36,13 @@ priv linear struct Reader {
     used: u64,
 }
 
-pub linear struct Clips { priv files: Vec<(str, ClipIndex)>, priv readers: Vec<Reader>, priv clock: u64, priv spare: Vec<Vec<u8>>, priv raw: Vec<u8>, priv mode: Sharing, priv rested: u64, priv fps: u64, priv window: u64, priv every: Vec<str>, priv card: CardClips }
+pub linear struct Clips { priv files: Vec<(str, ClipIndex)>, priv readers: Vec<Reader>, priv clock: u64, priv spare: Vec<Vec<u8>>, priv raw: Vec<u8>, priv mode: Sharing, priv rested: u64, priv fps: f64, priv window: u64, priv every: Vec<str>, priv card: CardClips }
 
 /// Whose decoders these are: this worker's own, those of all workers, or a stand-in that asks the ones in `Media`.
 @derive(Copy, Eq, Show)
 priv enum Sharing { Own, Pool, Asks }
 
-pub fn Clips.new() -> Clips { Clips { files: [], readers: Vec.new_linear<Reader>(), clock: 0, spare: [], raw: [], mode: .Own, rested: 0, fps: 0, window: SHARED, every: [], card: card_clips() } }
+pub fn Clips.new() -> Clips { Clips { files: [], readers: Vec.new_linear<Reader>(), clock: 0, spare: [], raw: [], mode: .Own, rested: 0, fps: 0.0, window: SHARED, every: [], card: card_clips() } }
 
 /// Uses the decoders kept in `Media`, so that workers who draw neighbouring frames of a clip decode it once.
 pub fn Clips.shared() -> Clips { let c = Clips.new(); c.mode = .Asks; c }
@@ -164,8 +164,8 @@ pub fn Clips.file_of(mut c: Clips, m: Media, name: str) -> u64 needs { std.sys.P
 /// How many frames of a clip go by for each of the film: 2 for a clip of 60 a second in a film of 30. 1 when it is no whole number, or
 /// when frames in between were asked for before, because the clip is slowed down or starts elsewhere.
 priv fn Clips.step_of(c: Clips, i: ClipIndex) -> u64 {
-    if c.fps == 0 || c.every.contains(i.path) { return 1 }
-    let ratio = i.fps() / c.fps.to_f64()
+    if c.fps == 0.0 || c.every.contains(i.path) { return 1 }
+    let ratio = i.fps() / c.fps
     let whole = std.f64.round(ratio)
     if whole >= 2.0 && whole <= 8.0 && std.f64.abs(ratio - whole) < 0.01 { whole.to_u64() } else { 1 }
 }

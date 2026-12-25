@@ -1,0 +1,63 @@
+/// The look of a picture: its light, its colours, and the looks that editing programs save as .cube files.
+namespace bf
+
+/// Goes around what it changes, a clip, a photo or the whole picture: `<g filter='$look'>...</g>`. All of it takes one step on the graphics card,
+/// so that more settings cost no more time.
+pub struct Grade {
+    /// In stops, as on a camera: 1 is twice the light, -1 half of it.
+    pub exposure: f64 = 0.0,
+    /// 1 leaves it as it is.
+    pub contrast: f64 = 1.0,
+    /// 0 is black and white, 1 leaves it as it is.
+    pub saturation: f64 = 1.0,
+    /// From -1, cold, to 1, warm.
+    pub temperature: f64 = 0.0,
+    /// From -1, green, to 1, magenta.
+    pub tint: f64 = 0.0,
+    /// From -1 to 1: darker or lighter in the dark parts, or in the light ones.
+    pub shadows: f64 = 0.0,
+    pub highlights: f64 = 0.0,
+    /// Colours that the dark and the light parts lean to. Their alpha says how much: `bf.rgba(0.0, 128.0, 128.0, 0.4)`.
+    pub shadow_color: Color = TRANSPARENT,
+    pub highlight_color: Color = TRANSPARENT,
+    /// A .cube file in `media`, applied after all of that, and how much of it, 0 to 1.
+    pub lut: str = "",
+    pub strength: f64 = 1.0,
+}
+
+impl ToSvg for Grade {
+    fn write_svg(g: Grade, mut b: bf.svg.Builder) {
+        let (dark, light) = (g.shadow_color, g.highlight_color)
+        // In the order in which paint/grade.blood reads them.
+        let n = [g.exposure, g.contrast, g.saturation, g.temperature, g.tint, g.shadows, g.highlights,
+            dark.r / 255.0, dark.g / 255.0, dark.b / 255.0, dark.a, light.r / 255.0, light.g / 255.0, light.b / 255.0, light.a, std.f64.clamp(g.strength, 0.0, 1.0)]
+        b.lit("bf-grade(")
+        for i in 0..n.len() { if i > 0 { b.lit(" ") }; b.lit("${n[i]}") }
+        if g.lut != "" { b.lit(" "); b.lit(plain_name(g.lut)) }
+        b.lit(")")
+    }
+}
+
+priv fn part_way(x: f64, y: f64, t: f64) -> f64 { x + (y - x) * t }
+
+/// A file name in letters that mean nothing else in an attribute.
+priv fn plain_name(file: str) -> str {
+    let (out, digits): (str, str) = ("", "0123456789ABCDEF")
+    for c in std.bytes.of_str(file) {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/'
+        if plain { out.push_byte(c) } else { let (a, z) = ((c / 16u8).to_u64(), (c % 16u8).to_u64()); out.push("%${digits[a..a + 1]}${digits[z..z + 1]}") }
+    }
+    out
+}
+
+/// Between two looks: `bf.mix(day, night, t)`. The files cannot be mixed: the one of the first is used, and only its strength moves.
+impl Blend for Grade {
+    fn blend(a: Grade, b: Grade, t: f64) -> Grade {
+        Grade {
+            exposure: part_way(a.exposure, b.exposure, t), contrast: part_way(a.contrast, b.contrast, t), saturation: part_way(a.saturation, b.saturation, t), temperature: part_way(a.temperature, b.temperature, t),
+            tint: part_way(a.tint, b.tint, t), shadows: part_way(a.shadows, b.shadows, t), highlights: part_way(a.highlights, b.highlights, t),
+            shadow_color: a.shadow_color.mix(b.shadow_color, t), highlight_color: a.highlight_color.mix(b.highlight_color, t),
+            lut: if a.lut != "" { a.lut.clone() } else { b.lut.clone() }, strength: part_way(if a.lut != "" { a.strength } else { 0.0 }, if b.lut != "" { b.strength } else { 0.0 }, t),
+        }
+    }
+}

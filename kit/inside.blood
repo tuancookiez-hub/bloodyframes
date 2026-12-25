@@ -4,19 +4,21 @@ namespace bf
 /// Hands a result to the renderer.
 pub fn made(text: str) -> u64 needs { Renderer } { let _ = Renderer.answer("made $text"); 1 }
 
+priv fn rate_json(film: Film) -> str { if film.ntsc { "{\"frames\":${film.fps * 1000},\"per\":1001}" } else { "{\"frames\":${film.fps},\"per\":1}" } }
+
 /// 0: size and length, 1: the scenes, 2: the sound.
 pub fn about(film: Film, what: u64) -> str needs { Renderer } {
     let frames = length(film)
-    if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${film.fps},\"frames\":$frames,\"background\":${std.json.encode(film.background)},\"export\":${export_json(film.export)}}" }
+    if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${rate_json(film)},\"frames\":$frames,\"background\":${std.json.encode(film.background)},\"export\":${export_json(film.export)}}" }
     let list = ""
     if what == 1 {
         for p in parts(film) {
             if list != "" { list.push(",") }
             list.push("{\"name\":${std.json.encode(p.name)},\"start\":${p.start},\"end\":${p.end}}")
         }
-        return "{\"fps\":${film.fps},\"frames\":$frames,\"scenes\":[$list]}"
+        return "{\"fps\":${rate_json(film)},\"frames\":$frames,\"scenes\":[$list]}"
     }
-    let seconds = frames.to_f64() / film.fps.to_f64()
+    let seconds = frames.to_f64() / rate_in(film)
     // `ready` has put the sound of the scenes behind the film's own, scene after scene.
     let owners: Vec<str> = []
     for s in film.scenes { for _ in s.audio { owners.push(s.name.clone()) } }
@@ -42,7 +44,7 @@ pub fn begin(film: Film, index: u64) -> Frame {
     on.retain { p => index >= p.start && index < p.end }
     // A film without scenes is one without a name.
     if film.scenes.len() == 0 { on.push(Part { name: "", number: 0, start: 0, end: length(film), shared: 0, enter: .None }) }
-    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, film_frames: length(film), fps: film.fps, width: film.width, height: film.height, parts: on, places, audio: film.audio.clone() }
+    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, film_frames: length(film), fps: film.fps, rate: rate_in(film), width: film.width, height: film.height, parts: on, places, audio: film.audio.clone() }
     if f.parts.len() > 0 { turn_to(mut f, f.parts.len() - 1) }
     f
 }
@@ -52,7 +54,7 @@ priv fn turn_to(mut f: Frame, n: u64) {
     let (start, end) = (f.parts[n].start, f.parts[n].end)
     f.scene = f.parts[n].name.clone()
     f.index = f.film_index - start
-    f.seconds = f.index.to_f64() / f.fps.to_f64()
+    f.seconds = f.index.to_f64() / f.rate
     f.frames = end - start
     f.number = f.parts[n].number
     let shared = f.parts[n].shared
@@ -61,7 +63,7 @@ priv fn turn_to(mut f: Frame, n: u64) {
 
 /// The frame counted in the film, for what lies around all scenes.
 pub fn whole(f: Frame) -> Frame {
-    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.fps.to_f64(), frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, width: f.width, height: f.height, preview: f.preview, places: f.places.clone(), audio: f.audio.clone() }
+    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.rate, frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, rate: f.rate, width: f.width, height: f.height, preview: f.preview, places: f.places.clone(), audio: f.audio.clone() }
 }
 
 /// Everything on screen: `draw` runs for one scene after another, and what a later one draws goes on top.

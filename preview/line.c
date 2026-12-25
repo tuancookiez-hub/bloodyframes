@@ -376,10 +376,10 @@ static void paint_scenes(const Sight *s, const Plan *p, RECT clip, int y) {
     }
 }
 static void paint_sounds(const Sight *s, const Plan *p, RECT clip, int y) {
-    double per_wave = per_frame(s, p) * s->fps / WAVE_RATE;   // pixels for a hundredth of a second
+    double exact = (double)s->rate_frames / s->rate_per, per_wave = per_frame(s, p) * exact / WAVE_RATE;   // pixels for a hundredth of a second
     for (int i = 0; i < track_count; i++) {
         const Track *t = &tracks[i];
-        double a = (double)t->from * s->fps / WAVE_RATE, b = ((double)t->from + t->count) * s->fps / WAVE_RATE;
+        double a = (double)t->from / WAVE_RATE * exact, b = ((double)t->from + t->count) / WAVE_RATE * exact;
         int top = y + t->row * (p->sound + p->gap), middle = top + p->sound / 2, half = p->sound / 2 - px(s, 3);
         uint32_t ink = t->voice ? SAND : QUIET;
         RECT r = paint_bar_of(s, p, clip, a, b, top, p->sound, ink, 0.1);
@@ -415,7 +415,7 @@ static void paint_still(const Sight *s, const Plan *p) {
 }
 
 static void clock_words(wchar_t *out, const Sight *s, uint32_t frame) {
-    int cs = (int)((double)frame / s->fps * 100 + 1e-6);
+    int cs = (int)((double)frame * s->rate_per / s->rate_frames * 100 + 1e-6);
     swprintf(out, 32, L"%d:%02d.%02d", cs / 6000, cs / 100 % 60, cs % 100);
 }
 // The frame under the mouse: its picture, time and scenes, while the film stays where it is.

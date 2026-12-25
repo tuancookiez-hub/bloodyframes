@@ -1,0 +1,418 @@
+/// The tempo of music, when its beats and bars come, and when something strikes. A curve says how much louder the pitches become from one
+/// hundredth of a second to the next. The tempo is the distance at which that curve resembles itself, and the beats are the way through it
+/// that meets the most strikes at nearly even steps.
+namespace bloodyframes
+
+pub struct Strike { pub second: f64, pub strength: f64 }
+
+pub struct Rhythm {
+    /// Beats in a minute, or 0 when there is no beat.
+    pub bpm: f64,
+    /// How alike the music is from one beat to the next, 0 to 1.
+    pub sure: f64,
+    /// Whether it keeps the same tempo from the first beat to the last.
+    pub steady: bool,
+    pub beats: Vec<f64>,
+    /// Which beat is the first of a bar, and how many beats a bar has.
+    pub first: u64,
+    pub bar: u64,
+    pub strikes: Vec<Strike>,
+}
+
+/// What is known already: `bpm` 0 and `first` below 0 are to be found out. `first` is the second of the first beat of any bar.
+@derive(Copy)
+pub struct Known { pub bpm: f64 = 0.0, pub bar: u64 = 4, pub first: f64 = -1.0 }
+
+/// Samples that one look takes, and looks in a second.
+priv const BEAT_LOOK: u64 = 1024
+priv const BEAT_LOOKS: f64 = 100.0
+/// The slowest and the quickest beat.
+priv const SLOWEST: f64 = 50.0
+priv const QUICKEST: f64 = 220.0
+/// Below this share nothing repeats.
+priv const LEAST_SURE: f64 = 0.08
+/// What even steps have to meet, against the best way of all.
+priv const EVEN_ENOUGH: f64 = 0.7
+
+/// The turns that a Fourier transform of BEAT_LOOK samples needs, and its window.
+priv struct Turns { sin: Vec<f64>, cos: Vec<f64>, window: Vec<f64> }
+
+priv fn beat_turns() -> Turns {
+    let t = Turns { sin: [], cos: [], window: [] }
+    for i in 0..BEAT_LOOK {
+        let (s, c) = std.f64.sin_cos(-std.f64.TAU * i.to_f64() / BEAT_LOOK.to_f64())
+        t.sin.push(s)
+        t.cos.push(c)
+        t.window.push(0.5 - 0.5 * c)
+    }
+    t
+}
+
+/// `fourier` for BEAT_LOOK samples, with the turns worked out before.
+priv fn beat_fourier(mut re: Vec<f64>, mut im: Vec<f64>, t: Turns) {
+    let j: u64 = 0
+    for i in 1..BEAT_LOOK {
+        let bit = BEAT_LOOK / 2
+        while j >= bit && bit > 0 { j -= bit; bit = bit / 2 }
+        j += bit
+        if i < j {
+            let (r, m) = (re[i], im[i])
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = r
+            im[j] = m
+        }
+    }
+    let len: u64 = 2
+    while len <= BEAT_LOOK {
+        let step = BEAT_LOOK / len
+        for k in 0..len / 2 {
+            let (sin, cos) = (t.sin[k * step], t.cos[k * step])
+            let a = k
+            while a < BEAT_LOOK {
+                let b = a + len / 2
+                let (r, m) = (re[b] * cos - im[b] * sin, re[b] * sin + im[b] * cos)
+                re[b] = re[a] - r
+                im[b] = im[a] - m
+                re[a] += r
+                im[a] += m
+                a += len
+            }
+        }
+        len *= 2
+    }
+}
+
+/// How much louder all pitches together, and the low ones alone, become at each look.
+priv struct Rises { all: Vec<f64>, low: Vec<f64> }
+
+priv fn beat_rises(s: Sound) -> Rises {
+    // Half the samples are enough for what strikes, and take half as long.
+    let skip = std.num.max<u64>(s.rate / 20000, 1)
+    let rate = s.rate.to_f64() / skip.to_f64()
+    let samples = s.left.len() / skip
+    let looks = (samples.to_f64() / rate * BEAT_LOOKS).to_u64() + 1
+    let t = beat_turns()
+    // Bands that grow wider with the pitch, as the ear hears them.
+    let edges: Vec<u64> = [1]
+    let hz: f64 = 60.0
+    while edges[edges.len() - 1] < BEAT_LOOK / 2 - 1 && hz < 10000.0 {
+        let edge = std.num.min((hz * BEAT_LOOK.to_f64() / rate).to_u64() + 1, BEAT_LOOK / 2 - 1)
+        if edge > edges[edges.len() - 1] { edges.push(edge) }
+        hz *= 1.19
+    }
+    let bands = edges.len() - 1
+    // The pitches of a bass drum, all in one, because a held bass note trembles in each band alone.
+    let (deep_from, deep_to) = ((30.0 * BEAT_LOOK.to_f64() / rate).to_u64() + 1, (120.0 * BEAT_LOOK.to_f64() / rate).to_u64() + 1)
+    let deep: [f64; 4] = [0.0; 4]
+    let out = Rises { all: Vec.with_capacity<f64>(looks), low: Vec.with_capacity<f64>(looks) }
+    let before = Vec.filled<f64>(bands * 2, 0.0)
+    let now = Vec.filled<f64>(bands, 0.0)
+    let (re, im) = (Vec.filled<f64>(BEAT_LOOK, 0.0), Vec.filled<f64>(BEAT_LOOK, 0.0))
+    let n: u64 = 0
+    while n < looks {
+        // Two looks go through one transform, as its real and its imaginary part.
+        for i in 0..BEAT_LOOK {
+            for part in 0u64..2 {
+                let at = ((n + part).to_f64() / BEAT_LOOKS * rate).to_i64() + i.to_i64() - (BEAT_LOOK / 2).to_i64()
+                let v = if at < 0 { 0.0 } else { s.middle(at.to_u64() * skip) } * t.window[i]
+                if part == 0 { re[i] = v } else { im[i] = v }
+            }
+        }
+        beat_fourier(mut re, mut im, t)
+        for part in 0u64..2 {
+            if n + part >= looks { break }
+            let (all, low): (f64, f64) = (0.0, 0.0)
+            for k in deep_from..deep_to {
+                let (r, i, rr, ii) = (re[k], im[k], re[BEAT_LOOK - k], im[BEAT_LOOK - k])
+                let (x, y) = if part == 0 { (r + rr, i - ii) } else { (i + ii, rr - r) }
+                low += std.f64.ln(1.0 + 20.0 * std.f64.sqrt(x * x + y * y) * 0.5)
+            }
+            deep[(n + part) % 2 + 2] = low / (deep_to - deep_from).to_f64()
+            low = std.f64.max(deep[(n + part) % 2 + 2] - deep[(n + part) % 2], 0.0)
+            deep[(n + part) % 2] = deep[(n + part) % 2 + 2]
+            for b in 0..bands {
+                let sum: f64 = 0.0
+                for k in edges[b]..edges[b + 1] {
+                    let (r, i, rr, ii) = (re[k], im[k], re[BEAT_LOOK - k], im[BEAT_LOOK - k])
+                    let (x, y) = if part == 0 { (r + rr, i - ii) } else { (i + ii, rr - r) }
+                    sum += x * x + y * y
+                }
+                now[b] = std.f64.ln(1.0 + 20.0 * std.f64.sqrt(sum) * 0.5)
+                // Against the look before the last, because a strike takes longer than one to rise.
+                let rise = std.f64.max(now[b] - before[b], 0.0)
+                all += rise
+                before[b] = before[bands + b]
+                before[bands + b] = now[b]
+            }
+            out.all.push(all / bands.to_f64())
+            out.low.push(low)
+        }
+        n += 2
+    }
+    out
+}
+
+/// A curve less what is usual around each place, never below 0, and in units of its own spread.
+priv fn beat_levelled(v: Vec<f64>, around: u64) -> Vec<f64> {
+    let sums = Vec.with_capacity<f64>(v.len() + 1)
+    sums.push(0.0)
+    for x in v { sums.push(sums[sums.len() - 1] + x) }
+    let out = Vec.with_capacity<f64>(v.len())
+    let square: f64 = 0.0
+    for i in 0..v.len() {
+        let (a, b) = (i - std.num.min(i, around), std.num.min(i + around + 1, v.len()))
+        let x = std.f64.max(v[i] - (sums[b] - sums[a]) / (b - a).to_f64(), 0.0)
+        square += x * x
+        out.push(x)
+    }
+    let spread = std.f64.sqrt(square / std.num.max<u64>(v.len(), 1).to_f64())
+    if spread < 1e-4 { return Vec.filled<f64>(v.len(), 0.0) }
+    for x in mut out { x = x / spread }
+    out
+}
+
+/// How alike the curve is to itself `lag` looks later.
+priv fn beat_alike(v: Vec<f64>, lag: u64) -> f64 {
+    if lag >= v.len() { return 0.0 }
+    let sum: f64 = 0.0
+    for i in lag..v.len() { sum += v[i] * v[i - lag] }
+    sum / (v.len() - lag).to_f64()
+}
+
+/// The second that a place on the curve stands for. A look hears a strike a little before its middle reaches it.
+priv fn beat_second(look: f64) -> f64 { look / BEAT_LOOKS + 0.004 }
+
+/// Looks from one beat to the next, or 0, and how alike the curve is after one, two and four of them, against how alike it is to itself.
+priv fn beat_period(v: Vec<f64>, bpm: f64) -> (f64, f64) {
+    let (slow, quick) = if bpm > 0.0 { (bpm * 0.96, bpm * 1.04) } else { (SLOWEST, QUICKEST) }
+    let (from, to) = (std.num.max<u64>((BEAT_LOOKS * 60.0 / quick).to_u64(), 2), std.f64.ceil(BEAT_LOOKS * 60.0 / slow).to_u64())
+    if v.len() < to * 3 { return (0.0, 0.0) }
+    // Music repeats after two and four beats as well, which tells a beat from half of one.
+    let alike = [beat_alike(v, lag) for lag in 0..to * 4 + 4]
+    let (best, most, sure): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    // In tenths of a look, because four beats are ten times as exact as one.
+    for tenth in from * 10..to * 10 + 1 {
+        let lag = tenth.to_f64() / 10.0
+        let sum: f64 = 0.0
+        for (times, weight) in [(1.0f64, 1.0f64), (2.0, 0.8), (3.0, 0.4), (4.0, 0.8)] {
+            let at = lag * times
+            let k = at.to_u64()
+            if k + 1 < alike.len() { sum += weight * (alike[k] + (alike[k + 1] - alike[k]) * (at - k.to_f64())) }
+        }
+        // People hear a beat most easily about twice a second.
+        let far = std.f64.log2(BEAT_LOOKS * 60.0 / lag / 118.0)
+        let score = sum * std.f64.exp(-0.5 * far * far / (0.75 * 0.75))
+        if score > most { most = score; best = lag; sure = sum }
+    }
+    (best, if alike[0] > 0.0 { std.f64.clamp(sure / alike[0] / 3.0, 0.0, 1.0) } else { 0.0 })
+}
+
+/// The looks of the beats: the way through the curve that collects the most, with steps near `period`.
+priv fn beat_way(v: Vec<f64>, period: f64) -> Vec<u64> {
+    let n = v.len()
+    let (score, from) = (Vec.with_capacity<f64>(n), Vec.with_capacity<u64>(n))
+    let (near, far) = (std.f64.round(period * 0.6).to_u64(), std.f64.round(period * 1.7).to_u64())
+    let cost = [if d == 0 { 0.0 } else { let k = std.f64.ln(d.to_f64() / period); -60.0 * k * k } for d in 0..far + 1]
+    for i in 0..n {
+        let (best, at): (f64, u64) = (0.0, NOWHERE)
+        if i >= near {
+            for d in near..std.num.min(far, i) + 1 {
+                let s = score[i - d] + cost[d]
+                if s > best { best = s; at = i - d }
+            }
+        }
+        score.push(v[i] + best)
+        from.push(at)
+    }
+    // It ends in the last beat's length, wherever the most has been collected.
+    let (at, most): (u64, f64) = (NOWHERE, 0.0)
+    for i in n - std.num.min(n, far)..n { if score[i] > most { most = score[i]; at = i } }
+    let out: Vec<u64> = []
+    while at != NOWHERE { out.push(at); at = from[at] }
+    out.reverse()
+    out
+}
+
+/// The highest place of a curve around `i`, between its points.
+priv fn beat_peak(v: Vec<f64>, i: u64, reach: u64) -> f64 {
+    let at = i
+    for k in i - std.num.min(i, reach)..std.num.min(i + reach + 1, v.len()) { if v[k] > v[at] { at = k } }
+    if at == 0 || at + 1 >= v.len() { return at.to_f64() }
+    let (a, b, c) = (v[at - 1], v[at], v[at + 1])
+    let bend = a - 2.0 * b + c
+    if bend >= -1e-12 { at.to_f64() } else { at.to_f64() + std.f64.clamp(0.5 * (a - c) / bend, -0.5, 0.5) }
+}
+
+/// Even steps through `at`: where the first is and how long they are, by the least squares, and how far the worst nine tenths lie off.
+priv fn beat_line(at: Vec<f64>, strong: Vec<f64>) -> (f64, f64, f64) {
+    let (n, sx, sy, sxx, sxy): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0)
+    for i in 0..at.len() { let (x, k) = (i.to_f64(), strong[i]); n += k; sx += x * k; sy += at[i] * k; sxx += x * x * k; sxy += x * at[i] * k }
+    let under = n * sxx - sx * sx
+    if under <= 0.0 { return (0.0, 0.0, std.f64.MAX) }
+    let step = (n * sxy - sx * sy) / under
+    let first = (sy - step * sx) / n
+    let off = [std.f64.abs(at[i] - first - step * i.to_f64()) for i in 0..at.len() if strong[i] > 0.3]
+    sort_numbers(mut off)
+    (first, step, if off.len() == 0 { std.f64.MAX } else { off[off.len() * 9 / 10] })
+}
+
+/// How hard it strikes near `at`, up to what counts.
+priv fn beat_met(v: Vec<f64>, at: f64) -> f64 {
+    let k = std.f64.round(at).to_u64()
+    if at < 0.0 || k >= v.len() { return 0.0 }
+    let x = v[k]
+    if k > 0 { x = std.f64.max(x, v[k - 1] * 0.9) }
+    if k + 1 < v.len() { x = std.f64.max(x, v[k + 1] * 0.9) }
+    std.f64.min(x, 3.0)
+}
+
+/// What even steps meet on average.
+priv fn beat_along(v: Vec<f64>, from: f64, each: f64, tail: f64) -> f64 {
+    let (sum, n, at): (f64, f64, f64) = (0.0, 0.0, from)
+    while at <= tail { sum += beat_met(v, at); n += 1.0; at += each }
+    if n > 0.0 { sum / n } else { 0.0 }
+}
+
+/// The even steps between `head` and `tail` that meet the most: where they begin, how long they are, and what they meet on average.
+priv fn beat_grid(v: Vec<f64>, period: f64, head: f64, tail: f64) -> (f64, f64, f64) {
+    let count = std.f64.max((tail - head) / period, 1.0)
+    // The last beat moves by one look from one try to the next.
+    let fine = 1.0 / count
+    let tries = std.num.min<u64>((period * 0.03 / fine).to_u64(), 400)
+    let (first, step, most): (f64, f64, f64) = (0.0, period, -1.0)
+    for t in 0..tries * 2 + 1 {
+        let each = period + (t.to_f64() - tries.to_f64()) * fine
+        for shift in 0..std.f64.ceil(each).to_u64() {
+            let met = beat_along(v, head + shift.to_f64(), each, tail)
+            if met > most { most = met; first = head + shift.to_f64(); step = each }
+        }
+    }
+    (first, step, most)
+}
+
+/// The most of a curve from each place to a twentieth of a second later: a drum clicks first, and its low pitches swell after that.
+priv fn beat_late(v: Vec<f64>) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(v.len())
+    for i in 0..v.len() { let most: f64 = 0.0; for k in i..std.num.min(i + 7, v.len()) { most = std.f64.max(most, v[k]) }; out.push(most) }
+    out
+}
+
+/// The rhythm of `s`.
+pub fn rhythm_of(s: Sound, known: Known = Known {}) -> Rhythm {
+    let bar = std.num.max<u64>(known.bar, 1)
+    let none = Rhythm { bpm: 0.0, sure: 0.0, steady: false, beats: [], first: 0, bar, strikes: [] }
+    if s.left.len() < s.rate / 4 { return none }
+    let rises = beat_rises(s)
+    let v = beat_levelled(rises.all, 40)
+    none.strikes = beat_strikes(v)
+    let (period, sure) = beat_period(v, known.bpm)
+    none.sure = sure
+    if period == 0.0 || sure < LEAST_SURE || none.strikes.len() == 0 { return none }
+    let way = beat_way(v, period)
+    // Nothing strikes before the music begins and after it ends.
+    let (head, tail) = (none.strikes[0].second * BEAT_LOOKS - period * 0.3, none.strikes[none.strikes.len() - 1].second * BEAT_LOOKS + period * 0.3)
+    way.retain { i => i.to_f64() >= head && i.to_f64() <= tail }
+    if way.len() < 4 { return none }
+    // Music made with a computer has even beats, also in a quiet passage where the best way strays from them.
+    let (begins, each, evenly) = beat_grid(v, period, std.f64.max(head, 0.0), tail)
+    // Between two beats something may strike as hard. The low pitches tell which is which.
+    let deep = beat_late(beat_levelled(rises.low, 40))
+    let between = if begins - each / 2.0 >= std.f64.max(head, 0.0) { begins - each / 2.0 } else { begins + each / 2.0 }
+    if beat_along(deep, between, each, tail) > 1.2 * beat_along(deep, begins, each, tail) && beat_along(v, between, each, tail) > 0.75 * evenly { begins = between }
+    let met: f64 = 0.0
+    for i in way { met += beat_met(v, i.to_f64()) }
+    if evenly > EVEN_ENOUGH * met / way.len().to_f64() {
+        way.clear()
+        let x = begins
+        while x <= tail { way.push(std.num.min(std.f64.round(x).to_u64(), v.len() - 1)); x += each }
+    }
+    let at = [beat_peak(v, i, 2) for i in way]
+    let strong = [std.f64.min(v[i], 3.0) for i in way]
+    let (first, step, off) = beat_line(at, strong)
+    // Even beats are better known from all of them than from each alone.
+    let steady = off < 2.5 && way.len() >= 8
+    let beats: Vec<f64> = []
+    let bpm: f64 = 0.0
+    if steady {
+        for i in 0..way.len() { let x = beat_second(first + step * i.to_f64()); if x > -0.03 { beats.push(std.f64.max(x, 0.0)) } }
+        bpm = BEAT_LOOKS * 60.0 / step
+        // Nobody writes 119.98.
+        let round = std.f64.round(bpm)
+        if std.f64.abs(bpm - round) * way.len().to_f64() * step / bpm < 1.5 { bpm = round }
+    } else {
+        for x in at { beats.push(beat_second(x)) }
+        let gaps = [at[i + 1] - at[i] for i in 0..at.len() - 1]
+        sort_numbers(mut gaps)
+        bpm = BEAT_LOOKS * 60.0 / gaps[gaps.len() / 2]
+    }
+    let start = beat_bars(beats, deep, v, bar)
+    if known.first >= 0.0 {
+        let best: u64 = 0
+        for i in 0..beats.len() { if std.f64.abs(beats[i] - known.first) < std.f64.abs(beats[best] - known.first) { best = i } }
+        start = best % bar
+    }
+    Rhythm { bpm, sure, steady, beats, first: start, bar, strikes: none.strikes }
+}
+
+/// Which beat begins a bar: the one on which the low pitches strike hardest.
+priv fn beat_bars(beats: Vec<f64>, deep: Vec<f64>, all: Vec<f64>, bar: u64) -> u64 {
+    let (best, most): (u64, f64) = (0, -1.0)
+    for start in 0..std.num.min(bar, beats.len()) {
+        let (sum, count, i): (f64, f64, u64) = (0.0, 0.0, start)
+        while i < beats.len() {
+            let k = std.num.min(std.f64.round(beats[i] * BEAT_LOOKS).to_u64(), deep.len() - 1)
+            let (a, b): (f64, f64) = (0.0, 0.0)
+            for x in k - std.num.min(k, 3)..std.num.min(k + 4, deep.len()) { a = std.f64.max(a, deep[x]); b = std.f64.max(b, all[x]) }
+            sum += std.f64.min(a, 4.0) + 0.5 * std.f64.min(b, 4.0)
+            count += 1.0
+            i += bar
+        }
+        // The first of near equals: music begins with a whole bar more often than not.
+        if sum / count > most * 1.08 { most = sum / count; best = start }
+    }
+    best
+}
+
+/// Where something strikes: the places higher than all around them.
+priv fn beat_strikes(v: Vec<f64>) -> Vec<Strike> {
+    let out: Vec<Strike> = []
+    let top: f64 = 0.0
+    for x in v { top = std.f64.max(top, x) }
+    if top <= 0.0 { return out }
+    for i in 0..v.len() {
+        if v[i] < 0.8 { continue }
+        let highest = true
+        for k in i - std.num.min(i, 4)..std.num.min(i + 5, v.len()) { if v[k] > v[i] || (v[k] == v[i] && k < i) { highest = false; break } }
+        if highest { out.push(Strike { second: beat_second(beat_peak(v, i, 0)), strength: v[i] / top }) }
+    }
+    out
+}
+
+/// The beat at `second`: its number, when it came and when the next one comes. Nothing before the first.
+pub fn Rhythm.beat_at(r: Rhythm, second: f64) -> Option<(u64, f64, f64)> {
+    if r.beats.len() < 2 || second < r.beats[0] - 0.0005 { return .None }
+    let (low, high) = (0u64, r.beats.len())
+    while high - low > 1 { let mid = (low + high) / 2; if r.beats[mid] <= second + 0.0005 { low = mid } else { high = mid } }
+    let n = r.beats.len()
+    let next = if low + 1 < n { r.beats[low + 1] } else { r.beats[n - 1] * 2.0 - r.beats[n - 2] }
+    if second >= next { return .None }
+    .Some((low, r.beats[low], next))
+}
+
+pub fn Rhythm.json(r: Rhythm) -> str {
+    let bars = [r.beats[i] for i in 0..r.beats.len() if i >= r.first && (i - r.first) % r.bar == 0]
+    let strikes = ["{\"second\":${beat_number(x.second)},\"strength\":${beat_number(x.strength)}}" for x in r.strikes]
+    "{\"bpm\":${beat_number(r.bpm)},\"sure\":${beat_number(r.sure)},\"steady\":${r.steady},\"beats\":${beat_list(r.beats)},\"bars\":${beat_list(bars)},\"hits\":[${std.text.join(strikes, ",")}]}"
+}
+
+priv fn beat_number(x: f64) -> str { "${std.f64.round(x * 10000.0) / 10000.0}" }
+priv fn beat_list(xs: Vec<f64>) -> str { "[${std.text.join([beat_number(x) for x in xs], ",")}]" }
+
+/// The beat at `second`, for a scene. `count` is 0 while there is none.
+priv fn beat_json(r: Rhythm, second: f64) -> str {
+    let .Some((n, from, to)) = r.beat_at(second) else { return "{\"count\":0,\"bar\":0,\"step\":0,\"since\":0,\"length\":0}" }
+    // Beats before the first whole bar belong to one that has begun earlier.
+    let place = n + (r.bar - r.first) % r.bar
+    "{\"count\":${n + 1},\"bar\":${place / r.bar},\"step\":${place % r.bar},\"since\":${std.f64.max(second - from, 0.0)},\"length\":${to - from}}"
+}

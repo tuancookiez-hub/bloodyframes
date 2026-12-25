@@ -33,7 +33,7 @@ priv struct Board {
 priv struct Making { state: str, percent: u64, text: str, wanted: Option<Order>, cancel: bool }
 
 /// What to render: frames `from` to `to` of a preview at `fps`, all of them when `to` is 0.
-priv struct Order { from: u64, to: u64, fps: u64, draft: bool }
+priv struct Order { from: u64, to: u64, fps: Rate, draft: bool }
 
 /// What all workers share.
 priv linear struct Web {
@@ -176,7 +176,7 @@ priv fn web_watch(w: Web, start: str) needs { MediaSys, std.sys.Fs, std.sys.Cloc
             from = ""
             post(w) { mut b => b.film += 1; b.start = at; b.problem = ""; b.compiling = false; b.scene = scene_json(r); b.run = r.run.clone() }
             let tracks = scene_sound(id, mut kit.fonts, w.media)?
-            let seconds = r.info.frames.to_f64() / r.info.fps.to_f64()
+            let seconds = r.info.fps.second(r.info.frames)
             let key = if tracks == "" { "" } else { "$seconds $tracks" }
             for t in audio_tracks(tracks)? { key.push(" ${stamp("$dir/${t.file}")}") }
             if key != heard {
@@ -228,7 +228,7 @@ priv fn scene_json(r: Reel) -> str {
         let s = r.times.scenes[n]
         scenes.push("${if n > 0 { "," } else { "" }}{\"name\":${std.json.encode(s.name)},\"start\":${s.start},\"end\":${s.end}}")
     }
-    "{\"width\":${i.width},\"height\":${i.height},\"fps\":${i.fps},\"frames\":${i.frames},\"scenes\":[$scenes]}"
+    "{\"width\":${i.width},\"height\":${i.height},\"fps\":${i.fps.number()},\"rate\":\"${i.fps.text()}\",\"frames\":${i.frames},\"scenes\":[$scenes]}"
 }
 
 /// Where each track plays, in seconds of the film, and which part of its file.
@@ -257,7 +257,7 @@ priv fn web_make(w: Web) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     }
 }
 
-priv fn web_seconds(frame: u64, fps: u64) -> str { "${std.text.fmt_f64_fixed(frame.to_f64() / fps.to_f64(), 6)}s" }
+priv fn web_seconds(frame: u64, fps: Rate) -> str { "${std.text.fmt_f64_fixed(fps.second(frame), 6)}s" }
 
 priv fn make_film(w: Web, o: Order) -> (str, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let name = name_of(w.home.path)

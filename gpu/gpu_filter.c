@@ -7,7 +7,7 @@
 // In the order of the numbers in paint/card_effect.blood.
 static const char *const names[] = {
     "bf_shift", "bf_flood", "bf_curves", "bf_matrix", "bf_mode", "bf_compose", "bf_arithmetic", "bf_shadow", "bf_grow", "bf_taps",
-    "bf_sums", "bf_chain", "bf_box", "bf_shrink", "bf_double", "bf_displace", "bf_tile", "bf_noise", "bf_light", "bf_convolve",
+    "bf_sums", "bf_chain", "bf_box", "bf_shrink", "bf_double", "bf_displace", "bf_tile", "bf_noise", "bf_light", "bf_convolve", "bf_grade",
 };
 enum { KERNELS = sizeof names / sizeof *names };
 

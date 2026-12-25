@@ -64,7 +64,7 @@ priv fn sight_frame(mut s: Sight, shot: LookShot, t: SceneTimeline, mut list: Ve
             let outside = look_wide(part) < 1.0 || look_high(part) < 1.0
             if !outside { x.inside = true }
             if !x.place.valid || sight_moved(x.place, k.letters) > still { x.place = k.letters; x.since = frame }
-            let rests = if alone { i >= s.moving.len() || !s.moving[i] } else { (frame - x.since).to_f64() / t.fps.to_f64() >= SIGHT_RESTS }
+            let rests = if alone { i >= s.moving.len() || !s.moving[i] } else { (frame - x.since).to_f64() / t.fps.hz() >= SIGHT_RESTS }
             if rests && outside { x.waits = true }
             let words = if rests && !outside { sight_edges(k.letters, all) } else { "" }
             if words != "" {
@@ -179,7 +179,7 @@ priv fn sight_filled(mut s: Sight, end: u64, t: SceneTimeline, mut list: Vec<Fin
     let advice = "Is something missing in `draw`, outside of the picture or see-through?"
     if s.row is .Alone { let _ = note(mut list, false, "empty", "$what in this frame. $advice", from); return }
     let scenes = [x.name.clone() for x in t.scenes if x.start >= from && x.end <= end]
-    let fps = t.fps.to_f64()
+    let fps = t.fps.hz()
     if scenes.len() == 0 && (end - from).to_f64() / fps < SIGHT_EMPTY { return }
     let named = if scenes.len() == 0 { "" } else { ", in all of ${std.text.join(scenes, " and ")}" }
     let at = note(mut list, false, "empty", "$what from ${seconds_text(from.to_f64() / fps)} to ${seconds_text(end.to_f64() / fps)}$named. $advice", from)

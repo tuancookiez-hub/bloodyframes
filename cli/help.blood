@@ -160,6 +160,16 @@ priv fn help_text(command: str) -> str {
               --json
 
             """,
+        "beats" => """
+            beats FILE     the tempo of a sound file, and when its bars begin
+            beats SCENE    the same for the sound of a film without its voices, in the time of the film
+
+              --bpm 92      the tempo, when twice or half of it was found
+              --bar 3       how many beats a bar has; otherwise 4
+              --json        every beat, bar and strike, in seconds
+              --ffmpeg PATH
+
+            """,
         "inspect" => """
             inspect SCENE [RANGE]    look for mistakes without drawing: crashes, missing files and fonts, characters
                                      that no font has, wrong shaders, unknown tags, attributes and colours, text that
@@ -223,6 +233,7 @@ priv const MAIN_HELP: str = """
       timeline SCENE          size, length, scenes and sounds
       audio SCENE [RANGE]     how loud it is, a picture of the sound, or the sound as a file
       captions SCENE          the words and when they are said
+      beats MUSIC             the tempo of a sound file or a film, and when its beats come
       inspect SCENE           look for mistakes
       bench                   the speed tests
       help COMMAND            the options of a command

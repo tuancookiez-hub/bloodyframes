@@ -394,7 +394,7 @@ priv fn web_drawn(w: Web, name: str, path: str, wide: u64, mut kit: Kit) -> Vec<
     let doc = "<svg xmlns='http://www.w3.org/2000/svg' width='$wide' height='$high'>${if web_kind(name) == "font" { "" } else { squares }}$inside</svg>"
     kit.fonts.prepare(doc)
     let p = new_painter(wide, high)?
-    record_markup(doc, SceneInfo { width: wide, height: high, fps: 30, frames: 1, background: "#131212" }, 0, kit.fonts, mut kit.clips, w.media, mut p)?
+    record_markup(doc, SceneInfo { width: wide, height: high, fps: whole_rate(30), frames: 1, background: "#131212" }, 0, kit.fonts, mut kit.clips, w.media, mut p)?
     p.flush()
     let pic = image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: std.mem.take(mut p.canvas.pixels) }
     image.jpeg_encode(pic, 88u32) catch { _ => { fail SceneError { message: "The picture could not be packed for the page" } } }

@@ -97,7 +97,7 @@ priv fn glazed(body: str, s: bf.Shader) -> Vec<u8> needs { MediaSys, SceneSys, s
     let clips = Clips.new()
     defer clips.close()
     let p = Painter.new(8, 8)?
-    record_markup("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\">${body.replace("SHADER", shown.text)}</svg>", SceneInfo { width: 8, height: 8, fps: 30, frames: 1, background: "#204060" }, 0, Fonts { list: [] }, mut clips, m, mut p)?
+    record_markup("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\">${body.replace("SHADER", shown.text)}</svg>", SceneInfo { width: 8, height: 8, fps: whole_rate(30), frames: 1, background: "#204060" }, 0, Fonts { list: [] }, mut clips, m, mut p)?
     p.flush()
     p.canvas.pixels
 }

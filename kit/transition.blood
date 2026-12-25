@@ -29,9 +29,9 @@ pub struct Part { pub name: str, pub number: u64, pub start: u64, pub end: u64, 
 priv fn parts(film: Film) -> Vec<Part> {
     let (out, end): (Vec<Part>, u64) = ([], 0)
     for s in film.scenes {
-        let shared = std.num.min(frames_in(s.enter.seconds(), film.fps), end)
-        let (start, longer) = (end - shared, frames_in(s.linger, film.fps))
-        end += frames_in(s.seconds, film.fps)
+        let shared = std.num.min(frames_in(s.enter.seconds(), rate_in(film)), end)
+        let (start, longer) = (end - shared, frames_in(s.linger, rate_in(film)))
+        end += frames_in(s.seconds, rate_in(film))
         out.push(Part { name: s.name.clone(), number: out.len(), start, end: end + longer, shared, enter: s.enter.clone() })
         end -= std.num.min(longer, end)
     }
@@ -39,9 +39,9 @@ priv fn parts(film: Film) -> Vec<Part> {
 }
 
 /// The frame after the last scene.
-priv fn end_of(scenes: Vec<Scene>, fps: u64) -> u64 {
+priv fn end_of(scenes: Vec<Scene>, rate: f64) -> u64 {
     let end: u64 = 0
-    for s in scenes { end += frames_in(s.seconds, fps); end -= std.num.min(frames_in(s.linger, fps), end) }
+    for s in scenes { end += frames_in(s.seconds, rate); end -= std.num.min(frames_in(s.linger, rate), end) }
     end
 }
 
@@ -59,11 +59,11 @@ priv fn trouble_between(film: Film) -> str {
         let over = s.enter.seconds()
         if !(over >= 0.0) || !over.is_finite() { return "Scene ${s.name} comes in over $over seconds, it must be a number from 0 up" }
         if !(s.linger >= 0.0) || !s.linger.is_finite() { return "Scene ${s.name} lingers for ${s.linger} seconds, it must be a number from 0 up" }
-        if frames_in(over, film.fps) > end {
-            return if i == 0 { "Scene ${s.name} is the first, so it cannot overlap a previous one" } else { "Scene ${s.name} overlaps by $over s, but only ${end.to_f64() / film.fps.to_f64()} s come before it" }
+        if frames_in(over, rate_in(film)) > end {
+            return if i == 0 { "Scene ${s.name} is the first, so it cannot overlap a previous one" } else { "Scene ${s.name} overlaps by $over s, but only ${end.to_f64() / rate_in(film)} s come before it" }
         }
-        end += frames_in(s.seconds, film.fps)
-        end -= std.num.min(frames_in(s.linger, film.fps), end)
+        end += frames_in(s.seconds, rate_in(film))
+        end -= std.num.min(frames_in(s.linger, rate_in(film)), end)
     }
     ""
 }

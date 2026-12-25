@@ -11,7 +11,7 @@ priv fn print_timeline(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.s
     let r = open_reel(path, mut fonts, m)?
     let tracks = audio_tracks(scene_sound(r.id, mut fonts, m) catch { SceneError { message } => { fail scene_mistake(message, r.files, path) } })?
     scene_close(r.id)
-    let (i, fps) = (r.info, r.info.fps.to_f64())
+    let (i, fps) = (r.info, r.info.fps.hz())
     let film = i.frames.to_f64() / fps
     let (lines, scenes, sounds): (str, Vec<str>, Vec<str>) = ("", [], [])
     for n in 0..r.times.scenes.len() {
@@ -28,8 +28,8 @@ priv fn print_timeline(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.s
         sounds.push("{\"file\":${std.json.encode(t.file)},\"startSeconds\":${timeline_number(t.start)},\"endSeconds\":${timeline_number(end)},\"gainDb\":${json_number(t.gain_db)},\"scene\":$owner,\"voice\":${t.voice},\"duck\":${t.duck is .Some(_)},\"loops\":${t.looping},\"offset\":${timeline_number(t.offset)},\"speed\":${timeline_number(t.rate)},\"pan\":${json_number(t.pan)},\"fadeIn\":${timeline_number(t.fade_in)},\"fadeOut\":${timeline_number(t.fade_out)},\"missing\":${!there}}")
     }
     std.sys.Stdio.write_out(if a.has("json") {
-        "{\"width\":${i.width},\"height\":${i.height},\"fps\":${i.fps},\"frames\":${i.frames},\"seconds\":${timeline_number(film)},\"scenes\":[${std.text.join(scenes, ",")}],\"sounds\":[${std.text.join(sounds, ",")}]}\n"
-    } else { "${i.width}x${i.height}, ${i.fps} fps, ${i.frames} frames, ${seconds_text(film)}\n$lines" })?
+        "{\"width\":${i.width},\"height\":${i.height},\"fps\":${i.fps.number()},\"frames\":${i.frames},\"seconds\":${timeline_number(film)},\"scenes\":[${std.text.join(scenes, ",")}],\"sounds\":[${std.text.join(sounds, ",")}]}\n"
+    } else { "${i.width}x${i.height}, ${i.fps.shown()} fps, ${i.frames} frames, ${seconds_text(film)}\n$lines" })?
 }
 
 /// Seconds to the thousandth, without zeros at the end.

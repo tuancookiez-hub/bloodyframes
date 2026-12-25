@@ -41,7 +41,7 @@ test "a moment and a file follow a scene in any order, and nothing else does" {
 }
 
 test "several moments are chosen with commas" {
-    let t = SceneTimeline { fps: 30, frames: 300, scenes: [SceneRange { name: "One, two", start: 0, end: 90 }, SceneRange { name: "End", start: 90, end: 300 }] }
+    let t = SceneTimeline { fps: whole_rate(30), frames: 300, scenes: [SceneRange { name: "One, two", start: 0, end: 90 }, SceneRange { name: "End", start: 90, end: 300 }] }
     assert moments_of(t, "1s,End,End@1s,30")? == [30, 90, 120] && moments_of(t, "One, two")? == [0] && moments_of(t, "")? == [0]
     assert moment_text(t, 105) == "frame 105, 3.50s, End"
 }

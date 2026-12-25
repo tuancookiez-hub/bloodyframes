@@ -187,7 +187,7 @@ pub fn Captions.highlight_with(c: Captions, f: Frame, draw: (CaptionWord, Svg) -
 
 /// The words on screen and where they are. In the mode `Word` that is at most one of each cue; `Reveal` has those to come too.
 pub fn Captions.words(c: Captions, f: Frame) -> Vec<CaptionWord> needs { Renderer } {
-    let now = match c.clock { .Scene => f.seconds, .Film => f.film_index.to_f64() / f.fps.to_f64(), .At(s) => s }
+    let now = match c.clock { .Scene => f.seconds, .Film => f.film_index.to_f64() / f.rate, .At(s) => s }
     let edge = std.f64.max(c.outline.width, std.f64.max(c.background.width, std.f64.max(c.underline.width, 0.0)))
     let (width, height) = (if c.width == -1.0 { f.width.to_f64() } else { c.width }, if c.height == -1.0 { f.height.to_f64() } else { c.height })
     for (what, n) in [("time", now), ("x", c.x), ("y", c.y), ("width", width), ("height", height), ("font size", c.font.size), ("letter spacing", c.font.spacing), ("line height", c.line_height), ("outline, background or underline", edge)] {

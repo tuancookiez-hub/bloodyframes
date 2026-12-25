@@ -131,7 +131,7 @@ priv fn Clips.card_ask(mut c: Clips, m: Media, want: ClipName, index: u64, begin
         c.files[file].1.packets = []
     }
     let source = c.card.sources[known]
-    let (width, height, fps) = (c.files[file].1.width, c.files[file].1.height, std.num.max<u64>(c.fps, 1).to_f64())
+    let (width, height, fps) = (c.files[file].1.width, c.files[file].1.height, std.f64.max(c.fps, 1.0))
     if source.lost || (want.width != 0 && want.width != width) { return .Never }
     let .Some(frame) = c.files[file].1.frame_at(want.second, want.loop_from) else { return .Never }
     let at = NOWHERE

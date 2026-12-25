@@ -11,7 +11,7 @@ priv fn scene_answer(mut fonts: Fonts, m: Media, kind: str, args: str) -> Result
         "captions" => try { .Ok(captions_answer(m, args, { st, text => fonts.prepare_text(st, text); .Some(fonts.measure(st, text, false)) })? ?? "[]") } catch { SceneError { message } => .Err(message) },
         "three" => try { .Ok(three_answer(args, m.dir)?) } catch { SceneError { message } => .Err(message) },
         "with" => .Ok(m.compiling.option(args)),
-        "fps" => .Ok("${m.compiling.fps}"),
+        "fps" => .Ok(match m.compiling.fps { .Some(r) => if r.per == 1 { "${r.frames}" } else { "${r.whole()} ntsc" }, .None => "0" }),
         "preview" => .Ok(if m.compiling.preview { "yes" } else { "no" }),
         _ => .Err("Nothing here can answer $kind"),
     }

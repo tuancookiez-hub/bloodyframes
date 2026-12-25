@@ -7,6 +7,8 @@ pub struct Film {
     pub width: u64 = 1920,
     pub height: u64 = 1080,
     pub fps: u64 = 30,
+    /// A thousandth slower, as many cameras record: 29.97 frames a second for 30, 23.976 for 24 and 59.94 for 60.
+    pub ntsc: bool = false,
     /// How long the film is. Left out, it is as long as its scenes, else as its sound, else 5 seconds.
     pub seconds: f64 = AUTO,
     pub background: str = "black",
@@ -83,6 +85,8 @@ pub struct Frame {
     /// How far the scene has come in, 0 to 1. For a way in of your own, together with `.Overlap`.
     pub arrived: f64 = 1.0,
     pub fps: u64,
+    /// The exact number of frames in a second: 29.97 where `fps` is 30 and the film is `ntsc`.
+    pub rate: f64,
     pub width: u64,
     pub height: u64,
     /// Whether it is drawn for `bf preview`, and not for a film, a picture or a check. For notes to oneself, and for less of what is slow.
@@ -96,14 +100,17 @@ pub struct Frame {
 }
 
 /// The whole frames in `seconds`. Times a rounding error away from the next frame are that frame.
-pub fn frames_in(seconds: f64, fps: u64) -> u64 {
-    let n = seconds * fps.to_f64()
+pub fn frames_in(seconds: f64, rate: f64) -> u64 {
+    let n = seconds * rate
     if !(n > 0.0) || n > 1000000000.0 { return 0 }
     (n + std.f64.max(0.001, n * 4.0 * 0.00000011920928955078125)).to_u64()
 }
 
+/// The exact number of frames in a second.
+priv fn rate_in(film: Film) -> f64 { if film.ntsc { film.fps.to_f64() / 1.001 } else { film.fps.to_f64() } }
+
 priv fn length(film: Film) -> u64 {
-    let n = if film.scenes.len() > 0 && film.seconds == AUTO { end_of(film.scenes, film.fps) } else { frames_in(film.seconds, film.fps) }
+    let n = if film.scenes.len() > 0 && film.seconds == AUTO { end_of(film.scenes, rate_in(film)) } else { frames_in(film.seconds, rate_in(film)) }
     if n == 0 { 1 } else { n }
 }
 

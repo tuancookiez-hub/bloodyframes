@@ -237,8 +237,8 @@ Open it with `bf preview examples/brand/ball.blood`, change `5.0 * light` to `9.
 | Drawing | SVG shapes, strokes, gradients, patterns, clips, masks, filters, blend modes, pictures, and pictures made pixel by pixel |
 | Text | Fonts by family, weight and width, from the scene's folder or the system, every axis and feature of a font, line breaking, right-to-left text, text from top to bottom, emoji in colour |
 | Captions | WebVTT, SRT, Whisper files and timed words, with four ways to mark the spoken word |
-| Footage | Clips inside a film: cut, slowed down, sped up, looped, backwards |
-| Sound | Several tracks, fades, ducking, effects, loudness, a limiter, and bars that follow the sound |
+| Footage | Clips inside a film: cut, slowed down, sped up, looped, backwards. Colour grading, also with `.cube` files. Films at 23.976, 29.97 and 59.94 frames a second |
+| Sound | Several tracks, fades, ducking, effects, loudness, a limiter, and bars that follow the sound. The tempo, beats and bars of music, so that cuts land on them |
 | Lottie | Most shape animations, without effects or expressions |
 | Shaders | Shadertoy and Skia source as it is, with your own values, pictures and clips. They can bend and blur the picture below them: frosted glass, lenses, water |
 | 3D | Lights, soft shadows, reflections, extruded text whose letters move one by one, `.glb` models, own shapes with bones and morphs, keyframe clips, depth of field, films on surfaces |
@@ -262,6 +262,7 @@ bf still my-film 2s near.png --ids                           # one frame, with t
 bf still my-film 2s near.png --around title --zoom 4         # a close-up of one of them
 bf onion my-film 1s..2s --out onion.png                      # a movement in one picture
 bf timeline my-film                                          # scenes and sounds: when, how loud
+bf beats music.mp3                                           # the tempo, and when each bar begins
 bf audio my-film --waveform wave.png                         # how loud it is, with advice
 ```
 

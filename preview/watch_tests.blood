@@ -29,7 +29,7 @@ test "a change to the scene, a file beside it or anything in media is seen" {
 }
 
 test "markup is scaled to the size asked for and left alone at its own" {
-    let info = SceneInfo { width: 200, height: 100, fps: 30, frames: 1, background: "#000" }
+    let info = SceneInfo { width: 200, height: 100, fps: whole_rate(30), frames: 1, background: "#000" }
     let doc = "<svg viewBox=\"0 0 200 100\"><rect width=\"200\"/></svg>"
     assert sized(doc, info, 200, 100) == doc
     let small = sized(doc, info, 100, 50)

@@ -60,7 +60,7 @@ priv fn review_json(c: Review, film: str, info: SceneInfo, times: SceneTimeline)
         marks.push(if m.boxed { "{\"type\":\"rect\",$place}" } else { "{\"type\":\"stroke\",\"bounds\":{$place}}" })
     }
     let (ax, ay) = c.anchor
-    "{\"event\":\"bloodyframes.review\",\"text\":${std.json.encode(c.text)},\"frame\":${c.frame},$image\"id\":${c.id},\"video\":${std.json.encode(film)},\"scenes\":[$scenes],\"timecode\":\"${review_timecode(c.frame, info.fps)}\",\"fps\":${info.fps},\"seconds\":${std.text.fmt_f64_fixed(c.frame.to_f64() / info.fps.to_f64(), 3)},\"width\":${info.width},\"height\":${info.height},\"coordinates\":\"video_pixels_top_left\",\"anchor\":[$ax,$ay],\"annotations\":[$marks]}"
+    "{\"event\":\"bloodyframes.review\",\"text\":${std.json.encode(c.text)},\"frame\":${c.frame},$image\"id\":${c.id},\"video\":${std.json.encode(film)},\"scenes\":[$scenes],\"timecode\":\"${review_timecode(c.frame, info.fps.whole())}\",\"fps\":${info.fps.number()},\"seconds\":${std.text.fmt_f64_fixed(info.fps.second(c.frame), 3)},\"width\":${info.width},\"height\":${info.height},\"coordinates\":\"video_pixels_top_left\",\"anchor\":[$ax,$ay],\"annotations\":[$marks]}"
 }
 
 /// Hours, minutes, seconds and frames.
@@ -78,7 +78,7 @@ priv fn review_told(c: Review, film: str, info: SceneInfo, times: SceneTimeline,
     for n in 1..lines.len() { out.push("\n    ${lines[n]}") }
     let place = film.clone()
     for s in times.scenes { if c.frame >= s.start && c.frame < s.end { place.push(" / ${s.name} (its frame ${c.frame - s.start})") } }
-    out.push("\n    ${review_tint(color, "2", "$place  ${review_timecode(c.frame, info.fps)}  at ${c.anchor.0}, ${c.anchor.1}")}")
+    out.push("\n    ${review_tint(color, "2", "$place  ${review_timecode(c.frame, info.fps.whole())}  at ${c.anchor.0}, ${c.anchor.1}")}")
     if c.image != "" { out.push("\n    ${c.image}") }
     out
 }

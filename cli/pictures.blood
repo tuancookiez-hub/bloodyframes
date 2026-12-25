@@ -119,7 +119,7 @@ priv fn strip(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
     for i in 0..frames.len() {
         let (x, y) = (gap + i % columns * (w + gap), gap + i / columns * (h + label + gap))
         let scene = scene_on(r.times, frames[i])
-        let text = "${seconds_text(frames[i].to_f64() / r.info.fps.to_f64())}, frame ${frames[i]}${if scene == "" { "" } else { ", $scene" }}"
+        let text = "${seconds_text(r.info.fps.second(frames[i]))}, frame ${frames[i]}${if scene == "" { "" } else { ", $scene" }}"
         fonts.prepare_text(look, text)
         words.push("<text x=\"$x\" y=\"${y + h + 18}\" font-size=\"14\" fill=\"#a8a195\">${look_escape(fonts.fit(look, text, w.to_f64(), "…", false))}</text>")
     }

@@ -3,7 +3,7 @@ namespace bloodyframes
 
 /// The words FFmpeg gets for a film `out` made with `codec`, in one line.
 priv fn told_ffmpeg(codec: str, out: str) -> str fails { SceneError } {
-    let e = Export { width: 640, height: 360, fps: 30, first: 0, frames: 90, codec: codec.clone(), segment: 60 }
+    let e = Export { width: 640, height: 360, fps: whole_rate(30), first: 0, frames: 90, codec: codec.clone(), segment: 60 }
     std.text.join(encoder_args(e, recipe_for(e, out)?), " ")
 }
 
@@ -18,7 +18,7 @@ test "a card gets the encoder of its maker" {
 
 test "encoders on cards are told what they need, and the film goes to them in one piece" {
     for codec in ["h264_nvenc", "hevc_amf", "av1_qsv", "h264_mf", "hevc_vaapi"] {
-        let e = Export { width: 640, height: 360, fps: 30, first: 0, frames: 90, codec: codec.clone() }
+        let e = Export { width: 640, height: 360, fps: whole_rate(30), first: 0, frames: 90, codec: codec.clone() }
         assert encodes_on_card(codec) && in_order(e, recipe_for(e, "a.mp4")?)
         assert told_ffmpeg(codec, "a.mp4")?.contains(if codec == "h264_nvenc" { "-cq 19" } else { "-b:v 1000000" })
     }
@@ -37,7 +37,7 @@ test "encoders on cards are told what they need, and the film goes to them in on
 test "an encoder is tried before a film relies on it" {
     provide { MediaSys, std.sys.Host } {
         if have_ffmpeg() {
-            let e = Export { width: 640, height: 360, fps: 30, first: 0, frames: 90, codec: "libx264" }
+            let e = Export { width: 640, height: 360, fps: whole_rate(30), first: 0, frames: 90, codec: "libx264" }
             assert encoder_works(e, "a.mp4")
             assert !encoder_works(Export { codec: "h264_nowhere", ..e.clone() }, "a.mp4")
             assert !encoder_works(Export { options: ["-preset", "nonsense"], ..e.clone() }, "a.mp4")

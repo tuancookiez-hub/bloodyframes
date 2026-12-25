@@ -56,7 +56,7 @@ test "AV1 is written so that it can be read" {
                 n += 1
                 from = to
             }
-            film.finish(.Some(FilmHead { width: 256, height: 32, fps: 30, matrix: .Bt601, head }))?
+            film.finish(.Some(FilmHead { width: 256, height: 32, fps: whole_rate(30), matrix: .Bt601, head }))?
             let m = Media.open(at, "ffmpeg")
             defer m.close()
             assert n == 40
@@ -79,7 +79,7 @@ test "the encoder on the card gets every frame in its place, also those that sta
             for (codec, matrix, gpu) in [("h264_nvenc", YuvMatrix.Bt601, true), ("hevc_nvenc", YuvMatrix.Bt709, true), ("h264_nvenc", YuvMatrix.Bt709, false)] {
                 // The picture stands still from frame 140 on, and frame 160 is a mistake.
                 for (first, frames) in [(0u64, 160u64), (110u64, 90u64)] {
-                    let e = Export { width: 256, height: 160, fps: 30, first, frames, media: at.clone(), jobs: 6, nvenc: true, gpu, codec: codec.clone(), matrix }
+                    let e = Export { width: 256, height: 160, fps: whole_rate(30), first, frames, media: at.clone(), jobs: 6, nvenc: true, gpu, codec: codec.clone(), matrix }
                     let r = recipe_for(e, "$at/out.mp4")?
                     let encoder = film_encoder(e, r, 6)
                     assert encoder != 0

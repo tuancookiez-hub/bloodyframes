@@ -27,7 +27,7 @@ typedef struct {
     int cw, ch, dpi;
     HFONT font, icons;
     RECT room, picture;       // the part of the window above the bar, and the picture, which can be larger
-    uint32_t width, height, fps, frames, frame;
+    uint32_t width, height, fps, rate_frames, rate_per, frames, frame;  // fps is the rate as a whole number, 30 for 30000 in 1001 seconds
     int playing;
     const Mark *scenes;
     int scene_count;

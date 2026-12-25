@@ -80,13 +80,13 @@ priv fn scene_on(t: SceneTimeline, frame: u64) -> str {
 /// `frame 45, 1.50s, Intro`.
 priv fn moment_text(t: SceneTimeline, frame: u64) -> str {
     let scene = scene_on(t, frame)
-    "frame $frame, ${seconds_text(frame.to_f64() / t.fps.to_f64())}${if scene == "" { "" } else { ", $scene" }}"
+    "frame $frame, ${seconds_text(t.fps.second(frame))}${if scene == "" { "" } else { ", $scene" }}"
 }
 
 /// The same as fields of a JSON object.
 priv fn moment_json(t: SceneTimeline, frame: u64) -> str {
     let scene = scene_on(t, frame)
-    "\"frame\":$frame,\"seconds\":${std.text.fmt_f64_fixed(frame.to_f64() / t.fps.to_f64(), 3)},\"scene\":${if scene == "" { "null" } else { std.json.encode(scene) }}"
+    "\"frame\":$frame,\"seconds\":${std.text.fmt_f64_fixed(t.fps.second(frame), 3)},\"scene\":${if scene == "" { "null" } else { std.json.encode(scene) }}"
 }
 
 /// The scene file that `given` means: itself, or the `scene.blood` in the folder of that name.

@@ -1,0 +1,39 @@
+/// `beats`: the tempo of a piece of music, or of a film, and when its beats and bars come.
+namespace bloodyframes
+
+/// `beats FILE`, or `beats SCENE` for the film's own music, without its voices.
+priv fn print_beats(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, SceneError } {
+    if a.words.len() != 1 { fail SceneError { message: "Which music? beats FILE or beats SCENE" } }
+    let bpm = 0.0
+    if a.has("bpm") { bpm = decimal(a.get("bpm", "")) ?? 0.0; if !(bpm >= 20.0 && bpm <= 400.0) { fail SceneError { message: "--bpm needs a tempo from 20 to 400, not ${a.get("bpm", "")}" } } }
+    let known = Known { bpm, bar: a.whole("bar", 4)? }
+    let given = a.words[0].replace("\\", "/")
+    let scene = ending_of(given) == "blood" || (std.sys.Fs.exists("$given/scene.blood") ?? false)
+    let sound = if scene { film_music(a)? } else {
+        if !(std.sys.Fs.exists(given) ?? false) { fail SceneError { message: "There is no $given" } }
+        decode_sound(reading_ffmpeg(a), given)?
+    }
+    let r = rhythm_of(sound, known)
+    if a.has("json") { std.sys.Stdio.write_out("${r.json()}\n")?; return }
+    if r.bpm == 0.0 { std.sys.Stdio.write_out("${name_of(given)}: no beat was found, ${r.strikes.len()} strikes\n")?; return }
+    let text = "${name_of(given)}: ${tenth(r.bpm)} beats a minute${if r.steady { "" } else { ", changing" }}${if r.sure < 0.3 { " (not sure: this may have no beat)" } else { "" }}, ${r.beats.len()} beats from ${seconds_text(r.beats[0])} to ${seconds_text(r.beats[r.beats.len() - 1])}\nBars of ${r.bar} begin at"
+    for i in 0..r.beats.len() { if i >= r.first && (i - r.first) % r.bar == 0 { text.push(" ${std.text.fmt_f64_fixed(r.beats[i], 2)}") } }
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+/// All sound of a film but its voices.
+priv fn film_music(a: Args) -> Sound needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Process, SceneSys } fails { std.sys.IoError, FontError, SceneError } {
+    let path = scene_path(a, "beats SCENE")?
+    let m = Media.for_scene(media_of(path), reading_ffmpeg(a), compiling(a, true))
+    defer m.close()
+    let fonts = Fonts.load(m.dir)?
+    let r = open_reel(path, mut fonts, m)?
+    let sound = scene_sound(r.id, mut fonts, m) catch { SceneError { message } => { fail scene_mistake(message, r.files, path) } }
+    scene_close(r.id)
+    let tracks = audio_tracks(sound)?
+    tracks.retain { t => !t.voice }
+    if tracks.len() == 0 { fail SceneError { message: "${name_of(path)} has no sound but voices" } }
+    let length = r.info.fps.second(r.info.frames)
+    let mixer = m.mixer(tracks, length, 0, samples_of(length, FILM_RATE), FILM_RATE, audio_master(sound)?) catch { SceneError { message } => { fail scene_mistake(message, r.files, path) } }
+    mixer.finish()
+}

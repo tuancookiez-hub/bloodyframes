@@ -1,7 +1,7 @@
 /// Colours, transforms and lists that move, steps that start again, and clips that play backwards.
 namespace bf
 
-priv fn at_second(seconds: f64) -> Frame { begin(Film { seconds: 60.0 }, frames_in(seconds, 30)) }
+priv fn at_second(seconds: f64) -> Frame { begin(Film { seconds: 60.0 }, frames_in(seconds, 30.0)) }
 
 test "steps that are over start again" {
     let steps: Vec<Step<f64>> = [

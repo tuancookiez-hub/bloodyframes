@@ -1,0 +1,214 @@
+/// Colour grading. Everything that a `bf.Grade` does, and the .cube file it may name, becomes one cube of colours: for a grid of reds, greens
+/// and blues it holds what each turns into, and what lies between is blended. The card looks colours up in the same cube.
+namespace bloodyframes
+
+/// `size` points along each side, red the quickest, each with 10 bits for a colour.
+priv struct Cube { size: u64, points: Vec<u32> }
+
+/// What a .cube file holds. `bend` are the curves of a file for each colour on its own, which it uses instead of points or before them.
+priv struct CubeFile { size: u64, points: Vec<f32>, bend: Vec<f32>, low: [f64; 3], high: [f64; 3] }
+
+/// The name that the filter goes by in the drawing.
+priv const GRADE_CALL: str = "bf-grade"
+/// Points along each side when only sliders are set. Larger files are cut down to CUBE_MOST.
+priv const CUBE_USUAL: u64 = 33
+priv const CUBE_MOST: u64 = 65
+/// The numbers of a grade in the order that kit/grade.blood writes them.
+priv const GRADE_NUMBERS: u64 = 16
+
+priv fn read_cube(text: str) -> CubeFile fails { SceneError } {
+    let c = CubeFile { size: 0, points: [], bend: [], low: [0.0, 0.0, 0.0], high: [1.0, 1.0, 1.0] }
+    let (bends, line_number): (u64, u64) = (0, 0)
+    for line in text.replace("\r", "\n").split("\n") {
+        line_number += 1
+        let words = [x.clone() for x in line.replace("\t", " ").trim().split(" ") if x != ""]
+        if words.len() == 0 || words[0].starts_with("#") || words[0] == "TITLE" { continue }
+        if words[0] == "LUT_3D_SIZE" || words[0] == "LUT_1D_SIZE" {
+            let n = if words.len() > 1 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+            let most: u64 = if words[0] == "LUT_3D_SIZE" { 256 } else { 65536 }
+            if n < 2 || n > most { fail SceneError { message: "line $line_number: the size must be from 2 to $most" } }
+            if words[0] == "LUT_3D_SIZE" { c.size = n } else { bends = n }
+            continue
+        }
+        let first = words[0].byte(0)
+        if is_letter(first) {
+            if words[0] == "DOMAIN_MIN" || words[0] == "DOMAIN_MAX" {
+                for i in 0..std.num.min<u64>(words.len() - 1, 3) { let v = decimal(words[i + 1]) ?? 0.0; if words[0] == "DOMAIN_MIN" { c.low[i] = v } else { c.high[i] = v } }
+            } else if (words[0] == "LUT_3D_INPUT_RANGE" || words[0] == "LUT_1D_INPUT_RANGE") && words.len() > 2 {
+                for i in 0u64..3 { c.low[i] = decimal(words[1]) ?? 0.0; c.high[i] = decimal(words[2]) ?? 1.0 }
+            }
+            continue
+        }
+        if words.len() < 3 { fail SceneError { message: "line $line_number: a colour needs three numbers" } }
+        for i in 0u64..3 {
+            let v = (decimal(words[i]) ?? { fail SceneError { message: "line $line_number: ${words[i]} is not a number" } }).to_f32()
+            if c.bend.len() < bends * 3 { c.bend.push(v) } else { c.points.push(v) }
+        }
+    }
+    if c.size == 0 && bends == 0 { fail SceneError { message: "it has neither LUT_3D_SIZE nor LUT_1D_SIZE" } }
+    let want = c.size * c.size * c.size * 3
+    if c.points.len() != want || c.bend.len() != bends * 3 { fail SceneError { message: "it should have ${want / 3 + bends} colours, and has ${(c.points.len() + c.bend.len()) / 3}" } }
+    for i in 0u64..3 { if !(c.high[i] > c.low[i]) { fail SceneError { message: "DOMAIN_MAX must be above DOMAIN_MIN" } } }
+    c
+}
+
+/// Where `v`, 0 to 1, lies on a side of `size` points: the point below it, and how far it is to the next.
+@inline(always)
+priv fn cube_place(v: f64, size: u64) -> (u64, f64) {
+    let at = std.f64.clamp(v, 0.0, 1.0) * (size - 1).to_f64()
+    let k = std.num.min(at.to_u64(), size - 2)
+    (k, at - k.to_f64())
+}
+
+/// What the file turns a colour into.
+priv fn cube_apply(c: CubeFile, given: [f64; 3]) -> [f64; 3] {
+    let v = [0.0f64; 3]
+    for i in 0u64..3 { v[i] = (given[i] - c.low[i]) / (c.high[i] - c.low[i]) }
+    let n = c.bend.len() / 3
+    if n > 1 {
+        for i in 0u64..3 { let (k, t) = cube_place(v[i], n); v[i] = c.bend[k * 3 + i].to_f64() * (1.0 - t) + c.bend[k * 3 + 3 + i].to_f64() * t }
+        if c.size == 0 { return v }
+    }
+    let ((r, tr), (g, tg), (b, tb)) = (cube_place(v[0], c.size), cube_place(v[1], c.size), cube_place(v[2], c.size))
+    let out = [0.0f64; 3]
+    for corner in 0u64..8 {
+        let (x, y, z) = (corner & 1, corner >> 1 & 1, corner >> 2)
+        let k = (if x == 1 { tr } else { 1.0 - tr }) * (if y == 1 { tg } else { 1.0 - tg }) * (if z == 1 { tb } else { 1.0 - tb })
+        if k == 0.0 { continue }
+        let at = (((b + z) * c.size + g + y) * c.size + r + x) * 3
+        for i in 0u64..3 { out[i] += c.points[at + i].to_f64() * k }
+    }
+    out
+}
+
+priv fn brightness_of(v: [f64; 3]) -> f64 { 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2] }
+
+/// `n` are the numbers of a grade: exposure, contrast, saturation, temperature, tint, shadows, highlights, the colour of the shadows with its
+/// strength, that of the lights, and how much of the file is used.
+priv fn graded(given: [f64; 3], n: Vec<f64>, file: Option<CubeFile>) -> [f64; 3] {
+    let v = given
+    let warm = [1.0 + 0.30 * n[3], 1.0 + 0.02 * n[3] - 0.18 * n[4], 1.0 - 0.36 * n[3]]
+    if n[0] != 0.0 || n[3] != 0.0 || n[4] != 0.0 {
+        // Light adds up in linear colours. White balance leaves the brightness as it is.
+        let (gain, even) = (std.f64.pow(2.0, n[0]), brightness_of(warm))
+        for i in 0u64..3 { v[i] = to_srgb(to_linear(v[i]) * gain * std.f64.max(warm[i], 0.0) / even) }
+    }
+    if n[1] != 1.0 { for i in 0u64..3 { v[i] = (v[i] - 0.5) * n[1] + 0.5 } }
+    let light = std.f64.clamp(brightness_of(v), 0.0, 1.0)
+    let (low, high) = ((1.0 - light) * (1.0 - light), light * light)
+    // Black and white stay where they are.
+    let lift = n[5] * low * light * 1.6 + n[6] * high * (1.0 - light) * 1.6
+    for i in 0u64..3 { v[i] += lift }
+    for (at, share) in [(7u64, low), (11u64, high)] {
+        if n[at + 3] == 0.0 { continue }
+        let color = [n[at], n[at + 1], n[at + 2]]
+        let grey = brightness_of(color)
+        for i in 0u64..3 { v[i] += (color[i] - grey) * n[at + 3] * share }
+    }
+    if n[2] != 1.0 { let grey = brightness_of(v); for i in 0u64..3 { v[i] = grey + (v[i] - grey) * n[2] } }
+    if file is .Some(c) {
+        let seen = cube_apply(c, v)
+        for i in 0u64..3 { v[i] = std.f64.clamp(v[i], 0.0, 1.0) * (1.0 - n[15]) + seen[i] * n[15] }
+    }
+    v
+}
+
+priv fn cube_of(n: Vec<f64>, file: Option<CubeFile>) -> Cube {
+    let size = CUBE_USUAL
+    if file is .Some(c) { size = std.num.clamp<u64>(std.num.max(c.size, CUBE_USUAL), 2, CUBE_MOST) }
+    let last = (size - 1).to_f64()
+    let points = Vec.with_capacity<u32>(size * size * size)
+    for b in 0..size { for g in 0..size { for r in 0..size {
+        let v = graded([r.to_f64() / last, g.to_f64() / last, b.to_f64() / last], n, file)
+        let px = 0u32
+        for i in 0u64..3 { px |= (std.f64.clamp(v[i], 0.0, 1.0) * 1023.0 + 0.5).to_u32() << (i.to_u32() * 10u32) }
+        points.push(px)
+    } } }
+    Cube { size, points }
+}
+
+/// The words between the brackets of each grade that `t` asks for, each once.
+priv fn grades_in(t: Tree) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in t.nodes {
+        for name in ["filter", "style"] {
+            let text = n.attr(name) ?? continue
+            if !text.contains(GRADE_CALL) { continue }
+            for part in text.split("$GRADE_CALL(")[1..] {
+                let inside = part[0..part.find(")") ?? part.len()].clone()
+                if !out.contains(inside) { out.push(inside) }
+            }
+        }
+    }
+    out
+}
+
+priv fn grade_words(text: str) -> Vec<str> { [x.clone() for x in text.replace(",", " ").split(" ") if x != ""] }
+
+/// Works out every grade that `t` uses and `p` does not have yet, with its file from `dir`.
+priv fn load_grades(t: Tree, dir: str, mut p: Painter) needs { std.sys.Fs } fails { SceneError } {
+    let asked = grades_in(t)
+    if asked.len() == 0 { return }
+    // One that moves makes new ones for each frame.
+    if p.grades.len() > 24 { p.grades.clear() }
+    for text in asked {
+        let words = grade_words(text)
+        let key = std.text.join(words, " ")
+        if (p.grades.any { g => g.0 == key }) { continue }
+        let n = [decimal(x) ?? 0.0 for x in words.slice(0, std.num.min(words.len(), GRADE_NUMBERS))]
+        if n.len() < GRADE_NUMBERS { fail SceneError { message: "A grade has $GRADE_NUMBERS numbers, not ${n.len()}: make it with bf.Grade" } }
+        let file: Option<CubeFile> = .None
+        if words.len() > GRADE_NUMBERS {
+            let name = std.text.from_utf8_slice(plain_bytes(words[GRADE_NUMBERS])) ?? ""
+            let known = NOWHERE
+            for i in 0..p.cubes.len() { if p.cubes[i].0 == name { known = i } }
+            if known == NOWHERE {
+                let there = std.sys.Fs.read_text("$dir/$name") catch { _ => { fail SceneError { message: if std.sys.Fs.exists("$dir/$name") ?? false { "$name in $dir is not a .cube file" } else { "There is no $name in $dir" } } } }
+                let read = read_cube(without_mark(there)) catch { SceneError { message } => { fail SceneError { message: "$name cannot be used as a .cube file: $message" } } }
+                known = p.cubes.len()
+                p.cubes.push((name.clone(), read))
+            }
+            file = .Some(p.cubes[known].1.clone())
+        }
+        p.grades.push((key, cube_of(n, file)))
+    }
+}
+
+/// The cube for the words of a grade. Nothing when it was not loaded.
+priv fn grade_named(p: Painter, args: Vec<str>) -> Option<Cube> {
+    let key = std.text.join(args, " ")
+    for g in p.grades { if g.0 == key { return .Some(g.1.clone()) } }
+    .None
+}
+
+/// Looks up every pixel, colours without their alpha.
+@overflow(wrap)
+priv fn regraded(mut d: [u8], c: Cube) {
+    let points = c.points.view_of()
+    let (size, last) = (c.size, (c.size - 1).to_f32())
+    let place = Vec.from_fn(256) { i => let at = i.to_f32() * last / 255.0f32; let k = std.num.min(at.to_u32(), size.to_u32() - 2u32); (k, at - k.to_f32()) }
+    let (before, after) = (0u32, 0u32)
+    let i: u64 = 0
+    while i + 4 <= d.len {
+        let px = std.bytes.load_u32_le(d, i)
+        if px != before {
+            before = px
+            let (r, g, b, a) = straight(px)
+            let ((kr, tr), (kg, tg), (kb, tb)) = (place[r.to_u64()], place[g.to_u64()], place[b.to_u64()])
+            let at = ((kb.to_u64() * size + kg.to_u64()) * size + kr.to_u64())
+            let sum = [0.0f32; 3]
+            for corner in 0u64..8 {
+                let (x, y, z) = (corner & 1, corner >> 1 & 1, corner >> 2)
+                let k = (if x == 1 { tr } else { 1.0f32 - tr }) * (if y == 1 { tg } else { 1.0f32 - tg }) * (if z == 1 { tb } else { 1.0f32 - tb })
+                let q = points[at + x + (y + z * size) * size]
+                sum[0] += (q & 1023u32).to_f32() * k
+                sum[1] += (q >> 10u32 & 1023u32).to_f32() * k
+                sum[2] += (q >> 20u32 & 1023u32).to_f32() * k
+            }
+            let scale = 255.0f32 / 1023.0f32
+            after = joined((sum[0] * scale + 0.5f32).to_u32(), (sum[1] * scale + 0.5f32).to_u32(), (sum[2] * scale + 0.5f32).to_u32(), a)
+        }
+        std.bytes.store_u32_le_slice(mut d, i, after)
+        i += 4
+    }
+}

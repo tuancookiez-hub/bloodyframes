@@ -2,7 +2,7 @@ namespace bloodyframes
 
 test "a new film has the size, the frame rate and the title that were asked for" {
     for template in ["simple", "story"] {
-        let files = new_files(template, 1080, 1920, 60, "Say \"$$5\" \\")
+        let files = new_files(template, 1080, 1920, whole_rate(60), "Say \"$$5\" \\")
         let text = std.bytes.to_str(files[0].1) ?? ""
         assert files[0].0 == "scene.blood" && text.contains("width: 1080, height: 1920, fps: 60")
         assert text.count("\"Say \\\"$$$$5\\\" \\\\\"") == 1 && !text.contains("Hello, video")

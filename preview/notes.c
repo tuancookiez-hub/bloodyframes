@@ -303,8 +303,8 @@ static char *given_words(const Sight *s, const Note *n) {
     Words w = {0};
     int scenes = 0;
     for (const char *c = s->names; c && *c; c++) scenes += *c == '\n';
-    add_words(&w, "%u %u %u %u %u ", s->width, s->height, s->fps, s->frames, n->frame);
-    add_words(&w, "%u %u %d %d\n", (uint32_t)within(n->x, 0, s->width - 1.0), (uint32_t)within(n->y, 0, s->height - 1.0), scenes, n->drawn_count);
+    add_words(&w, "%u %u %u %u %u ", s->width, s->height, s->rate_frames, s->frames, n->frame);
+    add_words(&w, "%u %u %d %d %u\n", (uint32_t)within(n->x, 0, s->width - 1.0), (uint32_t)within(n->y, 0, s->height - 1.0), scenes, n->drawn_count, s->rate_per);
     if (s->names) add_bytes(&w, s->names, strlen(s->names));
     for (int i = 0; i < n->drawn_count; i++) {
         add_words(&w, n->drawn[i].boxed ? "box" : "line");

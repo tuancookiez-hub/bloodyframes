@@ -1,0 +1,82 @@
+/// Music and its beats: when to cut, and what moves with them.
+namespace bf
+
+/// The rhythm of a sound file. All times are seconds in the file.
+@derive(std.Json)
+pub struct Beats {
+    /// Beats in a minute. 0: there is none to be found, and the lists are empty.
+    pub bpm: f64,
+    /// How clear the beat is, 0 to 1. Below 0.3 it may be speech, or music without one.
+    pub sure: f64,
+    /// Whether the tempo stays the same all the way.
+    pub steady: bool,
+    pub beats: Vec<f64>,
+    /// The beats that begin a bar.
+    pub bars: Vec<f64>,
+    /// When anything strikes, on a beat or between them.
+    pub hits: Vec<Hit>,
+}
+
+/// `strength` is 1 for the hardest strike in the file.
+@derive(std.Json)
+pub struct Hit { pub second: f64, pub strength: f64 }
+
+/// What you know better about the music, written after its name: `bf.beats("music.mp3", bpm: 92.0)`.
+pub struct Counting {
+    /// The tempo, when twice or half of it was found. 0 finds it out.
+    pub bpm: f64 = 0.0,
+    /// How many beats a bar has.
+    pub bar: u64 = 4,
+    /// The second of a beat that begins a bar. Below 0 finds it out.
+    pub first: f64 = -1.0,
+}
+
+priv fn beats_asked(file: str, how: Counting) -> str {
+    "\"beats\":${std.json.encode(file)},\"bpm\":${how.bpm},\"bar\":${std.num.max(how.bar, 1)},\"first\":${how.first}"
+}
+
+/// The beats of a sound file in `media`.
+pub fn beats(file: str, how: Counting = Counting {}) -> Beats needs { Renderer } {
+    std.json.decode<Beats>(Renderer.answer("media {${beats_asked(file, how)}}")) catch { _ => stopped<Beats>("The beats of $file cannot be read") }
+}
+
+/// The seconds from bar `from` to bar `to`, for the `seconds` of a scene. They are whole frames of a film with `fps` frames a second, so that
+/// the cuts stay on the beat however many scenes follow each other. An `ntsc` film needs its own rate here: 29.97, 23.976 or 59.94.
+pub fn Beats.between(b: Beats, from: u64, to: u64, fps: f64 = 30.0) -> f64 needs { Renderer } {
+    if from >= to || to >= b.bars.len() { return stopped<f64>("There are ${b.bars.len()} bars, so none from $from to $to") }
+    // 29.97 is short for 30000 frames in 1001 seconds.
+    let near = fps.round()
+    let rate = if fps != near && (fps - near / 1.001).abs() < 0.006 { near / 1.001 } else { fps }
+    let frames = ((b.bars[to] - b.bars[0]) * rate).round() - ((b.bars[from] - b.bars[0]) * rate).round()
+    // A quarter of a frame more, because a scene leaves out the frame that it does not fill.
+    (frames + 0.25) / rate
+}
+
+/// Where the music is now.
+@derive(std.Json)
+pub struct Beat {
+    /// Which beat it is, counted from 1. 0 before the first and after the last, and while the music does not play.
+    pub count: u64,
+    /// Which bar, from 0, and which beat of it: 0 begins the bar.
+    pub bar: u64,
+    pub step: u64,
+    /// Seconds since the beat, and from it to the next one.
+    pub since: f64,
+    pub length: f64,
+}
+
+/// The beat that is heard now. It follows the file's track in the film's `audio`. A file without one runs from the start of the film.
+pub fn Frame.beat(f: Frame, file: str, how: Counting = Counting {}) -> Beat needs { Renderer } {
+    let at = heard_in(f, file)
+    std.json.decode<Beat>(Renderer.answer("media {${beats_asked(file, how)},\"at\":$at}")) catch { _ => stopped<Beat>("The beats of $file cannot be read") }
+}
+
+/// 1 on the beat, and gone after so many `seconds`: `scale: 1.0 + 0.1 * f.beat("music.mp3").pulse()`.
+pub fn Beat.pulse(b: Beat, seconds: f64 = 0.3) -> f64 {
+    if b.count == 0 || seconds <= 0.0 || b.since >= seconds { return 0.0 }
+    let left = 1.0 - b.since / seconds
+    left * left
+}
+
+/// The way from this beat to the next, 0 to 1.
+pub fn Beat.progress(b: Beat) -> f64 { if b.length > 0.0 { std.f64.clamp(b.since / b.length, 0.0, 1.0) } else { 0.0 } }

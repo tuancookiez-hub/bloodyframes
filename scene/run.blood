@@ -29,7 +29,7 @@ pub struct SceneError { pub message: str }
 pub struct SceneInfo {
     pub width: u64,
     pub height: u64,
-    pub fps: u64,
+    pub fps: Rate,
     pub frames: u64,
     pub background: str,
     /// How the film wants to be exported, in options of `render`.
@@ -118,11 +118,11 @@ pub fn scene_files(id: u64) -> Vec<str> needs { SceneSys } {
 pub struct SceneRange { pub name: str, pub start: u64, pub end: u64 }
 
 @derive(std.Json)
-pub struct SceneTimeline { pub fps: u64, pub frames: u64, pub scenes: Vec<SceneRange> }
+pub struct SceneTimeline { pub fps: Rate, pub frames: u64, pub scenes: Vec<SceneRange> }
 
 /// The frame that shows `seconds`. A time that is a rounding error away from the next frame is that frame.
-pub fn frames_of(seconds: f64, fps: u64) -> u64 {
-    let frames = seconds * fps.to_f64()
+pub fn frames_of(seconds: f64, fps: Rate) -> u64 {
+    let frames = seconds * fps.hz()
     if !(frames > 0.0) { return 0 }
     if frames > 1000000000.0 { return 1_000_000_000 }
     let slack = frames * 4.0 * 0.00000011920929

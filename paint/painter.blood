@@ -34,6 +34,9 @@ pub struct Painter {
     /// Addresses of shaders that read what is below them, see shader/below.blood.
     priv shaders: Vec<str>,
     priv luts: Vec<Vec<u32>>,
+    // Colour grades by their words, and the .cube files they use.
+    priv grades: Vec<(str, Cube)>,
+    priv cubes: Vec<(str, CubeFile)>,
     priv album: Album,
     /// Runs before this one belong to an outer group, so new ones must not join them.
     priv floor: u64,
@@ -74,7 +77,7 @@ pub fn Painter.new(w: u64, h: u64) -> Painter fails { svg.Error } {
         back: 0u32, runs: [], done: 0, waiting: [], texts: [], covered: [], keep: [],
         cols: (w + TILE - 1) / TILE, rows: (h + TILE - 1) / TILE,
         nested: [], layers: [], mattes: [], effects: [], shades: [], shaders: [], luts: [], album: Album.new(),
-        floor: 0, spare: [], row: [], kept: [], clock: 0, card: card_side(), memo: Memo.new<Outlines>(OUTLINES_ROOM),
+        floor: 0, spare: [], row: [], kept: [], clock: 0, grades: [], cubes: [], card: card_side(), memo: Memo.new<Outlines>(OUTLINES_ROOM),
     }
 }
 

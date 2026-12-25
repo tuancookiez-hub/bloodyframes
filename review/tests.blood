@@ -3,7 +3,7 @@ namespace bloodyframes
 
 priv fn small_film() -> (SceneInfo, SceneTimeline) {
     let scenes: Vec<SceneRange> = [SceneRange { name: "one", start: 0, end: 40 }, SceneRange { name: "two \"b\"", start: 30, end: 90 }]
-    (SceneInfo { width: 100, height: 50, fps: 30, frames: 90, background: "" }, SceneTimeline { fps: 30, frames: 90, scenes })
+    (SceneInfo { width: 100, height: 50, fps: whole_rate(30), frames: 90, background: "" }, SceneTimeline { fps: whole_rate(30), frames: 90, scenes })
 }
 
 test "marks are read, kept inside the picture, and the rest is left out" {

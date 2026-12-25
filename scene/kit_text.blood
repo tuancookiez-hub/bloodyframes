@@ -178,8 +178,8 @@ pub fn seconds_of(file: str) -> f64 needs { Renderer } {
 priv const SILENT: f64 = 1000000.0
 
 /// Which second of a sound file is heard now.
-priv fn Frame.heard(f: Frame, file: str) -> f64 needs { Renderer } {
-    let now = f.film_index.to_f64() / f.fps.to_f64()
+priv fn heard_in(f: Frame, file: str) -> f64 needs { Renderer } {
+    let now = f.film_index.to_f64() / f.rate
     let known = false
     for t in f.audio {
         if t.file != file { continue }
@@ -207,7 +207,7 @@ pub struct Listening {
 /// How loud each pitch of a sound file is now, the lowest first. The numbers follow the file's track in the film's `audio`, and are 0
 /// while it does not play. A file without a track runs from the start of the film.
 pub fn Frame.spectrum(f: Frame, file: str, how: Listening = Listening {}) -> Vec<f64> needs { Renderer } {
-    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${(f.heard(file) * f.fps.to_f64()).round().to_u64()},\"fps\":${f.fps},\"size\":${how.size},\"smooth\":${how.smooth},\"window\":\"${match how.window { .Hann => "hann", .Hamming => "hamming", .Plain => "none" }}\"}")
+    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${(heard_in(f, file) * f.fps.to_f64()).round().to_u64()},\"fps\":${f.fps},\"size\":${how.size},\"smooth\":${how.smooth},\"window\":\"${match how.window { .Hann => "hann", .Hamming => "hamming", .Plain => "none" }}\"}")
     std.json.decode<Vec<f64>>(answer) ?? []
 }
 
@@ -220,7 +220,7 @@ pub enum Side { Both, Left, Right }
 /// `count` samples of a sound file from now on, -1 to 1, for drawing its wave: `f.samples("music.mp3", 512)`, or of one side with
 /// `f.samples("music.mp3", 512, .Left)`. They follow the file's track as those of `spectrum` do.
 pub fn Frame.samples(f: Frame, file: str, count: u64, side: Side = .Both) -> Vec<f64> needs { Renderer } {
-    let from = (f.heard(file) * media_info(file).sample_rate.to_f64()).round().to_u64()
+    let from = (heard_in(f, file) * media_info(file).sample_rate.to_f64()).round().to_u64()
     let which = match side { .Both => "", .Left => ",\"side\":\"left\"", .Right => ",\"side\":\"right\"" }
     std.json.decode<Vec<f64>>(Renderer.answer("media {\"samples\":${std.json.encode(file)},\"from\":$from,\"count\":$count$which}")) ?? []
 }
@@ -233,6 +233,89 @@ pub fn stopped<T>(why: str) -> T needs { Renderer } { stop(why); stopped<T>(why)
 
 /// Prints a line in the window where the program was started, to see what the scene is doing.
 pub fn say(words: str) needs { Renderer } { let _ = Renderer.answer("say $words") }
+"#),
+        ("bf_kit_beats.blood", r#"/// Music and its beats: when to cut, and what moves with them.
+namespace bf
+
+/// The rhythm of a sound file. All times are seconds in the file.
+@derive(std.Json)
+pub struct Beats {
+    /// Beats in a minute. 0: there is none to be found, and the lists are empty.
+    pub bpm: f64,
+    /// How clear the beat is, 0 to 1. Below 0.3 it may be speech, or music without one.
+    pub sure: f64,
+    /// Whether the tempo stays the same all the way.
+    pub steady: bool,
+    pub beats: Vec<f64>,
+    /// The beats that begin a bar.
+    pub bars: Vec<f64>,
+    /// When anything strikes, on a beat or between them.
+    pub hits: Vec<Hit>,
+}
+
+/// `strength` is 1 for the hardest strike in the file.
+@derive(std.Json)
+pub struct Hit { pub second: f64, pub strength: f64 }
+
+/// What you know better about the music, written after its name: `bf.beats("music.mp3", bpm: 92.0)`.
+pub struct Counting {
+    /// The tempo, when twice or half of it was found. 0 finds it out.
+    pub bpm: f64 = 0.0,
+    /// How many beats a bar has.
+    pub bar: u64 = 4,
+    /// The second of a beat that begins a bar. Below 0 finds it out.
+    pub first: f64 = -1.0,
+}
+
+priv fn beats_asked(file: str, how: Counting) -> str {
+    "\"beats\":${std.json.encode(file)},\"bpm\":${how.bpm},\"bar\":${std.num.max(how.bar, 1)},\"first\":${how.first}"
+}
+
+/// The beats of a sound file in `media`.
+pub fn beats(file: str, how: Counting = Counting {}) -> Beats needs { Renderer } {
+    std.json.decode<Beats>(Renderer.answer("media {${beats_asked(file, how)}}")) catch { _ => stopped<Beats>("The beats of $file cannot be read") }
+}
+
+/// The seconds from bar `from` to bar `to`, for the `seconds` of a scene. They are whole frames of a film with `fps` frames a second, so that
+/// the cuts stay on the beat however many scenes follow each other. An `ntsc` film needs its own rate here: 29.97, 23.976 or 59.94.
+pub fn Beats.between(b: Beats, from: u64, to: u64, fps: f64 = 30.0) -> f64 needs { Renderer } {
+    if from >= to || to >= b.bars.len() { return stopped<f64>("There are ${b.bars.len()} bars, so none from $from to $to") }
+    // 29.97 is short for 30000 frames in 1001 seconds.
+    let near = fps.round()
+    let rate = if fps != near && (fps - near / 1.001).abs() < 0.006 { near / 1.001 } else { fps }
+    let frames = ((b.bars[to] - b.bars[0]) * rate).round() - ((b.bars[from] - b.bars[0]) * rate).round()
+    // A quarter of a frame more, because a scene leaves out the frame that it does not fill.
+    (frames + 0.25) / rate
+}
+
+/// Where the music is now.
+@derive(std.Json)
+pub struct Beat {
+    /// Which beat it is, counted from 1. 0 before the first and after the last, and while the music does not play.
+    pub count: u64,
+    /// Which bar, from 0, and which beat of it: 0 begins the bar.
+    pub bar: u64,
+    pub step: u64,
+    /// Seconds since the beat, and from it to the next one.
+    pub since: f64,
+    pub length: f64,
+}
+
+/// The beat that is heard now. It follows the file's track in the film's `audio`. A file without one runs from the start of the film.
+pub fn Frame.beat(f: Frame, file: str, how: Counting = Counting {}) -> Beat needs { Renderer } {
+    let at = heard_in(f, file)
+    std.json.decode<Beat>(Renderer.answer("media {${beats_asked(file, how)},\"at\":$at}")) catch { _ => stopped<Beat>("The beats of $file cannot be read") }
+}
+
+/// 1 on the beat, and gone after so many `seconds`: `scale: 1.0 + 0.1 * f.beat("music.mp3").pulse()`.
+pub fn Beat.pulse(b: Beat, seconds: f64 = 0.3) -> f64 {
+    if b.count == 0 || seconds <= 0.0 || b.since >= seconds { return 0.0 }
+    let left = 1.0 - b.since / seconds
+    left * left
+}
+
+/// The way from this beat to the next, 0 to 1.
+pub fn Beat.progress(b: Beat) -> f64 { if b.length > 0.0 { std.f64.clamp(b.since / b.length, 0.0, 1.0) } else { 0.0 } }
 "#),
         ("bf_kit_blend.blood", r#"/// What can move besides numbers: colours, transforms and lists of numbers. And numbers that look like chance.
 namespace bf
@@ -542,7 +625,7 @@ pub fn Captions.highlight_with(c: Captions, f: Frame, draw: (CaptionWord, Svg) -
 
 /// The words on screen and where they are. In the mode `Word` that is at most one of each cue; `Reveal` has those to come too.
 pub fn Captions.words(c: Captions, f: Frame) -> Vec<CaptionWord> needs { Renderer } {
-    let now = match c.clock { .Scene => f.seconds, .Film => f.film_index.to_f64() / f.fps.to_f64(), .At(s) => s }
+    let now = match c.clock { .Scene => f.seconds, .Film => f.film_index.to_f64() / f.rate, .At(s) => s }
     let edge = std.f64.max(c.outline.width, std.f64.max(c.background.width, std.f64.max(c.underline.width, 0.0)))
     let (width, height) = (if c.width == -1.0 { f.width.to_f64() } else { c.width }, if c.height == -1.0 { f.height.to_f64() } else { c.height })
     for (what, n) in [("time", now), ("x", c.x), ("y", c.y), ("width", width), ("height", height), ("font size", c.font.size), ("letter spacing", c.font.spacing), ("line height", c.line_height), ("outline, background or underline", edge)] {
@@ -684,12 +767,12 @@ pub fn Clip.seconds(c: Clip) -> f64 needs { Renderer } { std.f64.max(0.0, (if c.
 pub fn Clip.href(c: Clip, f: Frame) -> str {
     if !(c.speed > 0.0) || !c.speed.is_finite() { return note("The speed of the clip ${c.file} is ${c.speed}, it must be above 0") }
     if c.backwards && c.to < 0.0 { return note("${c.file} can only play backwards when the clip says where it ends: give it `to`") }
-    let first = frames_in(c.at, f.fps)
+    let first = frames_in(c.at, f.rate)
     if f.index < first { return "" }
-    let (n, step) = (f.index - first, c.pace() / f.fps.to_f64())
+    let (n, step) = (f.index - first, c.pace() / f.rate)
     let played = n.to_f64() * step
     if c.to >= 0.0 {
-        let count = frames_in(std.f64.max(0.0, c.to - c.from) / c.pace(), f.fps)
+        let count = frames_in(std.f64.max(0.0, c.to - c.from) / c.pace(), f.rate)
         if count == 0 || (n >= count && !c.loops) { return "" }
         played = (n % count).to_f64() * step
     }
@@ -783,6 +866,8 @@ pub struct Film {
     pub width: u64 = 1920,
     pub height: u64 = 1080,
     pub fps: u64 = 30,
+    /// A thousandth slower, as many cameras record: 29.97 frames a second for 30, 23.976 for 24 and 59.94 for 60.
+    pub ntsc: bool = false,
     /// How long the film is. Left out, it is as long as its scenes, else as its sound, else 5 seconds.
     pub seconds: f64 = AUTO,
     pub background: str = "black",
@@ -859,6 +944,8 @@ pub struct Frame {
     /// How far the scene has come in, 0 to 1. For a way in of your own, together with `.Overlap`.
     pub arrived: f64 = 1.0,
     pub fps: u64,
+    /// The exact number of frames in a second: 29.97 where `fps` is 30 and the film is `ntsc`.
+    pub rate: f64,
     pub width: u64,
     pub height: u64,
     /// Whether it is drawn for `bf preview`, and not for a film, a picture or a check. For notes to oneself, and for less of what is slow.
@@ -872,14 +959,17 @@ pub struct Frame {
 }
 
 /// The whole frames in `seconds`. Times a rounding error away from the next frame are that frame.
-pub fn frames_in(seconds: f64, fps: u64) -> u64 {
-    let n = seconds * fps.to_f64()
+pub fn frames_in(seconds: f64, rate: f64) -> u64 {
+    let n = seconds * rate
     if !(n > 0.0) || n > 1000000000.0 { return 0 }
     (n + std.f64.max(0.001, n * 4.0 * 0.00000011920928955078125)).to_u64()
 }
 
+/// The exact number of frames in a second.
+priv fn rate_in(film: Film) -> f64 { if film.ntsc { film.fps.to_f64() / 1.001 } else { film.fps.to_f64() } }
+
 priv fn length(film: Film) -> u64 {
-    let n = if film.scenes.len() > 0 && film.seconds == AUTO { end_of(film.scenes, film.fps) } else { frames_in(film.seconds, film.fps) }
+    let n = if film.scenes.len() > 0 && film.seconds == AUTO { end_of(film.scenes, rate_in(film)) } else { frames_in(film.seconds, rate_in(film)) }
     if n == 0 { 1 } else { n }
 }
 
@@ -994,25 +1084,91 @@ priv const GLASS: str = """
     }
     """
 "#),
+        ("bf_kit_grade.blood", r#"/// The look of a picture: its light, its colours, and the looks that editing programs save as .cube files.
+namespace bf
+
+/// Goes around what it changes, a clip, a photo or the whole picture: `<g filter='$look'>...</g>`. All of it takes one step on the graphics card,
+/// so that more settings cost no more time.
+pub struct Grade {
+    /// In stops, as on a camera: 1 is twice the light, -1 half of it.
+    pub exposure: f64 = 0.0,
+    /// 1 leaves it as it is.
+    pub contrast: f64 = 1.0,
+    /// 0 is black and white, 1 leaves it as it is.
+    pub saturation: f64 = 1.0,
+    /// From -1, cold, to 1, warm.
+    pub temperature: f64 = 0.0,
+    /// From -1, green, to 1, magenta.
+    pub tint: f64 = 0.0,
+    /// From -1 to 1: darker or lighter in the dark parts, or in the light ones.
+    pub shadows: f64 = 0.0,
+    pub highlights: f64 = 0.0,
+    /// Colours that the dark and the light parts lean to. Their alpha says how much: `bf.rgba(0.0, 128.0, 128.0, 0.4)`.
+    pub shadow_color: Color = TRANSPARENT,
+    pub highlight_color: Color = TRANSPARENT,
+    /// A .cube file in `media`, applied after all of that, and how much of it, 0 to 1.
+    pub lut: str = "",
+    pub strength: f64 = 1.0,
+}
+
+impl ToSvg for Grade {
+    fn write_svg(g: Grade, mut b: bf.svg.Builder) {
+        let (dark, light) = (g.shadow_color, g.highlight_color)
+        // In the order in which paint/grade.blood reads them.
+        let n = [g.exposure, g.contrast, g.saturation, g.temperature, g.tint, g.shadows, g.highlights,
+            dark.r / 255.0, dark.g / 255.0, dark.b / 255.0, dark.a, light.r / 255.0, light.g / 255.0, light.b / 255.0, light.a, std.f64.clamp(g.strength, 0.0, 1.0)]
+        b.lit("bf-grade(")
+        for i in 0..n.len() { if i > 0 { b.lit(" ") }; b.lit("${n[i]}") }
+        if g.lut != "" { b.lit(" "); b.lit(plain_name(g.lut)) }
+        b.lit(")")
+    }
+}
+
+priv fn part_way(x: f64, y: f64, t: f64) -> f64 { x + (y - x) * t }
+
+/// A file name in letters that mean nothing else in an attribute.
+priv fn plain_name(file: str) -> str {
+    let (out, digits): (str, str) = ("", "0123456789ABCDEF")
+    for c in std.bytes.of_str(file) {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/'
+        if plain { out.push_byte(c) } else { let (a, z) = ((c / 16u8).to_u64(), (c % 16u8).to_u64()); out.push("%${digits[a..a + 1]}${digits[z..z + 1]}") }
+    }
+    out
+}
+
+/// Between two looks: `bf.mix(day, night, t)`. The files cannot be mixed: the one of the first is used, and only its strength moves.
+impl Blend for Grade {
+    fn blend(a: Grade, b: Grade, t: f64) -> Grade {
+        Grade {
+            exposure: part_way(a.exposure, b.exposure, t), contrast: part_way(a.contrast, b.contrast, t), saturation: part_way(a.saturation, b.saturation, t), temperature: part_way(a.temperature, b.temperature, t),
+            tint: part_way(a.tint, b.tint, t), shadows: part_way(a.shadows, b.shadows, t), highlights: part_way(a.highlights, b.highlights, t),
+            shadow_color: a.shadow_color.mix(b.shadow_color, t), highlight_color: a.highlight_color.mix(b.highlight_color, t),
+            lut: if a.lut != "" { a.lut.clone() } else { b.lut.clone() }, strength: part_way(if a.lut != "" { a.strength } else { 0.0 }, if b.lut != "" { b.strength } else { 0.0 }, t),
+        }
+    }
+}
+"#),
         ("bf_kit_inside.blood", r#"/// What the renderer calls, through the file that scene/build.blood writes, and what it gets: SVG, and the JSON of scene files.
 namespace bf
 
 /// Hands a result to the renderer.
 pub fn made(text: str) -> u64 needs { Renderer } { let _ = Renderer.answer("made $text"); 1 }
 
+priv fn rate_json(film: Film) -> str { if film.ntsc { "{\"frames\":${film.fps * 1000},\"per\":1001}" } else { "{\"frames\":${film.fps},\"per\":1}" } }
+
 /// 0: size and length, 1: the scenes, 2: the sound.
 pub fn about(film: Film, what: u64) -> str needs { Renderer } {
     let frames = length(film)
-    if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${film.fps},\"frames\":$frames,\"background\":${std.json.encode(film.background)},\"export\":${export_json(film.export)}}" }
+    if what == 0 { return "{\"width\":${film.width},\"height\":${film.height},\"fps\":${rate_json(film)},\"frames\":$frames,\"background\":${std.json.encode(film.background)},\"export\":${export_json(film.export)}}" }
     let list = ""
     if what == 1 {
         for p in parts(film) {
             if list != "" { list.push(",") }
             list.push("{\"name\":${std.json.encode(p.name)},\"start\":${p.start},\"end\":${p.end}}")
         }
-        return "{\"fps\":${film.fps},\"frames\":$frames,\"scenes\":[$list]}"
+        return "{\"fps\":${rate_json(film)},\"frames\":$frames,\"scenes\":[$list]}"
     }
-    let seconds = frames.to_f64() / film.fps.to_f64()
+    let seconds = frames.to_f64() / rate_in(film)
     // `ready` has put the sound of the scenes behind the film's own, scene after scene.
     let owners: Vec<str> = []
     for s in film.scenes { for _ in s.audio { owners.push(s.name.clone()) } }
@@ -1038,7 +1194,7 @@ pub fn begin(film: Film, index: u64) -> Frame {
     on.retain { p => index >= p.start && index < p.end }
     // A film without scenes is one without a name.
     if film.scenes.len() == 0 { on.push(Part { name: "", number: 0, start: 0, end: length(film), shared: 0, enter: .None }) }
-    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, film_frames: length(film), fps: film.fps, width: film.width, height: film.height, parts: on, places, audio: film.audio.clone() }
+    let f = Frame { scene: "", index, seconds: 0.0, frames: 0, film_index: index, film_frames: length(film), fps: film.fps, rate: rate_in(film), width: film.width, height: film.height, parts: on, places, audio: film.audio.clone() }
     if f.parts.len() > 0 { turn_to(mut f, f.parts.len() - 1) }
     f
 }
@@ -1048,7 +1204,7 @@ priv fn turn_to(mut f: Frame, n: u64) {
     let (start, end) = (f.parts[n].start, f.parts[n].end)
     f.scene = f.parts[n].name.clone()
     f.index = f.film_index - start
-    f.seconds = f.index.to_f64() / f.fps.to_f64()
+    f.seconds = f.index.to_f64() / f.rate
     f.frames = end - start
     f.number = f.parts[n].number
     let shared = f.parts[n].shared
@@ -1057,7 +1213,7 @@ priv fn turn_to(mut f: Frame, n: u64) {
 
 /// The frame counted in the film, for what lies around all scenes.
 pub fn whole(f: Frame) -> Frame {
-    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.fps.to_f64(), frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, width: f.width, height: f.height, preview: f.preview, places: f.places.clone(), audio: f.audio.clone() }
+    Frame { scene: "", index: f.film_index, seconds: f.film_index.to_f64() / f.rate, frames: f.film_frames, film_index: f.film_index, film_frames: f.film_frames, fps: f.fps, rate: f.rate, width: f.width, height: f.height, preview: f.preview, places: f.places.clone(), audio: f.audio.clone() }
 }
 
 /// Everything on screen: `draw` runs for one scene after another, and what a later one draws goes on top.
@@ -1545,8 +1701,8 @@ priv fn given_names(f: Frame, w: f64, h: f64) -> Vec<Given> {
     [
         Given { name: "iResolution", kind: "vec3", value: "$w $h 1" },
         Given { name: "iTime", kind: "float", value: "$now" },
-        Given { name: "iTimeDelta", kind: "float", value: "${1.0 / f.fps.to_f64()}" },
-        Given { name: "iFrameRate", kind: "float", value: "${f.fps}" },
+        Given { name: "iTimeDelta", kind: "float", value: "${1.0 / f.rate}" },
+        Given { name: "iFrameRate", kind: "float", value: "${f.rate}" },
         Given { name: "iFrame", kind: "int", value: "${f.index}" },
         Given { name: "iMouse", kind: "vec4", value: "0 0 0 0" },
         Given { name: "iSampleRate", kind: "float", value: "44100" },
@@ -1835,35 +1991,38 @@ priv fn file_end(t: Track) -> f64 needs { Renderer } {
 }
 
 /// How long the sound of a film or a scene is.
-priv fn sound_length(tracks: Vec<Track>, fps: u64, who: str) -> f64 needs { Renderer } {
+priv fn sound_length(tracks: Vec<Track>, rate: f64, who: str) -> f64 needs { Renderer } {
     let (most, ends): (u64, bool) = (0, false)
     for t in tracks {
         // One that goes round and round has no end of its own.
         if t.until < 0.0 && t.loops { continue }
-        most = std.num.max(most, frames_in(std.f64.max(t.at, if t.until < 0.0 { file_end(t) } else { t.until }), fps))
+        most = std.num.max(most, frames_in(std.f64.max(t.at, if t.until < 0.0 { file_end(t) } else { t.until }), rate))
         ends = true
     }
     if !ends { stop("$who takes its length from its sound, but has none that ends. Give it `seconds`") }
-    most.to_f64() / fps.to_f64()
+    most.to_f64() / rate
 }
 
 /// The film with every length known, the sound of its scenes among its own, and the frame rate that `--fps` asks for.
 pub fn ready(move film: Film) -> Film needs { Renderer } {
-    let fps = std.num.parse_u64(Renderer.answer("fps")) ?? 0
-    if fps > 0 { film.fps = fps }
+    // `0`, `25`, or `30 ntsc`.
+    let asked = Renderer.answer("fps").split(" ")
+    let fps = std.num.parse_u64(asked[0]) ?? 0
+    if fps > 0 { film.fps = fps; film.ntsc = asked.len() > 1 }
     let wrong = trouble(film)
     if wrong != "" { stop(wrong) }
     for t in mut film.audio { cut_short(mut t) }
+    let rate = rate_in(film)
     for s in mut film.scenes {
         for t in mut s.audio { cut_short(mut t) }
-        if s.seconds == AUTO { s.seconds = sound_length(s.audio, film.fps, "Scene ${s.name}") }
+        if s.seconds == AUTO { s.seconds = sound_length(s.audio, rate, "Scene ${s.name}") }
     }
-    if film.scenes.len() == 0 && film.seconds == AUTO { film.seconds = if film.audio.len() == 0 { 5.0 } else { sound_length(film.audio, film.fps, "The film") } }
+    if film.scenes.len() == 0 && film.seconds == AUTO { film.seconds = if film.audio.len() == 0 { 5.0 } else { sound_length(film.audio, rate_in(film), "The film") } }
     let between = trouble_between(film)
     if between != "" { stop(between) }
     let places = parts(film)
     for i in 0..places.len() {
-        let start = places[i].start.to_f64() / film.fps.to_f64()
+        let start = places[i].start.to_f64() / rate_in(film)
         for t in film.scenes[i].audio {
             let moved = t.clone()
             moved.at = start + std.f64.max(0.0, t.at)
@@ -3278,9 +3437,9 @@ pub struct Part { pub name: str, pub number: u64, pub start: u64, pub end: u64, 
 priv fn parts(film: Film) -> Vec<Part> {
     let (out, end): (Vec<Part>, u64) = ([], 0)
     for s in film.scenes {
-        let shared = std.num.min(frames_in(s.enter.seconds(), film.fps), end)
-        let (start, longer) = (end - shared, frames_in(s.linger, film.fps))
-        end += frames_in(s.seconds, film.fps)
+        let shared = std.num.min(frames_in(s.enter.seconds(), rate_in(film)), end)
+        let (start, longer) = (end - shared, frames_in(s.linger, rate_in(film)))
+        end += frames_in(s.seconds, rate_in(film))
         out.push(Part { name: s.name.clone(), number: out.len(), start, end: end + longer, shared, enter: s.enter.clone() })
         end -= std.num.min(longer, end)
     }
@@ -3288,9 +3447,9 @@ priv fn parts(film: Film) -> Vec<Part> {
 }
 
 /// The frame after the last scene.
-priv fn end_of(scenes: Vec<Scene>, fps: u64) -> u64 {
+priv fn end_of(scenes: Vec<Scene>, rate: f64) -> u64 {
     let end: u64 = 0
-    for s in scenes { end += frames_in(s.seconds, fps); end -= std.num.min(frames_in(s.linger, fps), end) }
+    for s in scenes { end += frames_in(s.seconds, rate); end -= std.num.min(frames_in(s.linger, rate), end) }
     end
 }
 
@@ -3308,11 +3467,11 @@ priv fn trouble_between(film: Film) -> str {
         let over = s.enter.seconds()
         if !(over >= 0.0) || !over.is_finite() { return "Scene ${s.name} comes in over $over seconds, it must be a number from 0 up" }
         if !(s.linger >= 0.0) || !s.linger.is_finite() { return "Scene ${s.name} lingers for ${s.linger} seconds, it must be a number from 0 up" }
-        if frames_in(over, film.fps) > end {
-            return if i == 0 { "Scene ${s.name} is the first, so it cannot overlap a previous one" } else { "Scene ${s.name} overlaps by $over s, but only ${end.to_f64() / film.fps.to_f64()} s come before it" }
+        if frames_in(over, rate_in(film)) > end {
+            return if i == 0 { "Scene ${s.name} is the first, so it cannot overlap a previous one" } else { "Scene ${s.name} overlaps by $over s, but only ${end.to_f64() / rate_in(film)} s come before it" }
         }
-        end += frames_in(s.seconds, film.fps)
-        end -= std.num.min(frames_in(s.linger, film.fps), end)
+        end += frames_in(s.seconds, rate_in(film))
+        end -= std.num.min(frames_in(s.linger, rate_in(film)), end)
     }
     ""
 }

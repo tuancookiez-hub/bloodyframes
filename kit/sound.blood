@@ -78,35 +78,38 @@ priv fn file_end(t: Track) -> f64 needs { Renderer } {
 }
 
 /// How long the sound of a film or a scene is.
-priv fn sound_length(tracks: Vec<Track>, fps: u64, who: str) -> f64 needs { Renderer } {
+priv fn sound_length(tracks: Vec<Track>, rate: f64, who: str) -> f64 needs { Renderer } {
     let (most, ends): (u64, bool) = (0, false)
     for t in tracks {
         // One that goes round and round has no end of its own.
         if t.until < 0.0 && t.loops { continue }
-        most = std.num.max(most, frames_in(std.f64.max(t.at, if t.until < 0.0 { file_end(t) } else { t.until }), fps))
+        most = std.num.max(most, frames_in(std.f64.max(t.at, if t.until < 0.0 { file_end(t) } else { t.until }), rate))
         ends = true
     }
     if !ends { stop("$who takes its length from its sound, but has none that ends. Give it `seconds`") }
-    most.to_f64() / fps.to_f64()
+    most.to_f64() / rate
 }
 
 /// The film with every length known, the sound of its scenes among its own, and the frame rate that `--fps` asks for.
 pub fn ready(move film: Film) -> Film needs { Renderer } {
-    let fps = std.num.parse_u64(Renderer.answer("fps")) ?? 0
-    if fps > 0 { film.fps = fps }
+    // `0`, `25`, or `30 ntsc`.
+    let asked = Renderer.answer("fps").split(" ")
+    let fps = std.num.parse_u64(asked[0]) ?? 0
+    if fps > 0 { film.fps = fps; film.ntsc = asked.len() > 1 }
     let wrong = trouble(film)
     if wrong != "" { stop(wrong) }
     for t in mut film.audio { cut_short(mut t) }
+    let rate = rate_in(film)
     for s in mut film.scenes {
         for t in mut s.audio { cut_short(mut t) }
-        if s.seconds == AUTO { s.seconds = sound_length(s.audio, film.fps, "Scene ${s.name}") }
+        if s.seconds == AUTO { s.seconds = sound_length(s.audio, rate, "Scene ${s.name}") }
     }
-    if film.scenes.len() == 0 && film.seconds == AUTO { film.seconds = if film.audio.len() == 0 { 5.0 } else { sound_length(film.audio, film.fps, "The film") } }
+    if film.scenes.len() == 0 && film.seconds == AUTO { film.seconds = if film.audio.len() == 0 { 5.0 } else { sound_length(film.audio, rate_in(film), "The film") } }
     let between = trouble_between(film)
     if between != "" { stop(between) }
     let places = parts(film)
     for i in 0..places.len() {
-        let start = places[i].start.to_f64() / film.fps.to_f64()
+        let start = places[i].start.to_f64() / rate_in(film)
         for t in film.scenes[i].audio {
             let moved = t.clone()
             moved.at = start + std.f64.max(0.0, t.at)

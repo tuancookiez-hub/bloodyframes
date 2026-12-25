@@ -57,7 +57,7 @@ static uint32_t common(uint32_t a, uint32_t b) { return b ? common(b, a % b) : a
 // The settings FFmpeg gives h264_nvenc, hevc_nvenc and av1_nvenc when it is told no more than bitrate or quality and key frame
 // distance: preset P4 for high quality, variable bitrate, and the preset's own B-frames. H.264 is in the Main profile as in FFmpeg up
 // to version 8.
-static int start(Encoder *e, uint32_t fps, uint32_t bitrate, uint32_t quality, uint32_t gop) {
+static int start(Encoder *e, uint32_t fps, uint32_t per, uint32_t bitrate, uint32_t quality, uint32_t gop) {
     const GUID codecs[] = {NV_ENC_CODEC_H264_GUID, NV_ENC_CODEC_HEVC_GUID, NV_ENC_CODEC_AV1_GUID};
     const GUID profiles[] = {NV_ENC_H264_PROFILE_MAIN_GUID, NV_ENC_HEVC_PROFILE_MAIN_GUID, NV_ENC_AV1_PROFILE_MAIN_GUID};
     NV_ENC_PRESET_CONFIG preset = {.version = NV_ENC_PRESET_CONFIG_VER, .presetCfg = {.version = NV_ENC_CONFIG_VER}};
@@ -128,7 +128,7 @@ static int start(Encoder *e, uint32_t fps, uint32_t bitrate, uint32_t quality, u
     }
     uint32_t k = e->codec == AV1 ? 1 : common(e->w, e->h);
     NV_ENC_INITIALIZE_PARAMS p = {.version = NV_ENC_INITIALIZE_PARAMS_VER, .encodeGUID = codecs[e->codec], .presetGUID = NV_ENC_PRESET_P4_GUID,
-        .encodeWidth = e->w, .encodeHeight = e->h, .darWidth = e->w / k, .darHeight = e->h / k, .frameRateNum = fps, .frameRateDen = 1,
+        .encodeWidth = e->w, .encodeHeight = e->h, .darWidth = e->w / k, .darHeight = e->h / k, .frameRateNum = fps, .frameRateDen = per,
         .enablePTD = 1, .encodeConfig = c, .tuningInfo = NV_ENC_TUNING_INFO_HIGH_QUALITY};
     e->delay = c->frameIntervalP > 1 ? (uint32_t)c->frameIntervalP - 1 : 0;
     return api.nvEncInitializeEncoder(e->session, &p) != NV_ENC_SUCCESS;
@@ -155,9 +155,9 @@ void bf_gpu_encoder_close(uint64_t id) {
 
 // `codec` is 0 for H.264, 1 for H.265 and 2 for AV1, and `hands` how many workers draw. `bitrate` is the average. With a `quality`, in
 // steps of 1/256 and smaller for better, it is the most that may be used. 0 when it cannot be opened.
-uint64_t bf_gpu_encoder_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t quality, uint32_t gop, uint32_t hd, uint32_t hands) {
+uint64_t bf_gpu_encoder_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t fps, uint32_t per, uint32_t bitrate, uint32_t quality, uint32_t gop, uint32_t hd, uint32_t hands) {
     void *ctx = gpu_context();
-    if (!ctx || codec > AV1 || !w || !h || w % 2 || h % 2 || !fps || !gop || !bitrate || bitrate >= 1u << 31) return 0;
+    if (!ctx || codec > AV1 || !w || !h || w % 2 || h % 2 || !fps || !per || !gop || !bitrate || bitrate >= 1u << 31) return 0;
     gpu_lock();
     if (!state) state = load() ? 1 : 2;
     int there = state == 1;
@@ -168,7 +168,7 @@ uint64_t bf_gpu_encoder_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t fp
     e->pitch = (w + 63) & ~63u;
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open = {.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, .deviceType = NV_ENC_DEVICE_TYPE_CUDA, .device = ctx, .apiVersion = NVENCAPI_VERSION};
     if (api.nvEncOpenEncodeSessionEx(&open, &e->session)) e->session = NULL;
-    int bad = !e->session || start(e, fps, bitrate, quality, gop);
+    int bad = !e->session || start(e, fps, per, bitrate, quality, gop);
     uint32_t want = hands + e->delay + SPARE;
     if (want > MOST) want = MOST;
     for (; !bad && e->places < want; e->places++) {

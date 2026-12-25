@@ -23,6 +23,7 @@ priv const CARD_TILE: i32 = 16i32
 priv const CARD_NOISE: i32 = 17i32
 priv const CARD_LIGHT: i32 = 18i32
 priv const CARD_CONVOLVE: i32 = 19i32
+priv const CARD_GRADE: i32 = 20i32
 
 /// Pixels of the largest sheet filtered on the card. Workers and other programs share its memory.
 priv const CARD_MOST: u64 = 64 << 20
@@ -284,6 +285,13 @@ priv fn card_plan(id: u64, mut c: CardPlan, mut p: Painter, st: Step, source: Pl
             let a = card_input(mut c, source, done, st.a, st.linear)
             let out = card_step(mut c, CARD_CURVES, a, -1i32, w, h, keep)
             card_bytes(mut c, table)
+            out
+        }
+        .Grade { cube } => {
+            let a = card_input(mut c, source, done, st.a, st.linear)
+            let out = card_step(mut c, CARD_GRADE, a, -1i32, w, h, keep)
+            card_int(mut c, cube.size.to_i64())
+            for q in cube.points { c.data.push(q) }
             out
         }
         .Grow { x, y, thin } => {

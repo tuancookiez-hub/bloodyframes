@@ -94,7 +94,7 @@ priv fn unsuited(own: Args, out: str, path: str) -> Vec<str> {
     let mine = plan_of(own, path) catch { _ => { return left } }
     let other = plan_of(Args { words: ["", out.clone()] }, path) catch { _ => { return left } }
     if ending_of(mine.out) != ending_of(out) && (mine.kind == "" || other.kind == "") { for name in CODING { left.push(name.clone()) } }
-    let clear: Option<Recipe> = try recipe_for(Export { width: 2, height: 2, fps: 1, first: 0, frames: 1, alpha: true }, out)
+    let clear: Option<Recipe> = try recipe_for(Export { width: 2, height: 2, fps: whole_rate(1), first: 0, frames: 1, alpha: true }, out)
     if clear.is_none() { left.push("alpha") }
     left
 }
@@ -134,7 +134,7 @@ priv fn render(given: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.S
     MediaSys.step_back()
     // Told before the scene is compiled.
     let _ = plan_of(given, path)?
-    let _ = given.whole("fps", 1)?
+    let _ = asked_rate(given)?
     let ffmpeg = find_ffmpeg(given.get("ffmpeg", ""))?
 
     let m = Media.for_scene(media_of(path), ffmpeg, compiling(given, false))
@@ -205,9 +205,9 @@ priv fn render(given: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.S
         let why = if GpuSys.crowded() > 0 { "The graphics card had no memory left" } else { "The graphics card failed" }
         std.sys.Stdio.eprintln("$why, so the processor drew $missed of the frames. Fewer --jobs need less of it.")
     }
-    let (length, took) = ((to - from).to_f64() / info.fps.to_f64(), (now_ms() - began) / 1000.0)
+    let (length, took) = (info.fps.second(to - from), (now_ms() - began) / 1000.0)
     std.sys.Stdio.write_out(if json {
-        "{\"event\":\"done\",\"file\":${std.json.encode(p.out)},\"width\":$w,\"height\":$h,\"fps\":${info.fps},\"frames\":${to - from},\"seconds\":${std.text.fmt_f64_fixed(length, 3)},\"took\":${std.text.fmt_f64_fixed(took, 2)}}\n"
+        "{\"event\":\"done\",\"file\":${std.json.encode(p.out)},\"width\":$w,\"height\":$h,\"fps\":${info.fps.number()},\"frames\":${to - from},\"seconds\":${std.text.fmt_f64_fixed(length, 3)},\"took\":${std.text.fmt_f64_fixed(took, 2)}}\n"
     } else { "${p.out}: ${to - from} frames, ${w}x$h, ${seconds_text(length)} of film in ${seconds_text(took)}\n" })?
 }
 

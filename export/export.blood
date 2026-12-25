@@ -7,7 +7,7 @@ namespace bloodyframes
 pub struct Export {
     pub width: u64,
     pub height: u64,
-    pub fps: u64,
+    pub fps: Rate,
     pub first: u64,
     pub frames: u64,
     /// Frames of the whole film, when `first` and `frames` are only a part of it. 0: this is all.
@@ -142,7 +142,7 @@ priv fn in_order(e: Export, r: Recipe) -> bool {
 priv fn encoder_args(e: Export, r: Recipe, sound: str = "") -> Vec<str> {
     let args: Vec<str> = ["-y", "-loglevel", "error"]
     for a in card_words(r.codec, e.matrix).before { args.push(a.clone()) }
-    for a in ["-f", "rawvideo", "-pix_fmt", if planar(r) { "yuv420p" } else { "rgba" }, "-s", "${e.width}x${e.height}", "-r", "${e.fps}"] { args.push(a.clone()) }
+    for a in ["-f", "rawvideo", "-pix_fmt", if planar(r) { "yuv420p" } else { "rgba" }, "-s", "${e.width}x${e.height}", "-r", e.fps.text()] { args.push(a.clone()) }
     // Named for the input too, or ffmpeg converts every frame to what it already is, and forgets the rest.
     if e.matrix is .Bt709 { for a in ["-color_primaries", "bt709", "-color_trc", "bt709"] { args.push(a.clone()) } }
     if planar(r) { for a in ["-colorspace", if e.matrix is .Bt709 { "bt709" } else { "smpte170m" }, "-color_range", "tv"] { args.push(a.clone()) } }
@@ -336,7 +336,7 @@ priv fn film_encoder(e: Export, r: Recipe, hands: u64) -> u64 needs { GpuSys } {
     // A bitrate, or a quality in steps of 1/256 and the most that may be used for it.
     let (bits, quality) = if e.bitrate != "" { (bits_of(e.bitrate), 0u32) } else { (most_bits(e, r.codec).to_u32(), (quality_in(e, q) * 256.0).to_u32()) }
     if !planar(r) || r.whole || e.alpha || e.options.len() > 0 || bits == 0u32 || (e.bitrate == "" && quality == 0u32) { return 0 }
-    GpuSys.encoder_open(kind, e.width.to_u32(), e.height.to_u32(), e.fps.to_u32(), bits, quality, gop_of(e).to_u32(), if e.matrix is .Bt709 { 1u32 } else { 0u32 }, hands.to_u32())
+    GpuSys.encoder_open(kind, e.width.to_u32(), e.height.to_u32(), e.fps.frames.to_u32(), e.fps.per.to_u32(), bits, quality, gop_of(e).to_u32(), if e.matrix is .Bt709 { 1u32 } else { 0u32 }, hands.to_u32())
 }
 
 /// Whether the card encodes this film without FFmpeg.
@@ -348,7 +348,7 @@ priv fn without_ffmpeg(e: Export, r: Recipe) -> bool needs { GpuSys } {
 
 /// Whether it can do so for a film of this size.
 pub fn card_encodes(codec: str, w: u64, h: u64) -> bool needs { GpuSys } {
-    without_ffmpeg(Export { width: w, height: h, fps: 30, first: 0, frames: 1 }, Recipe { codec: codec.clone(), format: "yuv420p", part: "mp4", again: [], audio: "" })
+    without_ffmpeg(Export { width: w, height: h, fps: whole_rate(30), first: 0, frames: 1 }, Recipe { codec: codec.clone(), format: "yuv420p", part: "mp4", again: [], audio: "" })
 }
 
 /// `8M`, `800k` or a plain number as bits in a second. 0 for anything else.
@@ -515,7 +515,7 @@ priv fn clips_in(markup: str) -> Vec<ClipName> {
 /// read it.
 priv fn scout_card(e: Export, scene_id: u64, n: u64, c: ClipName, fonts: Fonts, mut own: OwnFonts, m: Media, b: Belt) -> bool needs { MediaSys, std.sys.Process, std.sys.Fs, SceneSys } {
     // The first frame that shows it, and how fast it goes on from there.
-    let pace = ClipPace { index: e.first + n, second: c.second, step: 1.0 / e.fps.to_f64(), sure: false }
+    let pace = ClipPace { index: e.first + n, second: c.second, step: 1.0 / e.fps.hz(), sure: false }
     let first = n
     while first > 0 && first + STRIDE > n + 1 {
         let markup = own.glance(fonts, scene_id, e.first + first - 1, m) catch { _ => { break } }
@@ -525,7 +525,7 @@ priv fn scout_card(e: Export, scene_id: u64, n: u64, c: ClipName, fonts: Fonts, 
         first -= 1
         pace = ClipPace { index: e.first + first, second, ..pace }
         pace.sure = false
-        pace = pace_after(pace, e.first + n, c.second, e.fps.to_f64())
+        pace = pace_after(pace, e.first + n, c.second, e.fps.hz())
     }
     while first > b.begun.load(.Acquire) + CARD_AHEAD && !b.stop.load(.Acquire) { short_pause(2) }
     // Otherwise they have opened it themselves.
@@ -546,7 +546,7 @@ priv fn join_segments(e: Export, r: Recipe, parts: Vec<str>, dir: str, out: str)
     for i in 0..parts.len() {
         list.push("file '${parts[i]}'\n")
         // Matroska rounds to a millisecond; the exact length keeps the segments from drifting.
-        if parts[i].ends_with(".mkv") { list.push("duration ${std.num.min<u64>(e.segment, e.frames - i * e.segment).to_f64() / e.fps.to_f64()}\n") }
+        if parts[i].ends_with(".mkv") { list.push("duration ${e.fps.second(std.num.min<u64>(e.segment, e.frames - i * e.segment))}\n") }
     }
     std.sys.write_text("$dir/parts.txt", list)?
     let args: Vec<str> = ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "$dir/parts.txt"]
@@ -575,7 +575,7 @@ priv fn sound_words(e: Export, r: Recipe) -> Vec<str> { ["-c:a", audio_codec(e, 
 priv fn mix_sound(e: Export, r: Recipe, m: Media, path: str) needs { MediaSys, std.sys.Process, std.sys.Fs } fails { SceneError, std.sys.IoError } {
     let rate = sound_rate(e, r)
     let whole = std.num.max<u64>(e.film, e.first + e.frames)
-    let mix = m.mixer(audio_tracks(e.sound)?, whole.to_f64() / e.fps.to_f64(), e.first * rate / e.fps, (e.first + e.frames) * rate / e.fps, rate, audio_master(e.sound)?)?
+    let mix = m.mixer(audio_tracks(e.sound)?, e.fps.second(whole), e.fps.sample(e.first, rate), e.fps.sample(e.first + e.frames, rate), rate, audio_master(e.sound)?)?
     let args: Vec<str> = ["-y", "-loglevel", "error", "-f", "f32le", "-ar", "$rate", "-ac", "2", "-i", "-"]
     let how: Vec<str> = if r.whole { ["-c:a", "pcm_f32le"] } else { sound_words(e, r) }
     for a in how { args.push(a.clone()) }
@@ -604,7 +604,7 @@ pub fn export_film(e: Export, scene: str, mut fonts: Fonts, dir: str, out: str) 
 
 /// `export_film` that counts finished frames in `done`, for showing progress from another task.
 pub fn export_film_counting(e: Export, scene: str, mut fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>) needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
-    if e.width % 2 != 0 || e.height % 2 != 0 || e.width == 0 || e.height == 0 || e.fps == 0 || e.frames == 0 { fail SceneError { message: "A film needs an even width and height, and at least one frame" } }
+    if e.width % 2 != 0 || e.height % 2 != 0 || e.width == 0 || e.height == 0 || e.fps.frames == 0 || e.frames == 0 { fail SceneError { message: "A film needs an even width and height, and at least one frame" } }
     let r = recipe_for(e, out)?
     std.sys.Fs.make_dir_all(dir)?
     // A single name for pictures becomes a numbered one.
@@ -662,7 +662,7 @@ priv fn export_with(e: Export, r: Recipe, scene: str, mut fonts: Fonts, dir: str
     }
     if scene != "" { open_fonts(e, scene, mut fonts, media) }
     let belt = Belt.new(if encoder != 0 { GpuSys.encoder_places(encoder).to_u64() } else { hands * 2 })
-    media.shown_at(e.fps, belt.places.len())
+    media.shown_at(e.fps.hz(), belt.places.len())
     let part = if encoder != 0 { "film.mp4" } else { "film.${r.part}" }
     let path = if r.whole { out.clone() } else { "$dir/$part" }
     let problems = std.tasks.par_map_dynamic(lanes.view_of(), 1) { lane =>

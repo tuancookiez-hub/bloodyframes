@@ -1,0 +1,68 @@
+namespace bloodyframes
+
+priv fn plain_grade() -> Vec<f64> { [0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+
+/// `px` after the grade whose number `at` is `v`.
+priv fn regraded_px(px: u32, at: u64, v: f64) -> (u32, u32, u32, u32) {
+    let n = plain_grade()
+    n[at] = v
+    let d = Vec.filled<u8>(4, 0u8)
+    d.put_u32_le(0, px)
+    regraded(mut d.slice_mut(0, 4), cube_of(n, .None))
+    straight(std.bytes.load_u32_le(d, 0))
+}
+
+test "a grade that says nothing changes nothing" {
+    let d: Vec<u8> = []
+    for i in 0u64..4096 { for c in [i % 256, i * 7 % 256, i * 31 % 256, 255] { d.push(c.to_u8()) } }
+    let same = d.clone()
+    let n = d.len()
+    regraded(mut d.slice_mut(0, n), cube_of(plain_grade(), .None))
+    for i in 0..n { assert std.num.max(d[i], same[i]) - std.num.min(d[i], same[i]) <= 1u8 }
+}
+
+test "each setting does what it says" {
+    let grey = 0xFF80_8080u32
+    // A stop more of sRGB 128 is 176, and one less 92.
+    let (r, _, _, a) = regraded_px(grey, 0, 1.0)
+    assert r >= 174u32 && r <= 178u32 && a == 255u32
+    let (r, _, _, _) = regraded_px(grey, 0, -1.0)
+    assert r >= 90u32 && r <= 94u32
+    let (r, g, b, _) = regraded_px(0xFF20_60C0u32, 2, 0.0)
+    assert r == g && g == b
+    let (r, _, b, _) = regraded_px(grey, 3, 1.0)
+    assert r > 135u32 && b < 115u32
+    let (r, g, _, _) = regraded_px(grey, 4, 1.0)
+    assert g < r
+    let (dark, _, _, _) = regraded_px(0xFF30_3030u32, 1, 1.5)
+    let (light, _, _, _) = regraded_px(0xFFD0_D0D0u32, 1, 1.5)
+    assert dark < 0x20u32 && light > 0xE0u32
+    let (dark, _, _, _) = regraded_px(0xFF30_3030u32, 5, 1.0)
+    let (light, _, _, _) = regraded_px(0xFFD0_D0D0u32, 5, 1.0)
+    assert dark > 0x40u32 && light < 0xE0u32 && regraded_px(0xFF00_0000u32, 5, 1.0).0 == 0u32
+}
+
+test "a .cube file is read, with all that may stand in it" {
+    let swaps = "# red and blue change places\r\nTITLE \"Swap 1\"\r\nLUT_3D_SIZE 2\r\nDOMAIN_MIN 0 0 0\r\nDOMAIN_MAX 1.0 1.0 1.0\r\n\r\n"
+    for b in 0u64..2 { for g in 0u64..2 { for r in 0u64..2 { swaps.push("$b.0\t$g.0 $r.0\r\n") } } }
+    let c = read_cube(swaps)?
+    let got = cube_apply(c, [0.25, 0.5, 1.0])
+    assert std.f64.abs(got[0] - 1.0) < 1e-6 && std.f64.abs(got[1] - 0.5) < 1e-6 && std.f64.abs(got[2] - 0.25) < 1e-6
+    // Half of it.
+    let n = plain_grade()
+    n[15] = 0.5
+    let half = graded([0.2, 0.4, 0.8], n, .Some(c))
+    assert std.f64.abs(half[0] - 0.5) < 1e-6 && std.f64.abs(half[2] - 0.5) < 1e-6
+    let curve = read_cube("LUT_1D_SIZE 3\n0 0 0\n0.25 0.5 0.75\n1 1 1\n")?
+    let got = cube_apply(curve, [0.5, 0.25, 0.75])
+    assert std.f64.abs(got[0] - 0.25) < 1e-6 && std.f64.abs(got[1] - 0.25) < 1e-6 && std.f64.abs(got[2] - 0.875) < 1e-6
+    for bad in ["", "hello", "LUT_3D_SIZE 2\n0 0 0\n", "LUT_3D_SIZE 1\n", "LUT_3D_SIZE 99999999999999\n", "LUT_1D_SIZE 2\n0 0 x\n1 1 1\n", "LUT_1D_SIZE 2\n0 0\n1 1\n", "LUT_1D_SIZE 2\nDOMAIN_MAX 0 0 0\n0 0 0\n1 1 1\n"] {
+        let c: Option<CubeFile> = try read_cube(bad)
+        assert c.is_none()
+    }
+}
+
+test "grades are found in filters and styles" {
+    let t = Tree.parse("<svg><g filter='bf-grade(1 2 3)'><g style='opacity:.5;filter:blur(2px) bf-grade(4 a%20b.cube)'/></g><g filter='bf-grade(1 2 3)'/></svg>")?
+    assert grades_in(t) == ["1 2 3", "4 a%20b.cube"]
+}

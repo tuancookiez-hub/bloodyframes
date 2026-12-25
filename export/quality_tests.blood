@@ -2,7 +2,7 @@
 namespace bloodyframes
 
 priv fn rates(codec: str, bitrate: str, crf: f64, options: Vec<str>) -> str {
-    std.text.join(rate_words(Export { width: 1920, height: 1080, fps: 30, first: 0, frames: 30, bitrate: bitrate.clone(), crf, options: options.clone() }, codec), " ")
+    std.text.join(rate_words(Export { width: 1920, height: 1080, fps: whole_rate(30), first: 0, frames: 30, bitrate: bitrate.clone(), crf, options: options.clone() }, codec), " ")
 }
 
 test "every encoder gets a quality on its own scale, or a bitrate that suits the size" {

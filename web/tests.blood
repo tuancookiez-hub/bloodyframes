@@ -215,9 +215,9 @@ test "progress is found in what render says" {
 }
 
 test "a part marked in the preview is the same part of the film" {
-    let rates: Vec<u64> = [12, 24, 25, 30, 60]
+    let rates: Vec<Rate> = [whole_rate(12), whole_rate(24), whole_rate(25), whole_rate(30), whole_rate(60), Rate { frames: 30000, per: 1001 }, Rate { frames: 24000, per: 1001 }]
     let frames: Vec<u64> = [1, 7, 100, 3599, 99999]
     for fps in rates { for n in frames { assert SceneTimeline { fps, frames: 100000, scenes: [] }.frame_at(web_seconds(n, fps))? == n } }
     // Twelve frames a second to look at, thirty in the film.
-    assert SceneTimeline { fps: 30, frames: 300, scenes: [] }.frames_in("${web_seconds(24, 12)}..${web_seconds(60, 12)}")? == (60, 150)
+    assert SceneTimeline { fps: whole_rate(30), frames: 300, scenes: [] }.frames_in("${web_seconds(24, whole_rate(12))}..${web_seconds(60, whole_rate(12))}")? == (60, 150)
 }

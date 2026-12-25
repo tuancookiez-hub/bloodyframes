@@ -33,16 +33,16 @@ priv fn audio(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
     // One frame is too short to hear or to measure.
     let moment: Option<u64> = if to == from + 1 && spec != "all" && !spec.contains("..") { .Some(from) } else { .None }
     if moment is .Some(at) {
-        from = at - std.num.min(at, r.info.fps)
-        to = std.num.min(at + r.info.fps, r.info.frames)
+        from = at - std.num.min(at, r.info.fps.whole())
+        to = std.num.min(at + r.info.fps.whole(), r.info.frames)
     }
     let (rate, fps) = (FILM_RATE, r.info.fps)
-    let mixer = m.mixer(tracks, r.info.frames.to_f64() / fps.to_f64(), from * rate / fps, to * rate / fps, rate, audio_master(sound)?) catch { SceneError { message } => { fail scene_mistake(message, r.files, path) } }
+    let mixer = m.mixer(tracks, fps.second(r.info.frames), fps.sample(from, rate), fps.sample(to, rate), rate, audio_master(sound)?) catch { SceneError { message } => { fail scene_mistake(message, r.files, path) } }
     let mix = mixer.finish()
     let sections: Vec<Section> = []
     for s in r.times.scenes {
         if s.start >= to || s.end <= from { continue }
-        sections.push(Section { name: s.name.clone(), from: (std.num.max(s.start, from) - from) * rate / fps, to: (std.num.min(s.end, to) - from) * rate / fps })
+        sections.push(Section { name: s.name.clone(), from: fps.sample(std.num.max(s.start, from) - from, rate), to: fps.sample(std.num.min(s.end, to) - from, rate) })
     }
     let report = SoundReport.of(mixer, mix, sections)
     if picture != "" {
@@ -53,17 +53,17 @@ priv fn audio(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
         make_folder_for(out)?
         write_sound(mix, out, a)?
     }
-    let playing = if moment is .Some(at) { mixer.playing(at * rate / fps) } else { "" }
+    let playing = if moment is .Some(at) { mixer.playing(fps.sample(at, rate)) } else { "" }
     if a.has("json") {
         let more = ""
-        if moment is .Some(at) { more.push(",\"at\":{\"frame\":$at,\"seconds\":${json_number(at.to_f64() / fps.to_f64())},\"tracks\":$playing}") }
+        if moment is .Some(at) { more.push(",\"at\":{\"frame\":$at,\"seconds\":${json_number(fps.second(at))},\"tracks\":$playing}") }
         if picture != "" { more.push(",\"waveform\":${std.json.encode(picture)}") }
         if out != "" { more.push(",\"out\":${std.json.encode(out)}") }
         std.sys.Stdio.write_out("{\"sound\":true,${report.json()}$more}\n")?
         return
     }
     let text = "${name_of(path)}, ${seconds_text(report.from)}..${seconds_text(report.to)}\n"
-    if moment is .Some(at) { text.push("At ${seconds_text(at.to_f64() / fps.to_f64())}:${playing_text(playing)}\n") }
+    if moment is .Some(at) { text.push("At ${seconds_text(fps.second(at))}:${playing_text(playing)}\n") }
     text.push(report.text())
     if picture != "" { text.push("$picture: the wave\n") }
     if out != "" { text.push("$out: ${seconds_text(mix.seconds())} of sound\n") }

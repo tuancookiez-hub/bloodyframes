@@ -9,7 +9,7 @@ test "text that an edge cuts is told with what to do" {
 }
 
 test "times without anything to see are told once, with the scenes they fill" {
-    let t = SceneTimeline { fps: 10, frames: 60, scenes: [SceneRange { name: "One", start: 0, end: 30 }, SceneRange { name: "Two", start: 30, end: 60 }] }
+    let t = SceneTimeline { fps: whole_rate(10), frames: 60, scenes: [SceneRange { name: "One", start: 0, end: 30 }, SceneRange { name: "Two", start: 30, end: 60 }] }
     let list: Vec<Finding> = []
     let s = Sight { row: .Close, empty: .Some(25) }
     sight_filled(mut s, 60, t, mut list)

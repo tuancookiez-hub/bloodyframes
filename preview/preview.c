@@ -57,6 +57,9 @@ static Mark marks[MAX_MARKS];
 static char *names_told;            // the scenes of `marks`, as Blood told them
 static int mark_count, closing, workers;
 static uint32_t width, height, fps, frames, film, epoch;  // film counts loaded scenes; epoch also counts size changes
+// The exact rate as `rate_frames` in `rate_per` seconds: 30000 in 1001 where `fps` is 30.
+static uint32_t rate_frames, rate_per = 1;
+static double exact(void) { return (double)rate_frames / rate_per; }
 static int draw_w, draw_h, shown = -1;
 static double draw_seconds[2];      // how long a frame takes to draw, smoothed: on the processor, and on the card
 static double pixel_seconds;        // how long the processor works on the pixels of a frame of this film, smoothed. 0: not known yet
@@ -99,7 +102,7 @@ static wchar_t *wide(const uint8_t *s, size_t n) {
 
 static double position(void) {
     if (!playing || !frames || holding) return at_frame;
-    double f = at_frame + (double)(now() - at_time) / (double)ticks * fps;
+    double f = at_frame + (double)(now() - at_time) / (double)ticks * exact();
     if (f < frames) return f;
     return looping ? fmod(f, frames) : frames;
 }
@@ -329,19 +332,22 @@ void bf_preview_failed(const uint32_t *job, size_t n, const uint8_t *text, size_
 // ---- What Blood tells the window
 
 static int fit_drawing(void);
-// `v` is {width, height, fps, frames, frame to start at or UINT32_MAX}; `names` has one "from to name" line per scene.
+// `v` is {width, height, frames in `per` seconds, frames, frame to start at or UINT32_MAX, `per`}; `names` has one "from to name" line per scene.
 // Returns 1 when `job` is the frame on screen, for the caller to draw at once: it has the scene open already.
 int32_t bf_preview_scene(const uint32_t *v, size_t n, const uint8_t *names, size_t len, uint32_t *job, size_t jobs) {
-    if (n < 5 || jobs < JOB) return 0;
+    if (n < 6 || jobs < JOB) return 0;
     wchar_t *all = wide(names, len), *line = all;
     char *copy = calloc(len + 1, 1);
     if (copy) memcpy(copy, names, len);
     EnterCriticalSection(&lock);
     free(names_told);
     names_told = copy;
-    double seconds = fps ? position() / fps : -1;
-    if (fps && fps != v[2]) at_frame = seconds * v[2]; else if (fps) at_frame = position();
-    width = v[0]; height = v[1]; fps = v[2]; frames = v[3];
+    double seconds = fps ? position() / exact() : -1;
+    int other = rate_frames != v[2] || rate_per != v[5];
+    if (fps && !other) at_frame = position();
+    width = v[0]; height = v[1]; frames = v[3];
+    rate_frames = v[2]; rate_per = max(v[5], 1u); fps = (rate_frames + rate_per / 2) / rate_per;
+    if (seconds >= 0 && other) at_frame = seconds * exact();
     if (v[4] != UINT32_MAX) at_frame = v[4];
     if (at_frame > frames - 1.0) at_frame = playing || !frames ? 0 : frames - 1;
     at_time = now();
@@ -461,8 +467,8 @@ static DWORD WINAPI play_sound(void *arg) {
         if (h->dwFlags & WHDR_INQUEUE) { WaitForSingleObject(free_one, 50); lost = GetTickCount64() - taken > SOUND_LOST; continue; }
         EnterCriticalSection(&lock);
         // What is written now is heard after the buffers already waiting.
-        double due = (fps ? position() / fps : 0) * rate + queued * STEP;
-        size_t end = fps ? (size_t)((double)frames / fps * rate) : 0;
+        double due = (fps ? position() / exact() : 0) * rate + queued * STEP;
+        size_t end = fps ? (size_t)(frames / exact() * rate) : 0;
         double off = next - due;
         if (looping && end) off -= end * floor(off / end + 0.5);  // the clock may already be in the next round
         if (next < 0 || fabs(off) > rate * 0.06) next = floor(due);
@@ -683,8 +689,8 @@ static void paint_bar(double p) {
     x += one + px(8);
 
     wchar_t a[32], b[32], s[80];
-    clock_text(a, fps ? (double)f / fps : 0);
-    clock_text(b, fps ? (double)frames / fps : 0);
+    clock_text(a, fps ? f / exact() : 0);
+    clock_text(b, fps ? frames / exact() : 0);
     swprintf(s, 80, L"%ls / %ls", b, b);
     int room_ = text_width(f_text, s);
     RECT r = {x, top, x + room_, end};
@@ -1152,7 +1158,7 @@ static DWORD WINAPI run(void *arg) {
         int at = find(whole(position()));
         DWORD rest = resized || holding || GetTickCount64() < toast_until || (full && bar_shown()) || (at >= 0 && slots[at].state == FAILED && !failure(at)) ? 30 : INFINITE;
         if (playing && fps) {
-            double p = position(), left = (floor(p) + 1 - p) / fps;
+            double p = position(), left = (floor(p) + 1 - p) / exact();
             LARGE_INTEGER due = {.QuadPart = -(LONGLONG)(left * 1e7) - 2000};
             SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
         }
@@ -1177,7 +1183,7 @@ static DWORD WINAPI run(void *arg) {
 void window_hold(void) { EnterCriticalSection(&lock); }
 void window_free(void) { LeaveCriticalSection(&lock); }
 Sight window_sight(void) {
-    return (Sight){window, back, bits, cw, ch, dpi, f_text, f_icon, {0, 0, cw, bar_top()}, picture(), width, height, fps, frames, whole(position()), playing, marks, mark_count, names_told};
+    return (Sight){window, back, bits, cw, ch, dpi, f_text, f_icon, {0, 0, cw, bar_top()}, picture(), width, height, fps, rate_frames, rate_per, frames, whole(position()), playing, marks, mark_count, names_told};
 }
 void window_wake(void) { WakeAllConditionVariable(&work); }
 void window_changed(void) { dirty = 1; poke(); }

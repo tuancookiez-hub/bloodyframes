@@ -144,7 +144,7 @@ priv fn order_film(w: Web, a: Ask) -> Answer {
     let taken = w.board.with { mut b =>
         let free = b.making.state != "running"
         if free {
-            b.making = Making { state: "running", percent: 0, text: "", wanted: .Some(Order { from, to, fps: std.num.max(ask_number(a, "fps", 0), 1), draft: ask_number(a, "draft", 0) == 1 }), cancel: false }
+            b.making = Making { state: "running", percent: 0, text: "", wanted: .Some(Order { from, to, fps: rate_of(ask_word(a, "fps").replace("%2F", "/")) ?? whole_rate(30), draft: ask_number(a, "draft", 0) == 1 }), cancel: false }
             b.version += 1
         }
         free
@@ -209,7 +209,7 @@ priv fn draw_for(w: Web, a: Ask, mut kit: Kit, mut desk: Vec<Desk>) -> Answer ne
     }
     let at = desk_painter(mut desk[0], ask_number(a, "small", 0) == 1, wide, high)?
     // As in the window, a frame goes to the card when it takes twice as long as it is on screen.
-    let _ = desk_draw(mut desk[0], at, frame, 2000.0 / info.fps.to_f64(), mut kit, w.media)?
+    let _ = desk_draw(mut desk[0], at, frame, 2000.0 / info.fps.hz(), mut kit, w.media)?
     // Lent to the encoder and put back.
     let pic = image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: std.mem.take(mut desk[0].painters[at].canvas.pixels) }
     // Moving pictures have half the colour detail, as in the finished film. A still one is shown whole.

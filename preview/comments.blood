@@ -2,14 +2,14 @@
 namespace bloodyframes
 
 /// Reads a comment as the window gives it. The first line has the width, height, rate and frames of the film, the frame and the place
-/// of the comment, and how many lines of scenes and of marks follow. All after those is its text.
+/// of the comment, how many lines of scenes and of marks follow, and in how many seconds the rate counts its frames. All after those is its text.
 priv fn comment_read(id: u64, given: str) -> (Review, SceneInfo, SceneTimeline) {
     let lines = given.replace("\r\n", "\n").split("\n")
     let n = [std.num.parse_u64(w) ?? 0 for w in lines[0].split(" ")]
-    while n.len() < 9 { n.push(0) }
+    while n.len() < 10 { n.push(0) }
     let marks_from = std.num.min(1 + n[7], lines.len())
     let text_from = std.num.min(marks_from + n[8], lines.len())
-    let info = SceneInfo { width: n[0], height: n[1], fps: std.num.max(n[2], 1), frames: n[3], background: "" }
+    let info = SceneInfo { width: n[0], height: n[1], fps: Rate { frames: std.num.max(n[2], 1), per: std.num.max(n[9], 1) }, frames: n[3], background: "" }
     let scenes: Vec<SceneRange> = []
     for l in lines.slice(1, marks_from) {
         let words = l.split(" ")

@@ -173,8 +173,8 @@ pub fn seconds_of(file: str) -> f64 needs { Renderer } {
 priv const SILENT: f64 = 1000000.0
 
 /// Which second of a sound file is heard now.
-priv fn Frame.heard(f: Frame, file: str) -> f64 needs { Renderer } {
-    let now = f.film_index.to_f64() / f.fps.to_f64()
+priv fn heard_in(f: Frame, file: str) -> f64 needs { Renderer } {
+    let now = f.film_index.to_f64() / f.rate
     let known = false
     for t in f.audio {
         if t.file != file { continue }
@@ -202,7 +202,7 @@ pub struct Listening {
 /// How loud each pitch of a sound file is now, the lowest first. The numbers follow the file's track in the film's `audio`, and are 0
 /// while it does not play. A file without a track runs from the start of the film.
 pub fn Frame.spectrum(f: Frame, file: str, how: Listening = Listening {}) -> Vec<f64> needs { Renderer } {
-    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${(f.heard(file) * f.fps.to_f64()).round().to_u64()},\"fps\":${f.fps},\"size\":${how.size},\"smooth\":${how.smooth},\"window\":\"${match how.window { .Hann => "hann", .Hamming => "hamming", .Plain => "none" }}\"}")
+    let answer = Renderer.answer("media {\"spectrum\":${std.json.encode(file)},\"frame\":${(heard_in(f, file) * f.fps.to_f64()).round().to_u64()},\"fps\":${f.fps},\"size\":${how.size},\"smooth\":${how.smooth},\"window\":\"${match how.window { .Hann => "hann", .Hamming => "hamming", .Plain => "none" }}\"}")
     std.json.decode<Vec<f64>>(answer) ?? []
 }
 
@@ -215,7 +215,7 @@ pub enum Side { Both, Left, Right }
 /// `count` samples of a sound file from now on, -1 to 1, for drawing its wave: `f.samples("music.mp3", 512)`, or of one side with
 /// `f.samples("music.mp3", 512, .Left)`. They follow the file's track as those of `spectrum` do.
 pub fn Frame.samples(f: Frame, file: str, count: u64, side: Side = .Both) -> Vec<f64> needs { Renderer } {
-    let from = (f.heard(file) * media_info(file).sample_rate.to_f64()).round().to_u64()
+    let from = (heard_in(f, file) * media_info(file).sample_rate.to_f64()).round().to_u64()
     let which = match side { .Both => "", .Left => ",\"side\":\"left\"", .Right => ",\"side\":\"right\"" }
     std.json.decode<Vec<f64>>(Renderer.answer("media {\"samples\":${std.json.encode(file)},\"from\":$from,\"count\":$count$which}")) ?? []
 }

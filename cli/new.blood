@@ -8,7 +8,7 @@ priv fn new_project(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys
     while dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
     if dir == "" { fail SceneError { message: "Which name? new NAME makes a folder with a film in it" } }
     let (w, h) = new_size(a.get("size", "1920x1080"))?
-    let files = new_files(a.pick("template", ["simple", "story"])?, w, h, a.whole("fps", 30)?, a.get("title", "Hello, video"))
+    let files = new_files(a.pick("template", ["simple", "story"])?, w, h, asked_rate(a)? ?? whole_rate(30), a.get("title", "Hello, video"))
     if !a.has("force") {
         for f in files { if std.sys.Fs.exists("$dir/${f.0}") ?? false { fail SceneError { message: "$dir/${f.0} is already there. --force replaces it" } } }
     }
@@ -31,9 +31,9 @@ priv fn new_size(text: str) -> (u64, u64) fails { SceneError } {
 
 /// The files of a new film and what is in them. The starters work as they are, so what was asked for only takes the place of
 /// something in them.
-priv fn new_files(template: str, w: u64, h: u64, fps: u64, title: str) -> Vec<(str, Vec<u8>)> {
+priv fn new_files(template: str, w: u64, h: u64, fps: Rate, title: str) -> Vec<(str, Vec<u8>)> {
     let words = title.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "$$$$").replace("\n", " ")
-    let filled = (if template == "story" { STORY } else { STARTER }).trim_start().replace("width: 1920, height: 1080, fps: 30", "width: $w, height: $h, fps: $fps").replace("\"Hello, video\"", "\"$words\"")
+    let filled = (if template == "story" { STORY } else { STARTER }).trim_start().replace("width: 1920, height: 1080, fps: 30", "width: $w, height: $h, fps: ${fps.whole()}${if fps.per == 1 { "" } else { ", ntsc: true" }}").replace("\"Hello, video\"", "\"$words\"")
     let out = [("scene.blood", std.bytes.of_str(filled))]
     if template == "story" {
         out.push(("media/words.json", std.bytes.of_str(STORY_WORDS.trim_start())))

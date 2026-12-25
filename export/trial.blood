@@ -19,9 +19,9 @@ priv fn tried(e: Export, r: Recipe, to: Vec<str>, free: bool = false) -> Trial n
     let args: Vec<str> = ["-y", "-nostdin", "-hide_banner", "-loglevel", "level+info"]
     // What is encoded twice can only go wrong the second time.
     let twice = r.again.len() > 0
-    let length = 2.0 / e.fps.to_f64()
+    let length = 2.0 / e.fps.hz()
     if !free { for a in card_words(r.codec, e.matrix).before { args.push(a.clone()) } }
-    for a in ["-f", "lavfi", "-i", "color=black:s=${e.width}x${e.height}:r=${e.fps}:d=$length,format=${if planar(r) { "yuv420p" } else { "rgba" }}"] { args.push(a.clone()) }
+    for a in ["-f", "lavfi", "-i", "color=black:s=${e.width}x${e.height}:r=${e.fps.text()}:d=$length,format=${if planar(r) { "yuv420p" } else { "rgba" }}"] { args.push(a.clone()) }
     let heard = free || (e.sound != "" && r.part != "" && !twice)
     if heard { for a in ["-f", "lavfi", "-i", "anullsrc=r=${sound_rate(e, r)}:cl=stereo"] { args.push(a.clone()) } }
     if twice { for a in r.again { args.push(a.clone()) } } else if !free {

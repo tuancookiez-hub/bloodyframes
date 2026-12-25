@@ -38,7 +38,7 @@ pub fn usual_bits(w: u64, h: u64, fps: u64) -> u64 { std.num.clamp<u64>(8000000 
 /// More than this no second of a film with a constant quality gets. Without a limit, noise on the whole picture takes any amount. H.265 and
 /// AV1 need less, and above 60 million a film of 4K would be marked as one for the largest players only.
 priv fn most_bits(e: Export, codec: str) -> u64 {
-    let most = usual_bits(e.width, e.height, e.fps) * 5 / 2
+    let most = usual_bits(e.width, e.height, e.fps.whole()) * 5 / 2
     if !codec.starts_with("h264") && e.width * e.height <= 3840 * 2160 { std.num.min<u64>(most, 60000000) } else { most }
 }
 
@@ -51,7 +51,7 @@ priv fn rate_words(e: Export, codec: str) -> Vec<str> {
     if e.bitrate != "" { return ["-b:v", e.bitrate.clone()] }
     if e.crf < 0.0 { for o in e.options { if RATE_WORDS.contains(" $o ") { return [] } } }
     // Of an encoder unknown here FFmpeg says itself whether it has such a scale.
-    let .Some(q) = quality_of(codec) else { return if e.crf >= 0.0 { ["-crf", short_number(e.crf)] } else { ["-b:v", "${usual_bits(e.width, e.height, e.fps)}"] } }
+    let .Some(q) = quality_of(codec) else { return if e.crf >= 0.0 { ["-crf", short_number(e.crf)] } else { ["-b:v", "${usual_bits(e.width, e.height, e.fps.whole())}"] } }
     let out = q.more.clone()
     out.push(q.word.clone())
     out.push(short_number(quality_in(e, q)))

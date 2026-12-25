@@ -101,7 +101,7 @@ test "scenes follow each other, and a frame counts from the start of its own" {
         let shown = each_scene(mut b) { g => bf.svg"<g id='${g.scene}'/>" }
         assert finish(b, shown) == "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\" width=\"640\" height=\"360\"><g id='Two'/></svg>"
     }
-    assert frames_in(2.1, 30) == 63 && frames_in(0.7, 30) == 21 && frames_in(0.02, 30) == 0
+    assert frames_in(2.1, 30.0) == 63 && frames_in(0.7, 30.0) == 21 && frames_in(0.02, 30.0) == 0
 }
 
 test "the renderer's answers arrive as numbers, lines and values" {
@@ -177,4 +177,33 @@ test "sound is told in seconds of the film, and what cannot be in words" {
     assert mistake_in("<g x='1'/>") == "" && mistake_in("<text>NaN</text>") == ""
     assert mistake_in("<g/><circle r='NaN'/>") == "A number in the picture is not a number: <circle r='NaN'"
     assert random(7) == random(7) && random(7) != random(8) && random(7) >= 0.0 && random(7) < 1.0
+}
+
+test "a film at 29.97 frames a second keeps to the clock" {
+    let film = Film { fps: 30, ntsc: true, seconds: 100.1, scenes: [Scene { name: "One", seconds: 10.01 }, Scene { name: "Two", seconds: 90.09 }] }
+    // 3000 frames take 100.1 seconds.
+    assert length(film) == 3000 && parts(film)[1].start == 300
+    let f = begin(film, 330)
+    assert f.scene == "Two" && f.index == 30 && f.fps == 30 && (f.seconds - 1.001).abs() < 1e-9 && (f.rate - 29.97002997).abs() < 1e-6
+    assert rate_json(film) == "{\"frames\":30000,\"per\":1001}" && rate_json(Film { fps: 25 }) == "{\"frames\":25,\"per\":1}"
+}
+
+test "scenes from bar to bar stay on the beat" {
+    provide { Known } {
+        // 132 beats a minute: a bar is 54.54 frames.
+        let b = Beats { bpm: 132.0, sure: 1.0, steady: true, beats: [], bars: [0.03 + n.to_f64() * 240.0 / 132.0 for n in 0u64..200], hits: [] }
+        for (fps, ntsc, rate) in [(30u64, false, 30.0f64), (30, true, 29.97), (24, true, 23.976), (60, true, 59.94), (25, false, 25.0)] {
+            let film = Film { fps, ntsc, scenes: [Scene { name: "$n", seconds: b.between(n, n + 1, rate) } for n in 0u64..199] }
+            for p in parts(film) { assert (p.start.to_f64() / rate_in(film) - (b.bars[p.number] - b.bars[0])).abs() <= 0.5 / rate_in(film) + 1e-6 }
+        }
+    }
+    let beat = Beat { count: 3, bar: 0, step: 2, since: 0.15, length: 0.5 }
+    assert (beat.pulse() - 0.25).abs() < 1e-9 && beat.pulse(0.1) == 0.0 && (beat.progress() - 0.3).abs() < 1e-9 && Beat { count: 0, bar: 0, step: 0, since: 0.0, length: 0.0 }.pulse() == 0.0
+}
+
+test "a grade is written for the renderer" {
+    let look = Grade { exposure: 0.5, lut: "looks/old film (1).cube", strength: 0.8, shadow_color: rgba(0.0, 255.0, 0.0, 0.25) }
+    assert bf.svg"<g filter='$look'/>".text == "<g filter='bf-grade(0.5 1.0 1.0 0.0 0.0 0.0 0.0 0.0 1.0 0.0 0.25 0.0 0.0 0.0 0.0 0.8 looks/old%20film%20%281%29.cube)'/>"
+    let half = mix(Grade {}, look, 0.5)
+    assert half.exposure == 0.25 && half.strength == 0.4 && half.lut == look.lut && (half.shadow_color.a - 0.125).abs() < 0.004
 }

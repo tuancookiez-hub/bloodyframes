@@ -27,6 +27,7 @@ priv enum StepKind {
     Matrix { m: Vec<f64> },
     /// Four tables of 256: red, green, blue, alpha.
     Curves { table: Vec<u8> },
+    Grade { cube: Cube },
     Grow { x: u64, y: u64, thin: bool },
     Tile { from: Area },
     Noise { grid: Noise, inv: svg.Transform, fx: f64, fy: f64, octaves: u64, fractal: bool, stitch: Option<svg.BBox> },
@@ -253,6 +254,11 @@ priv fn run_step(mut p: Painter, st: Step, source: Pixels, done: Vec<Pixels>, he
             let out = read_input(source, done, st.a, st.linear)
             let t = table.view_of()
             through(mut out.slice_mut(0, out.len()), t[0..256], t[256..512], t[512..768], t[768..1024])
+            out
+        }
+        .Grade { cube } => {
+            let out = read_input(source, done, st.a, st.linear)
+            regraded(mut out.slice_mut(0, out.len()), cube)
             out
         }
         .Grow { x, y, thin } => {

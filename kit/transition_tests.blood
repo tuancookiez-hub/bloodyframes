@@ -22,7 +22,7 @@ priv fn seen(film: Film, index: u64) -> str {
 test "a scene starts earlier by what it shares, and the film stays as long" {
     provide { Known } {
         assert about(three_ways(), 0).contains("\"frames\":50,")
-        assert about(three_ways(), 1) == "{\"fps\":10,\"frames\":50,\"scenes\":[{\"name\":\"One\",\"start\":0,\"end\":20},{\"name\":\"Two\",\"start\":16,\"end\":30},{\"name\":\"Three\",\"start\":26,\"end\":40},{\"name\":\"Four\",\"start\":36,\"end\":50}]}"
+        assert about(three_ways(), 1) == "{\"fps\":{\"frames\":10,\"per\":1},\"frames\":50,\"scenes\":[{\"name\":\"One\",\"start\":0,\"end\":20},{\"name\":\"Two\",\"start\":16,\"end\":30},{\"name\":\"Three\",\"start\":26,\"end\":40},{\"name\":\"Four\",\"start\":36,\"end\":50}]}"
     }
 }
 

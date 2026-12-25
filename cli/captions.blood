@@ -46,7 +46,7 @@ priv fn captions_shown(a: Args) -> Vec<(str, CaptionTrack)> needs { MediaSys, st
     defer m.close()
     let fonts = Fonts.load(m.dir)?
     let r = open_reel(path, mut fonts, m)?
-    let every = std.num.max(r.info.fps / 4, 1)
+    let every = std.num.max(r.info.fps.whole() / 4, 1)
     let (out, seen): (Vec<(str, CaptionTrack)>, Set<str>) = ([], Set.new())
     for f in 0..r.info.frames {
         if f % every != 0 && !sight_begins(r.times, f) { continue }

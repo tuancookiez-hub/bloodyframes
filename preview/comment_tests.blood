@@ -5,7 +5,7 @@ test "a comment is read with the film it was made on" {
     let given = "1920 1080 30 450 345 960 270 2 2\n0 360 Evening light\n330 450 The end\nline 1.5 2.0 30.9 40.0 50.0 60.0\nbox 100.0 200.0 50.0 80.0\nMove this\n\nbox 1 2 3 4"
     let (c, info, times) = comment_read(7, given)
     assert c.id == 7 && c.frame == 345 && c.anchor == (960, 270)
-    assert info.width == 1920 && info.height == 1080 && info.fps == 30 && info.frames == 450
+    assert info.width == 1920 && info.height == 1080 && info.fps == whole_rate(30) && info.frames == 450
     assert times.scenes.len() == 2 && times.scenes[0].name == "Evening light" && times.scenes[1].start == 330 && times.scenes[1].end == 450
     // Only as many marks as the first line says: words that look like one are words.
     assert c.marks.len() == 2 && !c.marks[0].boxed && c.marks[0].points == [(1, 2), (30, 40), (50, 60)]
@@ -23,7 +23,7 @@ test "line ends of Windows become plain ones, and words can be missing" {
 test "less than was promised is no crash" {
     for given in ["", "100 50", "100 50 0 10 3 5 6 9 9\nbox 1", "x y z\n\n"] {
         let (c, info, times) = comment_read(1, given)
-        assert info.fps > 0 && c.marks.len() == 0
+        assert info.fps.hz() > 0.0 && c.marks.len() == 0
         assert std.json.Value.parse(review_json(c, "film", info, times))?.get_view("event") is .Some(_)
     }
 }

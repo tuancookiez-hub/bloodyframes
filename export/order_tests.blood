@@ -17,7 +17,7 @@ priv fn order_shown(n: u64) -> u64 { if n < 70 { n + 40 } else { n - 60 } }
 /// What went wrong, or nothing. `scene` is what `loadable` gave.
 priv fn order_export(dir: str, scene: str, first: u64, frames: u64, options: Vec<str>) -> str needs { MediaSys, SceneSys, GpuSys, std.tasks.Tasks, std.sys.Fs, std.sys.Process } {
     try {
-        let e = Export { width: 256, height: 32, fps: 30, first, frames, media: dir.clone(), jobs: 6, bitrate: "", options: options.clone(), matrix: .Bt601 }
+        let e = Export { width: 256, height: 32, fps: whole_rate(30), first, frames, media: dir.clone(), jobs: 6, bitrate: "", options: options.clone(), matrix: .Bt601 }
         let fonts = Fonts { list: [] }
         export_film(e, scene, mut fonts, "$dir/parts", "$dir/out.mp4")?
         ""

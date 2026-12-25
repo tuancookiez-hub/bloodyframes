@@ -24,7 +24,7 @@ test "files in media are read as text, and nothing outside of it" {
 }
 
 priv fn sample_timeline() -> SceneTimeline {
-    SceneTimeline { fps: 30, frames: 300, scenes: [
+    SceneTimeline { fps: whole_rate(30), frames: 300, scenes: [
         SceneRange { name: "Intro", start: 0, end: 100 }, SceneRange { name: "Speaker", start: 90, end: 200 }, SceneRange { name: "Speaker", start: 200, end: 300 },
     ] }
 }

@@ -40,7 +40,7 @@ pub shareable extern service GpuSys {
     priv fn yuv(id: u64, slot: i32, hd: u32, mut out: [u8]) -> i32 = "bf_gpu_yuv";
     priv fn again(id: u64, mut out: [u8]) -> i32 = "bf_gpu_again";
     /// The encoder on the card, see gpu_encode.c. Tickets stand for frames that lie there; 0 is none.
-    priv fn encoder_open(codec: u32, w: u32, h: u32, fps: u32, bitrate: u32, quality: u32, gop: u32, hd: u32, hands: u32) -> u64 = "bf_gpu_encoder_open";
+    priv fn encoder_open(codec: u32, w: u32, h: u32, fps: u32, per: u32, bitrate: u32, quality: u32, gop: u32, hd: u32, hands: u32) -> u64 = "bf_gpu_encoder_open";
     priv fn encoder_close(id: u64) = "bf_gpu_encoder_close";
     priv fn encoder_places(id: u64) -> u32 = "bf_gpu_encoder_places";
     priv fn encoder_delay(id: u64) -> u32 = "bf_gpu_encoder_delay";

@@ -24,7 +24,7 @@ pub linear struct FilmFile {
 }
 
 /// What the file says about the whole film. `head` are the parameter sets as the encoder gives them.
-pub struct FilmHead { pub width: u64, pub height: u64, pub fps: u64, pub matrix: YuvMatrix, pub head: Vec<u8> }
+pub struct FilmHead { pub width: u64, pub height: u64, pub fps: Rate, pub matrix: YuvMatrix, pub head: Vec<u8> }
 
 /// Where the tables begin, and what the head of a block takes that may be larger than 4 GB.
 priv const FILM_TABLES: u64 = 32
@@ -113,10 +113,10 @@ priv fn push_words(mut b: std.bytes.Bytes, words: Vec<u32>) { for x in words { b
 priv fn film_index(mut f: FilmFile, h: FilmHead) {
     let count = f.sizes.len()
     // Steps of a second, so that each frame lasts a whole number of them.
-    let rate = h.fps
-    while rate < 10000 { rate *= 2 }
-    let step = (rate / h.fps).to_u32()
-    let length = (count * (rate / h.fps)).to_u32()
+    let (rate, each) = (h.fps.frames, h.fps.per)
+    while rate < 10000 { rate *= 2; each *= 2 }
+    let step = each.to_u32()
+    let length = (count * each).to_u32()
     let whole = box_open(mut f.waiting, "moov")
     let straight: Vec<u32> = [65536u32, 0u32, 0u32, 0u32, 65536u32, 0u32, 0u32, 0u32, 1073741824u32]
     let at = box_full(mut f.waiting, "mvhd", 0u32)
@@ -178,7 +178,7 @@ priv fn film_index(mut f: FilmFile, h: FilmHead) {
         box_close(mut f.waiting, at)
     }
     // In pieces of a second: some players read one piece at a time.
-    let piece = std.num.min<u64>(h.fps, count)
+    let piece = std.num.min<u64>(h.fps.whole(), count)
     let (pieces, rest) = ((count + piece - 1) / piece, count % piece)
     at = box_full(mut f.waiting, "stsc", 0u32)
     push_words(mut f.waiting, if rest == 0 { [1u32, 1u32, piece.to_u32(), 1u32] } else { [2u32, 1u32, piece.to_u32(), 1u32, pieces.to_u32(), rest.to_u32(), 1u32] })

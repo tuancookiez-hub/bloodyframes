@@ -82,6 +82,7 @@ bf.svg"$rows<rect y='400' width='${size * 4.0}' height='8' fill='#fff'/>"
 |---|---|---|
 | `width`, `height` | `1920`, `1080` | even counts |
 | `fps` | `30` | a count |
+| `ntsc` | `false` | `true` makes it a thousandth slower, as many cameras record: 29.97 for `fps: 30`, 23.976 for 24, 59.94 for 60 |
 | `seconds` | `bf.AUTO` | as long as the scenes, else the sound, else 5 seconds |
 | `background` | `"black"` | a colour; `"transparent"` with `render --alpha` makes a see-through film. `"none"` is black |
 | `audio` | `[]` | a list of `bf.Track` |
@@ -128,6 +129,7 @@ pub fn around(f: bf.Frame, scenes: bf.Svg) -> bf.Svg {
 | `f.arrived` | 0 to 1 while the scene comes in, then 1 |
 | `f.film_index`, `f.film_frames` | the same frame, and the length, counted in the film |
 | `f.fps`, `f.width`, `f.height` | of the film, as counts |
+| `f.rate` | the exact frames in a second, 29.97 in an `ntsc` film. Prefer `f.seconds` to working with it |
 | `f.place_of("End").start` | the first frame of a scene; `.end` is the one after its last |
 | `f.preview` | true while somebody watches in `bf preview`; false in a film, a still or a strip |
 
@@ -308,6 +310,25 @@ let clouds = bf.pixels(240, 135) { x, y => bf.BLACK.mix(bf.hex("#4a78b0"), 0.5 +
 bf.svg"<image href='$clouds' width='1920' height='1080'/>"
 ```
 
+**Colour grading** goes around a clip, a photo or the whole picture:
+
+```blood
+let look = bf.Grade { exposure: 0.3, contrast: 1.1, temperature: 0.2, lut: "film.cube", strength: 0.8 }
+bf.svg"<g filter='$look'><image href='${clip.href(f)}' width='1920' height='1080'/></g>"
+```
+
+| `bf.Grade` | Default | |
+|---|---|---|
+| `exposure` | `0.0` | in stops: `1.0` is twice the light, `-1.0` half |
+| `contrast`, `saturation` | `1.0`, `1.0` | saturation `0.0` is black and white |
+| `temperature`, `tint` | `0.0`, `0.0` | -1 cold to 1 warm, -1 green to 1 magenta |
+| `shadows`, `highlights` | `0.0`, `0.0` | -1 to 1: darker or lighter in the dark or the light parts |
+| `shadow_color`, `highlight_color` | `bf.TRANSPARENT` | what these parts lean to; the alpha says how much |
+| `lut`, `strength` | `""`, `1.0` | a `.cube` file in `media`, applied last, and how much of it |
+
+`bf.mix(day, night, t)` goes from one look to another. A look that stays the same costs almost nothing; one that changes in every frame is worked
+out again each time.
+
 ## Sound
 
 ```blood
@@ -373,6 +394,40 @@ let bars = f.spectrum("music.mp3", size: 128)
 let mid = bars.len() / 2 - 1
 let middle = [bars[if n <= mid { (mid - n) * 2 } else { (n - mid) * 2 - 1 }] for n in 0..bars.len()]
 ```
+
+**Beats:** `bf.beats(file)` finds the tempo of a piece of music, its beats and its bars, in seconds of the file. `f.beat(file)` is the beat heard now.
+
+```blood
+pub fn film() -> bf.Film needs { bf.Renderer } {
+    let b = bf.beats("music.mp3")
+    bf.Film {
+        audio: [bf.Track { file: "music.mp3", offset: b.bars[0], until: b.bars[8] - b.bars[0] }],
+        scenes: [bf.Scene { name: "Part ${n + 1}", seconds: b.between(n * 2, n * 2 + 2) } for n in 0u64..4],
+    }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let beat = f.beat("music.mp3")
+    bf.svg"<circle cx='960' cy='540' r='${200.0 * (1.0 + 0.3 * beat.pulse())}' fill='#e11d38'/>"
+}
+```
+
+| `bf.Beats` | |
+|---|---|
+| `bpm`, `steady` | the tempo, 0 when there is none, and whether it stays the same |
+| `sure` | 0 to 1; below 0.3 it may be speech, or music without a clear beat |
+| `beats`, `bars` | when they come |
+| `hits` | everything that strikes, each with `second` and `strength` |
+| `b.between(2, 4)` | the seconds from one bar to another, in whole frames of 30 a second. Say any other rate of the film: `b.between(2, 4, 60.0)`, or `29.97` when it is `ntsc` |
+
+| `bf.Beat` | |
+|---|---|
+| `count`, `bar`, `step` | which beat, from 1 (0: none now), which bar, and which beat of that bar, both from 0 |
+| `pulse()` | 1 on the beat, gone after 0.3 s, or after `pulse(0.5)` |
+| `progress()`, `since`, `length` | 0 to 1 until the next beat; seconds since the last; seconds between the two |
+
+Look at `bf beats music.mp3` first. If it found twice or half the tempo, or the wrong beat for the first of a bar, say it, in both functions alike:
+`bf.beats("music.mp3", bpm: 92.0, bar: 3, first: 0.45)`.
 
 ## Shaders
 
@@ -671,6 +726,7 @@ bf still NAME Intro@1.5s shot.png       # one frame, and what is wrong in it; 1s
 bf strip NAME 2s..4s sheet.png          # many frames on one sheet, or chosen ones: 1s,2s,Intro@0.5s; --count 12, --columns 4, --width 480, --crop
 bf svg NAME 1.5s                        # the SVG of a frame, as text
 bf timeline NAME                        # size, length, scenes, and each sound: when, how loud, of which scene
+bf beats MUSIC                          # the tempo of a sound file or a film, and when its bars begin; --json has every beat
 bf captions NAME                        # the words and their times; captions talk.srt talk.json makes a file that is easy to change
 bf inspect NAME                         # look for mistakes; --every 250ms, --every-frame, --fail-on warning
 bf preview NAME                         # watch it, and write on it; --web, --json, --fps 12
@@ -696,7 +752,7 @@ writes.
 | Option | |
 |---|---|
 | `--range Intro` | only this part |
-| `--fps 60` | another frame rate; the film stays as long as it is |
+| `--fps 60` | another frame rate, also `29.97`, `23.976` or `59.94`; the film stays as long as it is |
 | `--draft`, `--scale 0.5` | half size, quick and coarse; or any other size |
 | `--codec auto` | or `h264`, `h265`, `av1`, `vp9`, `prores`, `ffv1` |
 | `--encoder auto` | the graphics card when it can; or `processor`, `nvenc` (NVIDIA), `amf` (AMD), `qsv` (Intel), `mf` (Windows), `vaapi` (Linux), `videotoolbox` (Mac), or any encoder of FFmpeg by its name |

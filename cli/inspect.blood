@@ -59,7 +59,7 @@ priv fn search_shot(mut s: Search, r: Reel, shot: LookShot, frame: u64, fonts: F
 
 /// The same for a frame that is looked at by itself. The scene is asked for one more, to know what moves.
 priv fn search_moment(mut s: Search, r: Reel, shot: LookShot, mut fonts: Fonts, m: Media, mut p: Painter) needs { SceneSys, std.sys.Fs, std.sys.Process } {
-    let (frame, step) = (shot.frame, std.num.max((r.info.fps.to_f64() * SIGHT_RESTS).to_u64(), 1))
+    let (frame, step) = (shot.frame, std.num.max((r.info.fps.hz() * SIGHT_RESTS).to_u64(), 1))
     let other = if frame + step < r.info.frames && !sight_cut(r.times, frame, frame + step) { frame + step } else if frame >= step && !sight_cut(r.times, frame - step, frame) { frame - step } else { frame }
     s.sight.moving = []
     if other != frame {

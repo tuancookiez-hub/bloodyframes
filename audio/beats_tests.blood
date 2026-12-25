@@ -1,0 +1,61 @@
+namespace bloodyframes
+
+/// `seconds` of drums: a deep one at the first of four beats, light ones at the others. `beats` says when.
+priv fn drums(beats: Vec<f64>, seconds: f64) -> Sound {
+    let rate: u64 = 22050
+    let s = Sound { rate, left: Vec.filled<f32>((seconds * rate.to_f64()).to_u64(), 0.0f32), right: [] }
+    for n in 0..beats.len() {
+        let from = (beats[n] * rate.to_f64()).round().to_u64()
+        for i in 0..std.num.min<u64>(3000, s.left.len() - std.num.min(from, s.left.len())) {
+            let t = i.to_f64() / rate.to_f64()
+            let click = std.f64.sin(t * 2.0 * std.f64.PI * 2400.0) * std.f64.exp(-t * 90.0) * 0.3
+            let deep = if n % 4 == 0 { std.f64.sin(t * 2.0 * std.f64.PI * 70.0) * std.f64.exp(-t * 20.0) * 0.6 } else { 0.0 }
+            s.left[from + i] = (click + deep).to_f32()
+        }
+    }
+    s
+}
+
+test "the beats and bars of drums are found" {
+    for (bpm, start) in [(120.0f64, 0.5f64), (92.0, 0.2), (140.0, 1.1)] {
+        let true_ones = [start + i.to_f64() * 60.0 / bpm for i in 0u64..32]
+        let r = rhythm_of(drums(true_ones, true_ones[31] + 0.4))
+        assert r.bpm == bpm && r.steady && r.sure > 0.5 && r.beats.len() == 32 && r.first == 0
+        for i in 0u64..32 { assert std.f64.abs(r.beats[i] - true_ones[i]) < 0.012 }
+        assert [x.second for x in r.strikes if x.strength > 0.3].len() == 32
+    }
+}
+
+test "a tempo that changes is followed, and what is known helps" {
+    let (at, list): (f64, Vec<f64>) = (0.3, [])
+    for i in 0u64..40 { list.push(at); at += 0.5 + i.to_f64() * 0.002 }
+    let r = rhythm_of(drums(list, at))
+    assert !r.steady && r.beats.len() >= 38
+    for b in r.beats { assert (list.any { x => std.f64.abs(x - b) < 0.02 }) }
+    let quick = [0.3 + i.to_f64() * 0.4 for i in 0u64..32]
+    let slow = rhythm_of(drums(quick, 13.5), Known { bpm: 75.0, first: 0.7 })
+    assert slow.bpm == 75.0 && std.f64.abs(slow.beats[slow.first] - 0.7) < 0.85
+}
+
+test "silence, hiss and a held tone have no beat" {
+    let rate: u64 = 22050
+    let seed = 1u32
+    let (hiss, tone) = (Sound { rate, left: [], right: [] }, Sound { rate, left: [], right: [] })
+    for i in 0..rate * 8 {
+        seed = seed.wrapping_mul(1103515245u32).wrapping_add(12345u32)
+        hiss.left.push(((seed >> 16u32) & 32767u32).to_f32() / 32768.0f32 - 0.5f32)
+        tone.left.push(std.f64.sin(i.to_f64() * 0.05).to_f32())
+    }
+    for s in [hiss, tone, Sound { rate, left: Vec.filled<f32>(rate * 8, 0.0f32), right: [] }, Sound { rate, left: [], right: [] }] {
+        let r = rhythm_of(s)
+        assert r.bpm == 0.0 && r.beats.len() == 0 && r.beat_at(1.0).is_none() && r.json().contains("\"beats\":[]")
+    }
+}
+
+test "a moment belongs to the beat before it" {
+    let r = Rhythm { bpm: 60.0, sure: 1.0, steady: true, beats: [1.0, 2.0, 3.0, 4.0, 5.0], first: 1, bar: 4, strikes: [] }
+    assert r.beat_at(0.9).is_none() && r.beat_at(1.0) == .Some((0, 1.0, 2.0)) && r.beat_at(3.5) == .Some((2, 3.0, 4.0)) && r.beat_at(6.0).is_none()
+    // The bar that beat 2 begins is the second, because one beat stands before it.
+    assert beat_json(r, 1.5).contains("\"bar\":0,\"step\":3") && beat_json(r, 2.5).contains("\"bar\":1,\"step\":0")
+    assert r.json().contains("\"bars\":[2")
+}

@@ -40,7 +40,7 @@ async function take(news) {
   document.body.classList.toggle('compiling', news.compiling)
   $('wait').hidden = !!scene || !!problem
   $('wait').textContent = news.compiling ? 'Compiling the scene' : 'Reading the scene'
-  $('facts').textContent = news.compiling ? 'Compiling the scene' : scene ? `${scene.width} x ${scene.height}, ${scene.fps} fps, ${time(length())}` : ''
+  $('facts').textContent = news.compiling ? 'Compiling the scene' : scene ? `${scene.width} x ${scene.height}, ${+scene.fps.toFixed(3)} fps, ${time(length())}` : ''
   if (news.sound !== sound.version) sound.load(news.sound)
   takeMedia(news.media)
   if (scene) laySounds(news.tracks)
@@ -153,7 +153,7 @@ for (const kind of ['pointerdown', 'keydown']) document.addEventListener(kind, (
 /// key belongs to a part of the page, and is here to be read.
 const KEYS = [
   ['playing', 'Space', 'play or pause', play, ' '],
-  ['playing', 'Left, Right', 'one frame; with Shift one second', (e) => step((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? scene?.fps ?? 1 : 1)), 'ArrowLeft', 'ArrowRight'],
+  ['playing', 'Left, Right', 'one frame; with Shift one second', (e) => step((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? Math.round(scene?.fps ?? 1) : 1)), 'ArrowLeft', 'ArrowRight'],
   ['playing', ', .', 'one frame', (e) => step(e.key === ',' ? -1 : 1), ',', '.'],
   ['playing', 'Up, Down', 'scene before, scene after; with Shift louder, quieter', (e) => { const up = e.key === 'ArrowUp'; if (e.shiftKey) louder(up ? 0.1 : -0.1); else jumpScene(up ? -1 : 1) }, 'ArrowUp', 'ArrowDown'],
   ['playing', '[, ]', 'scene before, scene after', (e) => jumpScene(e.key === '[' ? -1 : 1), '[', ']'],
@@ -238,7 +238,7 @@ function fillParts() {
 async function make() {
   const value = $('part').value, p = clock.piece
   const [from, to] = value === 'piece' ? (p ? [p.from, p.to] : [0, 0]) : value.split('-')
-  const reply = await post(`/render?from=${from}&to=${to}&fps=${scene.fps}&draft=${$('size').value}`)
+  const reply = await post(`/render?from=${from}&to=${to}&fps=${encodeURIComponent(scene.rate)}&draft=${$('size').value}`)
   if (!reply || !reply.ok) toast('The render did not start')
 }
 

@@ -2,7 +2,7 @@
 namespace bloodyframes
 
 /// What has been read so far, by file name.
-priv struct Shelf { sounds: Vec<(str, Sound)>, facts: Vec<(str, str)> }
+priv struct Shelf { sounds: Vec<(str, Sound)>, facts: Vec<(str, str)>, rhythms: Vec<(str, Rhythm)> }
 
 pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips>, priv card_seen: std.sync.Atomic<u64>, priv building: std.sync.Mutex<u64>, priv compiling: Compiling, priv captions: std.sync.Mutex<CaptionShelf>, priv lotties: std.sync.Mutex<Vec<LottieKept>> }
 
@@ -10,7 +10,7 @@ pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mu
 pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media.for_scene(dir, ffmpeg, Compiling {}) }
 
 /// For a command that opens a scene, which is compiled as `compiling` says.
-pub fn Media.for_scene(dir: str, ffmpeg: str, compiling: Compiling) -> Media { Media { compiling: compiling.clone(), dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), card_seen: std.sync.Atomic.new(0u64), building: std.sync.Mutex.new(0u64), captions: std.sync.Mutex.new(CaptionShelf { tracks: [], places: [] }), lotties: lottie_shelf() } }
+pub fn Media.for_scene(dir: str, ffmpeg: str, compiling: Compiling) -> Media { Media { compiling: compiling.clone(), dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [], rhythms: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), card_seen: std.sync.Atomic.new(0u64), building: std.sync.Mutex.new(0u64), captions: std.sync.Mutex.new(CaptionShelf { tracks: [], places: [] }), lotties: lottie_shelf() } }
 
 pub fn Media.close(move m: Media) needs { MediaSys, std.sys.Process } {
     let Media { dir: _, ffmpeg: _, shelf, films, pool, card_seen: _, building, compiling: _, captions, lotties } = move m
@@ -24,7 +24,7 @@ pub fn Media.close(move m: Media) needs { MediaSys, std.sys.Process } {
 
 /// Reads everything again when next asked: files have changed.
 pub fn Media.forget(m: Media) needs { MediaSys, std.sys.Process } {
-    m.shelf.with { mut s => s.sounds.clear(); s.facts.clear() }
+    m.shelf.with { mut s => s.sounds.clear(); s.facts.clear(); s.rhythms.clear() }
     m.films.with { mut f => f.clear() }
     m.captions.with { mut c => c.tracks.clear(); c.places.clear() }
     lottie_forget(m)
@@ -33,7 +33,7 @@ pub fn Media.forget(m: Media) needs { MediaSys, std.sys.Process } {
 
 /// Tells the shared decoders how many frames a second the film has, so that they leave out those of a clip that it never shows, and
 /// how many frames are in work at once, so that they keep no more than those.
-pub fn Media.shown_at(m: Media, fps: u64, window: u64) { m.pool.with { mut all => all.fps = fps; all.window = std.num.max<u64>(window, 2) } }
+pub fn Media.shown_at(m: Media, fps: f64, window: u64) { m.pool.with { mut all => all.fps = fps; all.window = std.num.max<u64>(window, 2) } }
 
 /// Lets go of the shared decoders when nobody has used them since the last call, so that their files can be replaced.
 pub fn Media.rest(m: Media) needs { MediaSys, std.sys.Process } {
@@ -133,7 +133,7 @@ priv fn number_list(xs: Vec<f64>) -> str {
 }
 
 /// Answers what a scene asks about its files, JSON in and JSON out:
-/// `{"about":FILE}`, `{"spectrum":FILE,"frame","fps","size","smooth","window"}` or `{"samples":FILE,"from","count","side"}`.
+/// `{"about":FILE}`, `{"beats":FILE,"bpm","bar","first","at"}`, `{"spectrum":FILE,"frame","fps","size","smooth","window"}` or `{"samples":FILE,"from","count","side"}`.
 pub fn Media.ask(m: Media, question: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
     try { answered(m, question)? } catch {
         SceneError { message } => { fail SceneError { message } }
@@ -145,6 +145,22 @@ priv fn answered(m: Media, question: str) -> str needs { std.sys.Fs, std.sys.Pro
     let bytes = std.bytes.of_str(question)
     let c = std.json.Cursor.new(bytes.view_of())
     if c.opt_str("about")? is .Some(file) { return m.shelf.with { mut s => facts_of(mut s, m, file)? } }
+    if c.opt_str("beats")? is .Some(file) {
+        let known = Known { bpm: c.f64_or("bpm", 0.0)?, bar: c.u64_or("bar", 4)?, first: c.f64_or("first", -1.0)? }
+        let second = c.f64_or("at", -1.0)?
+        let name = "${known.bpm} ${known.bar} ${known.first} $file"
+        return m.shelf.with { mut s =>
+            let at = NOWHERE
+            for i in 0..s.rhythms.len() { if s.rhythms[i].0 == name { at = i } }
+            if at == NOWHERE {
+                let sound = shelve(mut s, m, file)?
+                let fresh = rhythm_of(s.sounds[sound].1, known)
+                s.rhythms.push((name.clone(), move fresh))
+                at = s.rhythms.len() - 1
+            }
+            if second < 0.0 { s.rhythms[at].1.json() } else { beat_json(s.rhythms[at].1, second) }
+        }
+    }
     if c.opt_str("samples")? is .Some(file) {
         let (from, count) = (c.u64_or("from", 0)?, c.u64_or("count", 0)?)
         let side = c.str_or("side", "")?

@@ -1,0 +1,69 @@
+/// Frames in a second, as the fraction that files and encoders want: 30 is 30/1, and what is called 29.97 is 30000/1001.
+namespace bloodyframes
+
+@derive(std.Json, Copy, Eq)
+pub struct Rate { pub frames: u64, pub per: u64 }
+
+pub fn whole_rate(fps: u64) -> Rate { Rate { frames: fps, per: 1 } }
+
+pub fn Rate.hz(r: Rate) -> f64 { r.frames.to_f64() / r.per.to_f64() }
+
+/// The whole number it goes by: 30 for 29.97.
+pub fn Rate.whole(r: Rate) -> u64 { (r.frames + r.per / 2) / r.per }
+
+/// When frame `n` begins.
+pub fn Rate.second(r: Rate, n: u64) -> f64 { n.to_f64() * r.per.to_f64() / r.frames.to_f64() }
+
+/// The sample at which frame `n` begins, in a sound of `hz` samples a second.
+pub fn Rate.sample(r: Rate, n: u64, hz: u64) -> u64 { n * hz * r.per / r.frames }
+
+/// `30`, or `30000/1001`.
+pub fn Rate.text(r: Rate) -> str { if r.per == 1 { "${r.frames}" } else { "${r.frames}/${r.per}" } }
+
+/// `30`, or all digits of 29.97, for programs.
+pub fn Rate.number(r: Rate) -> str { if r.per == 1 { "${r.frames}" } else { "${r.hz()}" } }
+
+/// `30`, `29.97` or `23.976`, for people.
+pub fn Rate.shown(r: Rate) -> str {
+    if r.per == 1 { return "${r.frames}" }
+    let s = std.text.fmt_f64_fixed(r.hz(), 3)
+    while s.ends_with("0") { s = s[0..s.len() - 1].clone() }
+    s
+}
+
+/// `30`, `29.97` and `30000/1001` to a rate. Between whole numbers there are only those of cameras, a thousandth below a whole one.
+pub fn rate_of(text: str) -> Option<Rate> {
+    let s = text.trim()
+    let n: Option<u64> = try std.num.parse_u64(s)
+    if n is .Some(fps) { return if fps > 0 && fps <= 100000 { .Some(whole_rate(fps)) } else { .None } }
+    let value: f64 = 0.0
+    if s.contains("/") {
+        let parts = s.split("/")
+        let (a, b): (Option<f64>, Option<f64>) = (try std.num.parse_f64(parts[0]), try std.num.parse_f64(parts[1]))
+        value = a? / b?
+    } else { let v: Option<f64> = try std.num.parse_f64(s); value = v? }
+    if !(value > 0.5 && value < 100000.0) { return .None }
+    let near = std.f64.round(value)
+    if value == near { return .Some(whole_rate(near.to_u64())) }
+    // 23.98 and 29.97 are rounded.
+    if std.f64.abs(value - near / 1.001) < 0.006 { .Some(Rate { frames: near.to_u64() * 1000, per: 1001 }) } else { .None }
+}
+
+/// `--fps`, or nothing.
+priv fn asked_rate(a: Args) -> Option<Rate> fails { SceneError } {
+    let text = a.get("fps", "")
+    if text == "" { return .None }
+    let .Some(r) = rate_of(text) else { fail SceneError { message: "--fps needs a whole number above 0, or 23.976, 29.97 or 59.94, not $text" } }
+    .Some(r)
+}
+
+test "frame rates are read and written" {
+    for (text, frames, per, shown) in [("30", 30u64, 1u64, "30"), ("29.97", 30000u64, 1001u64, "29.97"), ("30000/1001", 30000u64, 1001u64, "29.97"), ("23.976", 24000u64, 1001u64, "23.976"), ("23.98", 24000u64, 1001u64, "23.976"), ("59.94", 60000u64, 1001u64, "59.94"), ("119.88", 120000u64, 1001u64, "119.88"), ("25.0", 25u64, 1u64, "25"), ("60/2", 30u64, 1u64, "30")] {
+        let .Some(r) = rate_of(text) else { assert false; return }
+        assert r == Rate { frames, per } && r.shown() == shown
+        assert rate_of(r.text()) == .Some(r)
+    }
+    for text in ["0", "", "-30", "29.5", "fast", "30/0", "1/", "nan"] { assert rate_of(text).is_none() }
+    let r = Rate { frames: 30000, per: 1001 }
+    assert r.whole() == 30 && r.sample(30000, 44100) == 44144100 && std.f64.abs(r.second(30000) - 1001.0) < 1e-9
+}

@@ -149,7 +149,7 @@ priv fn watch(h: Home, start: str, wanted: std.sync.Channel<Mix>, m: Media) need
             if uncompiled(path) { say("Compiling") }
             let r = load_reel(id, path, mut kit.fonts, m)?
             files = r.files.clone()
-            let seconds = r.info.frames.to_f64() / r.info.fps.to_f64()
+            let seconds = r.info.fps.second(r.info.frames)
             let first = new_desk(move r, 0)?
             show_scene(mut first, from, mut kit, m)
             from = ""
@@ -305,7 +305,7 @@ priv fn show_scene(mut d: Desk, start: str, mut k: Kit, m: Media) needs { MediaS
     for s in d.reel.times.scenes { names.push("${s.start} ${s.end} ${s.name.replace("\n", " ")}\n") }
     let b = std.bytes.of_str(names)
     let info = d.reel.info.clone()
-    let shape: Vec<u32> = [info.width.to_u32(), info.height.to_u32(), info.fps.to_u32(), info.frames.to_u32(), from.to_u32()]
+    let shape: Vec<u32> = [info.width.to_u32(), info.height.to_u32(), info.fps.frames.to_u32(), info.frames.to_u32(), from.to_u32(), info.fps.per.to_u32()]
     let job = Vec.filled<u32>(JOB_WORDS, 0u32)
     if PreviewSys.scene(shape.view_of(), b.view_of(), mut job.slice_mut(0, JOB_WORDS)) == 0i32 { return }
     draw_shown(mut d, mut job, mut k, m) catch { SceneError { message } => tell_failed(job, message, d.reel.files, d.reel.files[0]) }

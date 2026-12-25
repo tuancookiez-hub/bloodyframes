@@ -59,7 +59,7 @@ priv fn onion(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdio,
     let file = if out == "" { "${name_of(path)}-onion.png" } else { out }
     make_folder_for(file)?
     save_png(move p, file)?
-    let fps = r.info.fps.to_f64()
+    let fps = r.info.fps.hz()
     if a.has("json") {
         let list = [onion_json(w) for w in ways]
         std.sys.Stdio.write_out("{\"out\":${std.json.encode(file)},\"frames\":[${std.text.join(["$f" for f in frames], ",")}],\"moving\":[${std.text.join(list, ",")}]}\n")?

@@ -316,3 +316,27 @@ KERNEL bf_convolve(Words to, Words a, Words b, Convolve s) {
     for (int n = 0; n < 4; n++) c.v[n] = level(sum.v[n] / 255.f + s.bias);
     to.at[at] = s.keep_alpha != 0 ? joined(c.v[0], c.v[1], c.v[2], a.at[at] >> 24) : packed(c);
 }
+
+// Colours looked up in a cube of `size` points along each side, 10 bits for each colour, see paint/grade.blood.
+RECORD(Grade) { Head head; int size; uint points[]; };
+KERNEL bf_grade(Words to, Words a, Words b, Grade s) {
+    PIXEL
+    Four c = straight(a.at[at]);
+    int size = s.size, from[3];
+    float rest[3];
+    for (int n = 0; n < 3; n++) {
+        float v = float(c.v[n]) * float(size - 1) / 255.f;
+        from[n] = min(int(v), size - 2);
+        rest[n] = v - float(from[n]);
+    }
+    int first = (from[2] * size + from[1]) * size + from[0];
+    Sum sum;
+    for (int n = 0; n < 4; n++) sum.v[n] = 0.f;
+    for (int corner = 0; corner < 8; corner++) {
+        int i = corner & 1, j = corner >> 1 & 1, k = corner >> 2;
+        float share = (i != 0 ? rest[0] : 1.f - rest[0]) * (j != 0 ? rest[1] : 1.f - rest[1]) * (k != 0 ? rest[2] : 1.f - rest[2]);
+        uint q = s.points[first + i + (j + k * size) * size];
+        for (int n = 0; n < 3; n++) sum.v[n] += float(q >> (n * 10) & 1023u) * share;
+    }
+    to.at[at] = joined(level(sum.v[0] / 1023.f), level(sum.v[1] / 1023.f), level(sum.v[2] / 1023.f), c.v[3]);
+}

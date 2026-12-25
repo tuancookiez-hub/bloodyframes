@@ -93,6 +93,9 @@ More to copy from is in [`examples`](https://github.com/tuancookiez-hub/bloodyfr
 - **An `id` must be the only one in the picture.** Use `bf.unique_id("name")` in anything drawn twice, and different names in two scenes that
   meet in a transition.
 - **Time from the sound.** Get word times from the voice file, and use the same numbers for the picture and the sound effects.
+- **Music sets the cuts.** `bf beats music.mp3` tells the tempo and the bars. `bf.beats` gives scenes the length of whole bars, and `f.beat(file).pulse()` moves
+  things on the beat. Ask the user whether it feels right: you cannot hear it.
+- **Footage:** `bf.Grade` changes its light and colours, or uses a `.cube` file. For clips recorded at 29.97 set `ntsc: true` in the film.
 - **Pixels are for shaders.** Draw shapes with SVG; textures, liquids and noise with a shader.
 - **Glass is one line.** `bf.Glass` for frosted panes and magnifiers; `uBackdrop` in a shader of your own for everything else that changes the picture below.
 

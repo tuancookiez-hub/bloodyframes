@@ -297,3 +297,19 @@ The list goes by what fframes can do. What bloodyframes has beyond that is at th
 - [x] `inspect` checks shaders and tells an unknown tag, attribute, colour or font with its line and a likely word
 - [x] A scene that never ends or takes too much memory is given up after 10 seconds or 2 GB, and the program lives on
 - [x] A finer spectrum of a sound, up to 16384 samples
+- [x] The tempo, beats, bars and strikes of a piece of music
+- [x] Colour grading with sliders and `.cube` files, on the graphics card too
+
+# What HyperFrames has
+
+Compared with HyperFrames 0.10.72, by its commands and its catalogue. Only what differs from the list above.
+
+- [x] Beats and strikes of music, also the bars
+- [x] Colour grades for clips and photos
+- [x] 23.976, 29.97 and 59.94 frames a second
+- [ ] Ready-made parts: it has over 400, such as titles, charts, code and phone frames. Here there are the examples
+- [ ] Transitions made of shaders: it has 14. Here there are fade, slide and wipe, and those you write
+- [ ] Many films from one list: a script can call `render --with` once for each
+- [ ] Two versions side by side, or measured against each other
+- [ ] HDR
+- [ ] Making voices, captions from speech, removing backgrounds, rendering in the cloud: left out on purpose, other programs do it

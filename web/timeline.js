@@ -157,7 +157,8 @@ function drawRuler() {
     pen.lineTo(x, h)
     pen.stroke()
     if (!named || w - x < 26) continue
-    const f = Math.round(t * scene.fps), rest = f % scene.fps, s = Math.floor(f / scene.fps)
+    // Counted from the first frame of the second, which 29.97 frames a second do not begin with.
+    const s = Math.floor(t + 1e-6), rest = every < 1 ? Math.round(t * scene.fps) - Math.ceil(s * scene.fps - 1e-4) : 0
     pen.fillStyle = rest ? paint.mark : paint.quiet
     pen.fillText(every < 1 && rest ? `+${rest}` : `${Math.floor(s / 60)}:${two(s % 60)}`, x + 4, 2)
   }

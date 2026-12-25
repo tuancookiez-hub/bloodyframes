@@ -158,8 +158,9 @@ priv fn keep_file(mut p: Painter, name: str, data: Vec<u8>) -> bool {
     }
 }
 
-/// Loads every picture `t` shows and `p` lacks, from `dir` or from the address itself.
+/// Loads every picture and colour grade that `t` shows and `p` lacks, from `dir` or from the address itself.
 priv fn load_pictures(t: Tree, dir: str, mut p: Painter) needs { std.sys.Fs } fails { SceneError } {
+    load_grades(t, dir, mut p)?
     for name in t.pictures() {
         if name == "" || p.has_picture(name) { continue }
         let inside = name.starts_with("data:")

@@ -27,12 +27,12 @@ pub fn Clip.seconds(c: Clip) -> f64 needs { Renderer } { std.f64.max(0.0, (if c.
 pub fn Clip.href(c: Clip, f: Frame) -> str {
     if !(c.speed > 0.0) || !c.speed.is_finite() { return note("The speed of the clip ${c.file} is ${c.speed}, it must be above 0") }
     if c.backwards && c.to < 0.0 { return note("${c.file} can only play backwards when the clip says where it ends: give it `to`") }
-    let first = frames_in(c.at, f.fps)
+    let first = frames_in(c.at, f.rate)
     if f.index < first { return "" }
-    let (n, step) = (f.index - first, c.pace() / f.fps.to_f64())
+    let (n, step) = (f.index - first, c.pace() / f.rate)
     let played = n.to_f64() * step
     if c.to >= 0.0 {
-        let count = frames_in(std.f64.max(0.0, c.to - c.from) / c.pace(), f.fps)
+        let count = frames_in(std.f64.max(0.0, c.to - c.from) / c.pace(), f.rate)
         if count == 0 || (n >= count && !c.loops) { return "" }
         played = (n % count).to_f64() * step
     }
