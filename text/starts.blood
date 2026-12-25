@@ -1,0 +1,73 @@
+/// Which glyphs a lookup of a font can begin at, roughly. A font for code has more than a hundred lookups, and nearly all of them have
+/// nothing to do with a given text: this tells so at a glance.
+namespace bloodyframes
+
+/// Three small pictures of a set of glyphs, each looking at another part of their numbers. A glyph that is missing in one of them is
+/// not in the set.
+@derive(Copy)
+priv struct GlyphSet { near: u64 = 0, wide: u64 = 0, far: u64 = 0 }
+
+priv fn add_glyphs(mut s: GlyphSet, from: u64, to: u64) {
+    s.near |= span_bits(from, to)
+    s.wide |= span_bits(from >> 4, to >> 4)
+    s.far |= span_bits(from >> 9, to >> 9)
+}
+
+priv fn has_glyph(s: GlyphSet, glyph: u64) -> bool {
+    (s.near >> (glyph & 63)) & (s.wide >> ((glyph >> 4) & 63)) & (s.far >> ((glyph >> 9) & 63)) & 1 == 1
+}
+
+/// The bits `from` to `to`, counted around in 64.
+@overflow(wrap)
+priv fn span_bits(from: u64, to: u64) -> u64 {
+    let all = 0xFFFF_FFFF_FFFF_FFFFu64
+    if to - from >= 63 { return all }
+    let (first, last) = (all << (from & 63), all >> (63 - (to & 63)))
+    if from & 63 <= to & 63 { first & last } else { first | last }
+}
+
+/// A broken font could ask for days of reading. Lookups after so many entries are left out, and count as beginning anywhere.
+priv const MOST_ENTRIES: u64 = 1 << 20
+
+/// For each lookup of `table`, which is `GSUB` or, without `sub`, `GPOS`.
+priv fn lookup_starts(d: [u8], table: u64, sub: bool) -> Vec<GlyphSet> {
+    let out: Vec<GlyphSet> = []
+    if table == 0 { return out }
+    let read: u64 = 0
+    for n in 0..u16_at(d, table + u16_at(d, table + 8)) {
+        let set = GlyphSet {}
+        let (look, kind, _flags) = lookup_head(d, table, n)
+        for s in 0..u16_at(d, look + 4) {
+            let at = look + u16_at(d, look + 6 + s * 2)
+            let rule = kind
+            if rule == (if sub { 7 } else { 9 }) { rule = u16_at(d, at + 2); at += u32_at(d, at + 4) }
+            // Only rules about neighbours in their third form name the first glyph elsewhere.
+            let third = u16_at(d, at) == 3
+            let list = at + u16_at(d, if third && rule == (if sub { 5 } else { 7 }) { at + 6 } else if third && rule == (if sub { 6 } else { 8 }) { at + 6 + u16_at(d, at + 2) * 2 } else { at + 2 })
+            let ranges = u16_at(d, list) == 2
+            let count = u16_at(d, list + 2)
+            read += count + 1
+            if read > MOST_ENTRIES { return out }
+            for i in 0..count {
+                let e = list + 4 + i * (if ranges { 6 } else { 2 })
+                let (from, to) = (u16_at(d, e), if ranges { u16_at(d, e + 2) } else { u16_at(d, e) })
+                if from <= to { add_glyphs(mut set, from, to) }
+            }
+        }
+        out.push(set)
+    }
+    out
+}
+
+test "a set of glyphs has all that were added, and few others" {
+    for (from, to) in [(0u64, 0u64), (5u64, 9u64), (60u64, 70u64), (63u64, 64u64), (100u64, 1000u64), (511u64, 513u64), (65535u64, 65535u64), (0u64, 65535u64)] {
+        let s = GlyphSet {}
+        add_glyphs(mut s, from, to)
+        for g in from..to + 1 { assert has_glyph(s, g) }
+    }
+    let s = GlyphSet {}
+    for g in [40u64, 41, 700] { add_glyphs(mut s, g, g) }
+    let others: u64 = 0
+    for g in 0u64..2000 { if has_glyph(s, g) { others += 1 } }
+    assert others < 40 && !has_glyph(GlyphSet {}, 0)
+}

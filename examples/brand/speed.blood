@@ -21,7 +21,7 @@ fn wide() -> Chart {
             Group { words: "processor time, all cores added up", y: 132.0, scale: 820.0 / numbers.WORK.hyper, use: numbers.WORK, unit: "s" },
             Group { words: "most memory", y: 344.0, scale: 820.0 / numbers.MEMORY.hyper, use: numbers.MEMORY, unit: "GB" },
         ],
-        notes: [("a film of 28 s, 1080x1920, with captions, footage and sound, made on the graphics card.", 560.0), ("each program was held to a quarter of the processor. middle of three runs.", 594.0)],
+        notes: [("a film of 28 s, 1080x1920, with captions, footage and sound, made on the graphics card.", 560.0), ("each program was held to a quarter of the processor. middle of three to five runs.", 594.0)],
     }
 }
 

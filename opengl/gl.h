@@ -1,9 +1,9 @@
 // OpenGL 3.3 core for shaders and 3D: types, constants and functions, so that no system header is needed.
-// Between gl_begin and gl_end (made.h), call them as `gl.Clear(GL_COLOR_BUFFER_BIT)`.
+// Whatever gl_run (made.h) calls may use them, as `gl.Clear(GL_COLOR_BUFFER_BIT)`.
 //
-// gl_begin starts from the settings of a new context: nothing bound, no blending, dithering, depth test, culling or scissor, all
-// channels written. The viewport is whatever it was. Objects stay until deleted and belong to the thread that made them,
-// so remember them in _Thread_local variables. Contexts share nothing.
+// It finds the settings of a new context: nothing bound, no blending, dithering, depth test, culling or scissor, all channels
+// written. The viewport is whatever it was. Objects stay until deleted and belong to the thread that made them, so remember them
+// in _Thread_local variables. Contexts share nothing.
 #ifndef BF_GL_H
 #define BF_GL_H
 #include "made.h"

@@ -109,7 +109,7 @@ priv fn scene_at(given: str) -> str needs { std.sys.Fs } fails { SceneError } {
 }
 
 /// Loads the scene into engine `id`. On failure `scene_files` still tells what was read.
-priv fn load_reel(id: u64, path: str, mut fonts: Fonts, m: Media) -> Reel needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn load_reel(id: u64, path: str, mut fonts: Fonts, m: Media) -> Reel needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let run = loadable(path, m) catch { SceneError { message } => {
         // The files are watched all the same: one of them has the mistake.
         scene_watch(id, scene_sources(folder_of(path)))
@@ -121,7 +121,7 @@ priv fn load_reel(id: u64, path: str, mut fonts: Fonts, m: Media) -> Reel needs 
 }
 
 /// Opens a scene for a command: a mistake comes back as readable text.
-priv fn open_reel(path: str, mut fonts: Fonts, m: Media) -> Reel needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn open_reel(path: str, mut fonts: Fonts, m: Media) -> Reel needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let id = scene_open()?
     load_reel(id, path, mut fonts, m) catch {
         SceneError { message } => {

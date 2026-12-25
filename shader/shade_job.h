@@ -1,7 +1,8 @@
 // What both ways of drawing a shader have in common, shade.c with OpenGL and soft_run.c with the processor: the message that says
 // what to draw, and the values and pictures in it.
 //
-// The message: the number of pictures, then width, height and premultiplied RGBA of each, all numbers 32-bit little-endian. Then text:
+// The message: the number of pictures. For each its width, height, the two halves of a number that stands for its pixels, or 0, then 1 when the
+// pixels follow and 0 when the card should have them, and premultiplied RGBA. All numbers are 32-bit little-endian. Then text:
 //   WIDTH HEIGHT MODE        mode 0 is opaque, 1 see-through, 2 Skia's rules
 //   u NAME NUMBERS...        a value; `c` instead of `u` for colours, which are always 4 numbers
 //   i NAME FILTER WRAP FILE  a picture; these are in the order of the pixels above
@@ -22,7 +23,8 @@ typedef union { GLfloat f; GLint i; GLuint u; } Cell;
 // `first` is what the shader itself says the value is. A program remembers values, so whatever a frame leaves out must be set back.
 typedef struct { char name[128]; GLint at, count, parts; int list; GLenum type; float *first; Cell *now; } Slot;
 // A picture that the shader reads: `mips` with smaller levels, `nearest` without mixing texels, `repeat` over and over.
-typedef struct { uint32_t w, h; const uint8_t *pixels; int mips, nearest, repeat; } Input;
+// `pixels` is NULL when they did not come along.
+typedef struct { uint32_t w, h; uint64_t key; const uint8_t *pixels; int mips, nearest, repeat; } Input;
 typedef struct { char *head; const char *file, *text; int first, last, mode; Input in[INPUTS]; uint32_t inputs; } Job;
 
 static int wrong(const Job *j, int line, const char *format, ...) {
@@ -147,11 +149,14 @@ static int job_open(Job *j, const uint8_t *spec, size_t n) {
     int read = 0;
     if (n < 4 || (j->inputs = number_at(spec)) > INPUTS) return made_fail("A shader can read %d pictures", INPUTS);
     for (uint32_t i = 0; i < j->inputs; i++) {
-        if (n - at < 8) return made_fail("The address of a shader is damaged");
+        if (n - at < 20) return made_fail("The address of a shader is damaged");
         Input *in = &j->in[i];
-        *in = (Input){ .w = number_at(spec + at), .h = number_at(spec + at + 4), .pixels = spec + at + 8 };
-        at += 8;
-        if (!in->w || !in->h || (n - at) / 4 / in->w < in->h) return made_fail("The address of a shader is damaged");
+        *in = (Input){ .w = number_at(spec + at), .h = number_at(spec + at + 4), .key = number_at(spec + at + 8) | (uint64_t)number_at(spec + at + 12) << 32 };
+        int follow = number_at(spec + at + 16) != 0;
+        at += 20;
+        if (!in->w || !in->h || (follow && (n - at) / 4 / in->w < in->h)) return made_fail("The address of a shader is damaged");
+        if (!follow) continue;
+        in->pixels = spec + at;
         at += (size_t)in->w * in->h * 4;
     }
     if (!(j->head = malloc(n - at + 1))) return made_fail("There is not enough memory for a shader");

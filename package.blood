@@ -2,6 +2,7 @@ Package {
     name: "bloodyframes"
     version: "0.1.0"
     entry: "bloodyframes.main"
+    toolchain: "0.0.23"
     // Scenes in Blood are compiled on their own.
     unloaded: ["examples/**"]
     deps: [Dep { name: "svg", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "xml", source: .Blood }]

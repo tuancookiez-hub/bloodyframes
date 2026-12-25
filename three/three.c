@@ -897,7 +897,8 @@ static int missing(const Lists *l) {
     return 0;
 }
 
-static int draw(In *in, uint8_t *out, uint32_t w, uint32_t h) {
+static int draw(In *in, Canvas *to) {
+    uint32_t w = to->w, h = to->h;
     uint32_t samples = (uint32_t)num(in);
     float exposure = num(in), tone = num(in), bloom[3];
     nums(in, bloom, 3);
@@ -941,7 +942,7 @@ static int draw(In *in, uint8_t *out, uint32_t w, uint32_t h) {
         gl.Uniform1f(at(U_exposure), exposure);
         gl.Uniform1i(at(U_tone), (GLint)tone);
         cover(t->out, 0, w, h);
-        gl.ReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, out);
+        bad = gl_deliver(to, 0);
         GLenum error = gl.GetError();
         if (error) bad = made_fail("The graphics card could not draw this 3D scene (OpenGL error 0x%x)", error);
     }
@@ -951,7 +952,15 @@ static int draw(In *in, uint8_t *out, uint32_t w, uint32_t h) {
     return bad;
 }
 
-int three_draw(const uint8_t *spec, size_t n, uint8_t *out, uint32_t w, uint32_t h) {
+typedef struct { In *in; Canvas *to; int bad; } Paint;
+static void paint(void *at) {
+    Paint *p = at;
+    if ((p->bad = open_card())) return;
+    card->now++;
+    p->bad = draw(p->in, p->to);
+}
+
+int three_draw(const uint8_t *spec, size_t n, Canvas *to) {
     // Copied, because words must lie on whole addresses.
     uint32_t *words = malloc(n + 4);
     if (!words) return made_fail("There is not enough memory for this 3D scene");
@@ -968,12 +977,12 @@ int three_draw(const uint8_t *spec, size_t n, uint8_t *out, uint32_t w, uint32_t
         const uint32_t *key = take(&in, 2);
         const ThreeThing *t = three_take(key_at(key));
         if (!t) bad = 2;
-        else { memcpy(out, t->words, 4 + (n >= 16 && t->words[0] <= words[3] ? t->words[0] : 0)); three_give(t); }
-    } else if (gl_begin()) {
-        bad = open_card();
-        if (!bad) { card->now++; bad = draw(&in, out, w, h); }
-        gl_end();
-    } else bad = 1;
+        else { memcpy(to->out, t->words, 4 + (n >= 16 && t->words[0] <= words[3] ? t->words[0] : 0)); three_give(t); }
+    } else {
+        Paint p = {&in, to, 1};
+        gl_run(paint, &p);
+        bad = p.bad;
+    }
     free(words);
     return bad;
 }

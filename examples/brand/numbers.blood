@@ -1,14 +1,14 @@
 /// Every measured number the pictures show. The table in README.md has the same ones: change both, then draw the
-/// pictures again with make_assets.py. The middle of three runs.
+/// pictures again with make_assets.py. The middle of three to five runs.
 namespace numbers
 
 @derive(Copy)
 pub struct Use { pub ours: f64, pub fframes: f64, pub hyper: f64 }
 
 /// Processor time in seconds, all cores added up, for an ordinary film of 28 seconds made on the graphics card.
-pub const WORK: Use = Use { ours: 4.5, fframes: 7.4, hyper: 154.0 }
+pub const WORK: Use = Use { ours: 4.3, fframes: 7.4, hyper: 143.0 }
 /// The most memory of all its processes together, in gigabytes.
-pub const MEMORY: Use = Use { ours: 1.1, fframes: 2.8, hyper: 3.3 }
+pub const MEMORY: Use = Use { ours: 1.1, fframes: 2.8, hyper: 3.7 }
 
 /// Whether `a` is clearly less than `b`: a few percent is a tie on a busy PC.
 pub fn clearly(a: f64, b: f64) -> bool { a * 1.15 < b }

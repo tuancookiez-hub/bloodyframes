@@ -309,8 +309,11 @@ priv fn fitting(f: Font, run: ShapeRun, i: u64, flags: u64, back: bool, want: Gl
 priv fn apply_lookup(f: Font, book: RuleBook, u: LookupUse, axes: [f64], mut run: ShapeRun) {
     let (look, _kind, flags) = lookup_head(f.data.view_of(), book.table, u.index)
     if look == 0 { return }
+    let known = if book.sub { f.swaps.len() } else { f.places.len() }
+    let begins = if u.index >= known { GlyphSet { near: 0xFFFF_FFFF_FFFF_FFFF, wide: 0xFFFF_FFFF_FFFF_FFFF, far: 0xFFFF_FFFF_FFFF_FFFF } } else if book.sub { f.swaps[u.index] } else { f.places[u.index] }
     let i: u64 = 0
     while i < run.list.len() {
+        if !has_glyph(begins, run.list[i].id) { i += 1; continue }
         let next: u64 = 0
         if (u.forms == 0 || run.list[i].forms & u.forms != 0) && !passed_over(f, run.list[i], flags) { next = apply_at(f, book, u.index, axes, i, 0, mut run) }
         i = if next > i { next } else { i + 1 }

@@ -140,9 +140,9 @@ The list goes by what fframes can do. What bloodyframes has beyond that is at th
 - [x] Several parts drawn and encoded at once
 - [x] Encoding on NVIDIA cards
 - [ ] Encoding on AMD and Intel cards: written, but nobody has run it on such a card
-- [ ] Encoding on Apple's hardware (VideoToolbox): written, but not seen working yet
+- [x] Encoding on Apple's hardware (VideoToolbox): seen working on GitHub's Mac
 - [ ] Encoding with Vulkan Video: the makers' own encoders take its place
-- [ ] Frames that go from drawing to the encoder without leaving the card: on NVIDIA cards only
+- [ ] Frames that go from drawing to the encoder without leaving the card, with their shaders and 3D: on NVIDIA cards only
 - [x] Drawing on the processor
 - [x] Drawing on NVIDIA cards
 - [ ] Drawing on AMD and Intel cards: written for Vulkan and tried on an NVIDIA card only
@@ -255,7 +255,8 @@ The list goes by what fframes can do. What bloodyframes has beyond that is at th
 **Starting**
 - [x] A new project with one command
 - [x] Choosing size, frame rate, title, or a template with several scenes for it
-- [ ] Installing with one command: there is no release; it has to be built from source, with the Blood compiler, Clang and FFmpeg installed first
+- [x] Installing with one command, on Windows: it gets what is missing and builds the program from source
+- [ ] A ready-made download: a scene is compiled, so Blood, Clang and Microsoft's C++ tools would be needed even then
 - [x] Quick rebuilds after a change
 - [x] Example films to copy from
 

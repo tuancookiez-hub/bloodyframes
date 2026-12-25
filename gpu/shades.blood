@@ -88,23 +88,29 @@ priv fn card_table(id: u64, mut p: Painter, lut: u64) -> i32 needs { GpuSys } fa
     at
 }
 
+/// A number that stands for the pixels of a picture. 0 for one that is there for this frame only.
+priv fn picture_key(mut p: Painter, at: u64) -> u64 {
+    if !p.album.lent[at] && p.album.list[at].key == 0 {
+        let solid = true
+        let d: [u8] = p.album.list[at].pixels.view_of()
+        for i in 0..d.len / 4 { if d[i * 4 + 3] != 255u8 { solid = false; break } }
+        let key = content_key(d, p.album.list[at].width, p.album.list[at].height)
+        p.album.list[at].key = key
+        p.album.list[at].solid = solid
+    }
+    p.album.list[at].key
+}
+
 /// A picture of the album on the card. One that is there for every frame is uploaded once for all workers.
 priv fn card_picture(id: u64, mut p: Painter, at: u64) -> i32 needs { GpuSys } fails { GpuError } {
     let known = card_number(mut p.card.pictures, at)
     if known >= 0i32 { return known }
     let (w, h) = (p.album.list[at].width, p.album.list[at].height)
-    if !p.album.lent[at] && p.album.list[at].key == 0 {
-        let solid = true
-        let d: [u8] = p.album.list[at].pixels.view_of()
-        for i in 0..d.len / 4 { if d[i * 4 + 3] != 255u8 { solid = false; break } }
-        let key = content_key(d, w, h)
-        p.album.list[at].key = key
-        p.album.list[at].solid = solid
-    }
+    let key = picture_key(mut p, at)
     let slot = if p.album.list[at].film is .Some(matrix) {
         p.album.list[at].solid = true
         GpuSys.footage(id, w.to_u32(), h.to_u32(), if matrix is .Bt709 { 1u32 } else { 0u32 }, p.album.list[at].pixels.view_of())
-    } else { GpuSys.picture(id, p.album.list[at].key, 0u32, w.to_u32(), h.to_u32(), p.album.list[at].pixels.view_of()) }
+    } else { GpuSys.picture(id, key, 0u32, w.to_u32(), h.to_u32(), p.album.list[at].pixels.view_of()) }
     let number = given(slot)?
     p.card.pictures[at] = number
     number

@@ -239,7 +239,7 @@ priv fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() /
 
 /// Exports into `out` with its unfinished files in `dir`, showing how far it is.
 priv fn export_shown(e: Export, scene: str, mut fonts: Fonts, out: str, dir: str, json: bool) needs { MediaSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } fails { std.sys.IoError, SceneError } {
-    let over = std.sync.Atomic.new(false)
+    let over = std.sync.Semaphore.new(0)
     let done = std.sync.Atomic.new(0u64)
     let result: Option<SceneError> = scope {
         let shown = fork { show_progress(e.frames, done, over, json) }
@@ -251,23 +251,22 @@ priv fn export_shown(e: Export, scene: str, mut fonts: Fonts, out: str, dir: str
     if result is .Some(x) { fail SceneError { message: x.message.clone() } }
 }
 
-priv fn export_guarded(e: Export, scene: str, mut fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>, over: std.sync.Atomic<bool>) -> Option<SceneError> needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } {
+priv fn export_guarded(e: Export, scene: str, mut fonts: Fonts, dir: str, out: str, done: std.sync.Atomic<u64>, over: std.sync.Semaphore) -> Option<SceneError> needs { MediaSys, std.sys.Fs, std.sys.Process, std.tasks.Tasks, GpuSys, SceneSys } {
     let wrong: Option<SceneError> = .None
     try { export_film_counting(e, scene, mut fonts, dir, out, done)? } catch {
         SceneError { message } => { wrong = .Some(SceneError { message }) }
         std.sys.IoError { path: where, .. } => { wrong = .Some(SceneError { message: "Could not write $where" }) }
     }
-    over.store(true, .Release)
+    over.release(1)
     wrong
 }
 
 /// Tells how many of `frames` are done: a line that moves in a terminal, one at each tenth in a log, and with `json` one for each percent.
-priv fn show_progress(frames: u64, done: std.sync.Atomic<u64>, over: std.sync.Atomic<bool>, json: bool) needs { std.sys.Stdio, std.sys.Clock } {
+priv fn show_progress(frames: u64, done: std.sync.Atomic<u64>, over: std.sync.Semaphore, json: bool) needs { std.sys.Stdio, std.sys.Clock } {
     let live = !json && std.sys.Stdio.is_tty(2i32)
     let began = now_ms()
     let told: u64 = 0
-    while !over.load(.Acquire) {
-        std.sys.Clock.sleep(std.time.millis(100))
+    while !over.acquire_timeout(1, std.time.millis(100)) {
         let ready = done.load(.Relaxed)
         let percent = ready * 100 / frames
         if percent == told { continue }

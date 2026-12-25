@@ -11,13 +11,13 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 env:
-  BLOOD: 0.0.22
+  BLOOD: 0.0.23
 jobs:
   macos:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Blood
         run: |
           file=blood-$BLOOD-macos-arm64.tar.gz
@@ -52,7 +52,6 @@ jobs:
           /usr/bin/time -l ./bf render "$RUNNER_TEMP/film" "$RUNNER_TEMP/out/film.mp4" 2>&1 | grep -E "real|maximum resident|error|Error" || true
           ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of compact "$RUNNER_TEMP/out/film.mp4"
       - name: Apple's encoder
-        continue-on-error: true
         run: |
           ./bf render "$RUNNER_TEMP/film" "$RUNNER_TEMP/out/apple.mp4" --encoder videotoolbox -v
           ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration:stream_tags=encoder -of compact "$RUNNER_TEMP/out/apple.mp4"
@@ -64,7 +63,7 @@ jobs:
           /usr/bin/time -l ./bf render examples/text "$RUNNER_TEMP/out/text.mp4" 2>&1 | grep -E "real|maximum resident|error|Error" || true
           exit ${failed:-0}
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos
           path: ${{ runner.temp }}/out
@@ -77,7 +76,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Blood
         shell: pwsh
         run: |
@@ -112,8 +111,27 @@ jobs:
           done
           exit ${failed:-0}
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
+
+  # As on a computer that has neither Blood nor FFmpeg.
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install
+        run: ./tools/install.ps1 -Yes -From $env:GITHUB_WORKSPACE
+      - name: A film in a new window
+        run: |
+          $env:Path = ('Machine', 'User' | ForEach-Object { [Environment]::GetEnvironmentVariable('Path', $_) }) -join ';'
+          Set-Location $env:RUNNER_TEMP
+          bf new my-film
+          bf render my-film film.mp4
+          if (!(Test-Path film.mp4)) { exit 1 }

@@ -67,7 +67,7 @@ priv fn web_preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.
     let told = review_voice(a, std.sys.Stdio.is_tty(1i32))
     // A closed output is told to the page instead of ending the preview.
     std.sys.Process.ignore_sigpipe()
-    let w = Web { home: Home { path: path.clone(), ffmpeg: ffmpeg.clone(), folders: font_folders() }, program: std.sys.Process.self_path() ?? "", port, options, listener: move listener, media: Media.for_scene(media_of(path), ffmpeg, compiling(a, true)), board: std.sync.Mutex.new(move board), hands: std.sync.Semaphore.new(hands), key, told, notes: std.sync.Mutex.new<Vec<WebSaid>>([]), unsaid: std.sync.Semaphore.new(0), seen: std.sync.Mutex.new<Vec<WebSeen>>([]), helpers: std.sync.Semaphore.new(1), pen: std.sync.Mutex.new(0u64) }
+    let w = Web { home: Home { path: path.clone(), ffmpeg: ffmpeg.clone(), folders: font_folders(), kept: font_list_file() }, program: std.sys.Process.self_path() ?? "", port, options, listener: move listener, media: Media.for_scene(media_of(path), ffmpeg, compiling(a, true)), board: std.sync.Mutex.new(move board), hands: std.sync.Semaphore.new(hands), key, told, notes: std.sync.Mutex.new<Vec<WebSaid>>([]), unsaid: std.sync.Semaphore.new(0), seen: std.sync.Mutex.new<Vec<WebSeen>>([]), helpers: std.sync.Semaphore.new(1), pen: std.sync.Mutex.new(0u64) }
     let address = "http://127.0.0.1:$port/"
     // With --json the output is for comments alone.
     let hello = "$address\nCtrl+C stops the preview."
@@ -133,7 +133,7 @@ priv fn mistake_json(m: Mistake, scene: str) -> str {
 }
 
 /// A kit that opens the scene's folder when it is first used: most workers never draw.
-priv fn blank_kit(h: Home) -> Kit { Kit { fonts: Fonts { list: [], folders: h.folders.clone() }, clips: Clips.shared(), seen: [stamp_of_nothing()], trouble: "" } }
+priv fn blank_kit(h: Home) -> Kit { Kit { fonts: Fonts { list: [], folders: h.folders.clone(), kept: h.kept.clone() }, clips: Clips.shared(), seen: [stamp_of_nothing()], trouble: "" } }
 
 priv fn stamp_of_nothing() -> Stamp { Stamp { modified: 0i64, len: std.u64.MAX, id: 0 } }
 

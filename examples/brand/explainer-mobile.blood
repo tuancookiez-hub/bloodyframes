@@ -24,7 +24,7 @@ fn tall() -> explainer.Layout {
         },
         end: explainer.Ending {
             lines: ["BLOODY", "FRAMES"], high: 172.0, top: 300.0, leading: 196.0,
-            notes: [("videos from code.", 700.0, brand.TEXT), ("fframes, rewritten in Blood", 748.0, brand.TEXT), ("and improved.", 792.0, brand.TEXT), ("early work. Windows first.", 852.0, brand.QUIET)],
+            notes: [("videos from code.", 700.0, brand.TEXT), ("written in Blood,", 748.0, brand.TEXT), ("light on your computer.", 792.0, brand.TEXT), ("early work. Windows first.", 852.0, brand.QUIET)],
         },
     }
 }

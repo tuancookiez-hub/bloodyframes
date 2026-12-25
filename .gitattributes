@@ -1,1 +1,10 @@
 * text=auto eol=lf
+# Not counted as this project's code: what the scripts in tools/ and examples/brand/fonts/ write, and headers by others.
+gpu/*_ptx.h linguist-generated
+gpu/gpu_spirv.h linguist-generated
+scene/kit_text.blood linguist-generated
+web/page.blood linguist-generated
+shader/soft_text.blood linguist-generated
+examples/brand/anton.blood linguist-generated
+gpu/nvEncodeAPI.h linguist-vendored
+gpu/dynlink_*.h linguist-vendored

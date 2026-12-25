@@ -10,8 +10,11 @@ pub shareable extern service SceneSys {
     priv fn answer(id: u64, ok: i32, text: [u8]) -> i32 = "bf_run_answer";
     priv fn text(id: u64, files: i32, mut out: [u8]) -> u64 = "bf_run_text";
     priv fn made(kind: i32, spec: [u8], mut out: [u8], w: u32, h: u32) -> i32 = "bf_made_draw";
+    priv fn made_show(kind: i32, spec: [u8], gpu: u64, w: u32, h: u32) -> i32 = "bf_made_show";
     priv fn made_text(mut out: [u8]) -> u64 = "bf_made_text";
     priv fn made_there() -> i32 = "bf_made_there";
+    priv fn made_start() = "bf_made_start";
+    priv fn made_known(key: u64, skia: i32) -> i32 = "bf_made_known";
     priv fn made_limit(threads: u32) = "bf_made_limit";
     priv fn made_take(key: u64) -> u64 = "bf_made_take";
     priv fn made_give(at: u64) = "bf_made_give";

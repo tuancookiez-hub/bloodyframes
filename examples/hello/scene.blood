@@ -16,8 +16,8 @@ pub fn draw(f: bf.Frame) -> bf.Svg {
     <rect width="1920" height="1080" fill="$ground"/>
     <rect x="200" y="420" width="200" height="200" rx="24" fill="#e11d48" transform="$place"/>
     ${[dot(f, n) for n in 0..5]}
-    <text x="99" y="300" font-family="DM Sans" font-size="150" fill="#000">Hello bloodyframes</text>
-    <text x="100" y="400" font-family="DM Sans" font-size="60" fill="#3b5563">Frame ${f.index}, second ${bf.fixed(f.seconds, 2)}</text>
+    <text x="99" y="300" font-family="Segoe UI, sans-serif" font-size="150" fill="#000">Hello bloodyframes</text>
+    <text x="100" y="400" font-family="Segoe UI, sans-serif" font-size="60" fill="#3b5563">Frame ${f.index}, second ${bf.fixed(f.seconds, 2)}</text>
     """
 }
 

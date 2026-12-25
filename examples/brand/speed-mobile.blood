@@ -12,6 +12,6 @@ fn tall() -> speed.Chart {
             speed.Group { words: "processor time, all cores", y: 144.0, scale: 330.0 / numbers.WORK.hyper, use: numbers.WORK, unit: "s" },
             speed.Group { words: "most memory", y: 404.0, scale: 330.0 / numbers.MEMORY.hyper, use: numbers.MEMORY, unit: "GB" },
         ],
-        notes: [("the same film of 28 s, made on the", 644.0), ("graphics card. each program was held", 680.0), ("to a quarter of the processor.", 716.0), ("middle of three runs.", 752.0)],
+        notes: [("the same film of 28 s, made on the", 644.0), ("graphics card. each program was held", 680.0), ("to a quarter of the processor.", 716.0), ("middle of three to five runs.", 752.0)],
     }
 }

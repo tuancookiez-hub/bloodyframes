@@ -2,15 +2,15 @@
 
 **Your user wants a video:** read [skills/bloodyframes/SKILL.md](skills/bloodyframes/SKILL.md) and follow it. The short version:
 
-1. Is there a `bf.exe` (Windows) or `bf` (Linux) here? If not, build it as [Install](README.md#install) says. Ask before you install programs.
-2. `./bf.exe new ../films/my-film` makes a small film that runs. Keep films outside this folder: `blood build` compiles every
+1. Does `bf help` answer, or is there a `bf.exe` (Windows) or `bf` (macOS, Linux) here? If not, build it as [Install](README.md#install) says. Ask before you install programs.
+2. `bf new ../films/my-film` makes a small film that runs. Keep films outside this folder: `blood build` compiles every
    `.blood` file in it. Write the scene in `../films/my-film/scene.blood`, with
    [the reference](skills/bloodyframes/references/api.md) open. Do not guess names.
-3. Look at what you made: `./bf.exe strip ../films/my-film --out ../films/sheet.png`, then open the picture. `./bf.exe inspect ../films/my-film` finds mistakes.
+3. Look at what you made: `bf strip ../films/my-film --out ../films/sheet.png`, then open the picture. `bf inspect ../films/my-film` finds mistakes.
 4. Go through "Before calling it done" in the skill. This list does not replace it.
-5. `./bf.exe render ../films/my-film ../films/my-film.mp4`, and tell your user where the file is.
+5. `bf render ../films/my-film ../films/my-film.mp4`, and tell your user where the file is.
 
-`./bf.exe help` lists all commands. All of them but `preview` and `bench` answer in one line of JSON with `--json`, and a mistake is
+`bf help` lists all commands. All of them but `preview` and `bench` answer in one line of JSON with `--json`, and a mistake is
 `{"error", "file", "line"}` there. No server is needed.
 `preview --json` prints what your user writes on the film, [one line for each comment](skills/bloodyframes/SKILL.md#comments-from-the-preview).
 
@@ -18,19 +18,20 @@
 
 # Working on the program
 
-`bf` turns a scene, written in Blood, into a film. The engine is Blood too, with C for the graphics card, OpenGL and the preview window.
-It is [fframes](https://github.com/dmtrKovalenko/fframes), rewritten in Blood and improved. [PARITY.md](PARITY.md) compares the two.
+`bf` turns a scene, written in Blood, into a film. The engine is Blood too, with C for the graphics card, OpenGL, the preview window, starting FFmpeg and loading scenes.
+[PARITY.md](PARITY.md) compares it with [fframes](https://github.com/dmtrKovalenko/fframes), whose design it follows.
 
 ## Commands
 
 ```sh
+blood pkg fetch          # the packages it uses: once, and after package.lock has changed
 blood check              # names and types, in seconds: after every edit
 blood test               # all tests, a minute or two
 blood test 'NAME'        # one of them
 blood build -o bf.exe    # the program (-o bf on Linux)
 ```
 
-They need the Blood version in `package.lock` on the PATH, with Clang and, on Windows, the Visual Studio Build Tools ([Install](README.md#install)).
+They need the Blood version that `package.blood` names on the PATH, with Clang and, on Windows, the Visual Studio Build Tools ([Install](README.md#install)).
 
 After changing one of these, run its script and commit what it writes:
 
@@ -50,8 +51,9 @@ Never edit the written files by hand.
 3. `Painter.flush` draws them on the processor, `gpu/gpu.blood` on the graphics card. The kernels there are written once and built twice:
    `gpu/gpu_cuda.c` runs them on NVIDIA's cards, `gpu/gpu_vulkan.c` on all others.
 4. What is not SVG comes in as a picture. Clips are decoded on an NVIDIA card (`gpu/gpu_decode.c`, `media/card_clips.blood`) or by an FFmpeg
-   (`media/clips.blood`). `shader/shade.c` and `three/three.c` draw with OpenGL. Without it, `shader/soft*.blood` turn a shader into C for the
-   processor and `three/soft*.blood` draw the triangles. Lottie becomes SVG.
+   (`media/clips.blood`). `shader/shade.c` and `three/three.c` draw with OpenGL, on the one thread that `opengl/gl.c` has for it, and on an NVIDIA
+   card what they draw stays there. Without OpenGL, `shader/soft*.blood` turn a shader into C for the processor and `three/soft*.blood` draw the
+   triangles. Lottie becomes SVG.
 5. `export/export.blood` lets several workers draw and feeds one encoder in order. That is `gpu/gpu_encode.c` when an NVIDIA card can encode:
    frames then stay on it, and `export/mp4.blood` writes what comes out. Otherwise it is an FFmpeg, and `export/encoders.blood` knows how it
    reaches the encoders of other cards. `export/quality.blood` decides how good and how large a film becomes, and `export/trial.blood` lets

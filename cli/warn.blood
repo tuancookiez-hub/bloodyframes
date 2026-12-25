@@ -19,6 +19,8 @@ priv fn film_warnings(r: Reel, mut fonts: Fonts, m: Media, path: str, before: Ve
         // Whoever draws the film tells what stops it.
         let doc: Option<str> = try scene_markup(r.id, f, mut fonts, m)
         let .Some(d) = doc else { continue }
+        // It takes a moment to open.
+        if d.contains("bf-shader:") || d.contains("bf-3d:") || d.contains(BELOW) { SceneSys.made_start() }
         let tree: Option<Tree> = try Tree.of_frame(d)
         let .Some(t) = tree else { continue }
         check_values(t, d, m.dir, f, mut list)

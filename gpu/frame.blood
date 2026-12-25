@@ -5,8 +5,8 @@ namespace bloodyframes
 priv struct CardSide {
     /// Film frames may come as they were decoded.
     used: bool,
-    /// The worker's number on a card that decodes clips itself, or 0.
-    clips: u64,
+    /// The worker's number on the card, if clips and other pictures can stay there. Otherwise 0.
+    worker: u64,
     pictures: Vec<i32>,
     tables: Vec<i32>,
     tiles: Vec<i32>,
@@ -30,7 +30,7 @@ priv const CARD_KEEP: u64 = 64 << 20
 /// Bytes of sheets that may wait for one drawing. More are drawn in several.
 priv const CARD_ROOM: u64 = 128 << 20
 
-priv fn card_side() -> CardSide { CardSide { used: false, clips: 0, pictures: [], tables: [], tiles: [], kept: [], clock: 0, first: 1, bins: [] } }
+priv fn card_side() -> CardSide { CardSide { used: false, worker: 0, pictures: [], tables: [], tiles: [], kept: [], clock: 0, first: 1, bins: [] } }
 
 /// Forgets the numbers of a frame that is over.
 priv fn card_next(mut c: CardSide) {

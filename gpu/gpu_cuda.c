@@ -28,6 +28,7 @@ static void *ctx;
 static int(CALL *release)(int);
 static size_t total;
 static struct { const char *ptx; void *module; } modules[8];
+static volatile uint32_t life;
 
 static int start(int asked) {
     void *lib = gpu_library(DRIVER);
@@ -46,6 +47,7 @@ static int start(int asked) {
 static int enter(void) { return cuCtxSetCurrent(ctx); }
 // The context alone takes a few hundred MB of the card.
 static void stop(void) {
+    life++;
     cuCtxSetCurrent(NULL);
     if (release) release(0);
     memset(modules, 0, sizeof modules);
@@ -97,5 +99,43 @@ static int stream_wait(void *stream) { return cuStreamSynchronize(stream); }
 static void *context(void) { return ctx; }
 
 const Maker gpu_cuda = {"cuda", start, enter, brand, size, kernel, take, give, host, host_give, seen, stream_open, stream_close, up, down, clear, run, stream_wait, context, stop};
+
+// Pictures that OpenGL drew. `from` and `to` as in CUDA_MEMCPY2D, where 2 is memory of the card and 3 an array on it.
+typedef struct { size_t x, y; int kind; const void *host; Dev at; void *array; size_t pitch; } Side;
+typedef struct { Side from, to; size_t wide, high; } Copy;
+#define SHARED(X) \
+    X(cuGraphicsGLRegisterImage, (void **, unsigned, unsigned, unsigned)) X(cuGraphicsUnregisterResource, (void *)) \
+    X(cuGraphicsMapResources, (unsigned, void **, void *)) X(cuGraphicsUnmapResources, (unsigned, void **, void *)) \
+    X(cuGraphicsSubResourceGetMappedArray, (void **, void *, unsigned, unsigned)) X(cuMemcpy2DAsync_v2, (const Copy *, void *))
+SHARED(DECL)
+static volatile int shares; // 0 not looked yet, -1 no
+
+int gpu_shares(void) {
+    if (!shares && gpu_context()) {
+        void *lib = gpu_library(DRIVER);
+        int all = lib != NULL;
+#define LOOK(n, a) if (all && !(n = (int(CALL *) a)gpu_symbol(lib, #n))) all = 0;
+        SHARED(LOOK)
+        shares = all ? 1 : -1;
+    }
+    return shares > 0 && gpu_context();
+}
+void *gpu_share(unsigned buffer) {
+    void *shared;
+    // A renderbuffer, only to be read.
+    if (!gpu_shares() || cuGraphicsGLRegisterImage(&shared, buffer, 0x8D41, 1)) { shares = -1; return NULL; }
+    return shared;
+}
+uint32_t gpu_life(void) { return life; }
+void gpu_unshare(void *shared, uint32_t since) { if (since == life && gpu_context()) cuGraphicsUnregisterResource(shared); }
+int32_t gpu_show_shared(uint64_t gpu, void *shared, uint32_t w, uint32_t h) {
+    Gpu *g = gpu_of(gpu);
+    Copy c = {{.kind = 3}, {.kind = 2, .pitch = (size_t)w * 4}, (size_t)w * 4, h};
+    int32_t number = g ? gpu_shown(g, w, h, &c.to.at) : -1;
+    // What OpenGL still has to do for it comes before all that the stream gets from here on.
+    if (number < 0 || cuGraphicsMapResources(1, &shared, gpu_stream(g))) return -1;
+    int bad = cuGraphicsSubResourceGetMappedArray(&c.from.array, shared, 0, 0) || cuMemcpy2DAsync_v2(&c, gpu_stream(g));
+    return cuGraphicsUnmapResources(1, &shared, gpu_stream(g)) || bad ? -1 : number;
+}
 
 int gpu_write(Dev to, const void *from, size_t n) { return cuMemcpyHtoD_v2(to, from, n); }

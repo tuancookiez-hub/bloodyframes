@@ -96,4 +96,14 @@ Dev gpu_shown_at(Gpu *g, int32_t number, uint32_t *w, uint32_t *h);
 // The stream of a worker.
 void *gpu_stream(Gpu *g);
 
+// For pictures drawn with OpenGL, on a thread whose context is current. Whether they can stay on the card, which only CUDA does so far.
+int gpu_shares(void);
+// Lets the card read the renderbuffer `buffer`. NULL when OpenGL draws on another card.
+void *gpu_share(unsigned buffer);
+// How often the card was given back. What was shared before that is gone. `life` is what this gave when it was shared.
+uint32_t gpu_life(void);
+void gpu_unshare(void *shared, uint32_t life);
+// Copies it into the frame that worker `gpu` draws. Gives the number of the picture, or -1.
+int32_t gpu_show_shared(uint64_t gpu, void *shared, uint32_t w, uint32_t h);
+
 #endif

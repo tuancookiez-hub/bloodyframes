@@ -8,6 +8,8 @@ pub struct Fonts {
     /// How many of `list` came with the scene. They win over system fonts of the same name.
     priv own: u64 = 0,
     priv folders: Vec<str> = [],
+    /// The file that keeps what was found in them. Empty: none does.
+    priv kept: str = "",
     priv files: Vec<FontFile> = [],
     /// Which of `files` go by a name.
     priv known: Map<str, Vec<u64>> = Map.new(),
@@ -88,13 +90,24 @@ priv fn font_folders() -> Vec<str> needs { std.sys.Env } {
     }
 }
 
+/// Where the list of them is kept.
+priv fn font_list_file() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let place = match std.os.target() {
+        .Windows => std.sys.Env.var("LOCALAPPDATA") ?? ""
+        .MacOs => if home == "" { "" } else { "$home/Library/Caches" }
+        _ => std.sys.Env.var("XDG_CACHE_HOME") ?? if home == "" { "" } else { "$home/.cache" }
+    }
+    if place == "" { "" } else { "$place/bloodyframes/fonts.json" }
+}
+
 /// Every font in `dir` (which may be missing). System fonts follow with `prepare`; one is opened here
 /// only when the scene brings none.
-pub fn Fonts.load(dir: str) -> Fonts needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, FontError } { load_fonts(dir, font_folders())? }
+pub fn Fonts.load(dir: str) -> Fonts needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, FontError } { load_fonts(dir, font_folders(), font_list_file())? }
 
 /// The same with the system's font folders already known, for workers, which cannot ask for them.
-priv fn load_fonts(dir: str, folders: Vec<str>) -> Fonts needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
-    let f = Fonts { list: [], folders: folders.clone() }
+priv fn load_fonts(dir: str, folders: Vec<str>, kept: str = "") -> Fonts needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    let f = Fonts { list: [], folders: folders.clone(), kept: kept.clone() }
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for e in entries {
@@ -161,13 +174,14 @@ priv fn family_names(list: str) -> Vec<str> {
 }
 
 /// Notes the fonts in `dir` and the folders inside it, without loading them.
-priv fn search_folder(mut f: Fonts, dir: str, depth: u64) needs { std.sys.Fs } {
+priv fn search_folder(mut f: Fonts, dir: str, depth: u64, mut seen: Vec<FolderSeen>) needs { std.sys.Fs } {
+    seen.push(folder_seen(dir))
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for e in entries {
         let path = "$dir/${e.name}"
         if is_font_file(e.name) { note_file(mut f, path) catch { std.sys.IoError { .. } => {} } }
-        else if e.kind is .Dir && depth < 6 { search_folder(mut f, path, depth + 1) }
+        else if e.kind is .Dir && depth < 6 { search_folder(mut f, path, depth + 1, mut seen) }
     }
 }
 
@@ -193,13 +207,17 @@ priv fn note_file(mut f: Fonts, path: str) needs { std.sys.Fs } fails { std.sys.
         let fvar = file_table(fd, tables.view_of(), "fvar")?
         let facts = face_facts(name.view_of(), os2.view_of(), head.view_of(), [], fvar.view_of())
         for tag in ["COLR", "sbix", "CBDT", "SVG "] { if find_table(tables.view_of(), 0, tag).1 > 0 { facts.colored = true } }
-        for n in facts.names {
-            let same = f.known.lookup(n) ?? []
-            same.push(f.files.len())
-            f.known.insert(n.clone(), same)
-        }
-        f.files.push(FontFile { path: path.clone(), face: i, facts })
+        add_face(mut f, path, i, facts)
     }
+}
+
+priv fn add_face(mut f: Fonts, path: str, face: u64, facts: FaceFacts) {
+    for n in facts.names {
+        let same = f.known.lookup(n) ?? []
+        same.push(f.files.len())
+        f.known.insert(n.clone(), same)
+    }
+    f.files.push(FontFile { path: path.clone(), face, facts: facts.clone() })
 }
 
 /// The table list of one face, as if it were at the start of the file.
@@ -276,7 +294,11 @@ priv fn file_has(file: FontFile, cp: u64) -> bool needs { std.sys.Fs } fails { s
 priv fn search_system(mut f: Fonts) needs { std.sys.Fs } {
     if f.searched { return }
     f.searched = true
-    for dir in f.folders.clone() { search_folder(mut f, dir, 0) }
+    if f.kept != "" && read_font_list(mut f) { return }
+    let seen: Vec<FolderSeen> = []
+    for dir in f.folders.clone() { search_folder(mut f, dir, 0, mut seen) }
+    // Next time it is searched again, that is all.
+    if f.kept != "" { write_font_list(f, seen) catch { std.sys.IoError { .. } => {} } }
 }
 
 priv fn has_family(f: Fonts, name: str, count: u64) -> bool {

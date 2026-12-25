@@ -1,0 +1,39 @@
+/// The system's fonts as they were last found. Reading the names out of hundreds of files takes a tenth of a second, and they seldom
+/// change.
+namespace bloodyframes
+
+@derive(std.Json)
+priv struct FontList { form: u64, roots: Vec<str>, folders: Vec<FolderSeen>, files: Vec<FileSeen> }
+
+/// `changed` is when something was last added to the folder or taken from it. Empty: it is not there.
+@derive(std.Json, Eq)
+priv struct FolderSeen { path: str, changed: str }
+
+@derive(std.Json)
+priv struct FileSeen { path: str, face: u64, facts: FaceFacts }
+
+/// To be raised when `face_facts` finds something else than before.
+priv const FONT_LIST: u64 = 1
+
+priv fn folder_seen(path: str) -> FolderSeen needs { std.sys.Fs } {
+    let there: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    FolderSeen { path: path.clone(), changed: match there { .Some(s) => "${s.modified.ns}", .None => "" } }
+}
+
+/// False when there is no list, or a folder has changed since.
+priv fn read_font_list(mut f: Fonts) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(f.kept) catch { _ => { return false } }
+    let list = std.json.decode<FontList>(text) catch { _ => { return false } }
+    if list.form != FONT_LIST || list.roots != f.folders { return false }
+    for s in list.folders { if folder_seen(s.path) != s { return false } }
+    for x in list.files { add_face(mut f, x.path, x.face, x.facts) }
+    true
+}
+
+priv fn write_font_list(f: Fonts, seen: Vec<FolderSeen>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = [FileSeen { path: x.path.clone(), face: x.face, facts: x.facts.clone() } for x in f.files]
+    std.sys.Fs.make_dir_all(folder_of(f.kept))?
+    // Under another name until it is whole.
+    std.sys.write_text("${f.kept}.new", std.json.encode(FontList { form: FONT_LIST, roots: f.folders.clone(), folders: seen.clone(), files }))?
+    std.sys.Fs.rename("${f.kept}.new", f.kept)?
+}

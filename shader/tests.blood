@@ -147,3 +147,68 @@ test "a shader in Skia's form is found in the scene, though the kit has changed 
     assert shader_first_line(scene, "uniform sampler2D uBackdrop;\nhalf4 main(float2 p) {\n    return bf_below(uBackdrop, p);\n}\n") == 3
     assert shader_first_line(scene, "return bf_below(uBackdrop, p);\n") == 0
 }
+
+test "a shader and a 3D scene that stay on the card look as they do in memory" {
+    provide { MediaSys, std.sys.Host, SceneSys, GpuSys } {
+        let id = GpuSys.open(64u32, 64u32)
+        if id != 0 {
+            let m = Media.for_scene("${std.sys.temp_dir()}/bloodyframes-tests/none", "ffmpeg", compiling(Args {}, false))
+            defer m.close()
+            let clips = Clips.new()
+            defer clips.close()
+            let p = Painter.new(64, 64)?
+            let at = bf.begin(bf.Film { width: 64, height: 48 }, 0)
+            let s = bf3.Scene {}
+            let _ = s.add(bf3.Node.mesh(bf3.Geometry.plane(1.0, 0.5), bf3.Material.unlit("#f80")).at(0.2, 0.3, 0.0))
+            let source = "void mainImage(out vec4 c, in vec2 p) { vec2 q = p / iResolution.xy; c = vec4(q * 0.5, q.x * q.y, 0.5 + 0.5 * q.y); }"
+            let names = provide { OneFile } { [bf.Shader { source, transparent: true }.href(at), bf3.motion_href(at, [(s, bf3.Camera.orthographic(2.0).at(0.0, 0.0, 5.0).look_at(bf3.ZERO))], bf3.View {})] }
+            // Twice, because the second one finds everything ready.
+            for n in 0u64..4 {
+                let name = names[n % 2].clone()
+                let here = made_picture(name, m, mut clips, mut p)? ?? { assert false; continue }
+                let there = made_picture(name, m, mut clips, mut p, id)? ?? { assert false; continue }
+                assert here.number == -1i32 && here.pixels.len() == 64 * 48 * 4 && here.pixels.any { b => b != 0u8 }
+                if there.number < 0i32 { std.sys.Stdio.eprintln("NOT CHECKED: OpenGL draws on another card than the film, or this card cannot share"); assert there.pixels == here.pixels; continue }
+                let fetched = Vec.filled<u8>(64 * 48 * 4, 0u8)
+                assert there.pixels.len() == 0 && GpuSys.fetch_picture(id, there.number, mut fetched.slice_mut(0, fetched.len())) == 0i32
+                assert fetched == here.pixels
+            }
+            GpuSys.drop(id)
+            GpuSys.close(id)
+        }
+    }
+}
+
+/// The address of a shader that shows the picture `name`.
+priv fn reads(name: str, skia: bool) -> str {
+    let toy = if skia { bf.Shader { source: "uniform shader a; half4 main(float2 p) { return a.eval(p); }" }.input("a", name) } else { bf.Shader { source: "void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, p); }" }.input("iChannel0", name) }
+    let whole = provide { OneFile } { toy.href(frame_of_two(0)) }
+    whole[10..whole.len()].clone()
+}
+
+test "a picture goes to the card once, and again when the card had to let go of it" {
+    provide { MediaSys, std.sys.Host, SceneSys } {
+        if !gl_there() { std.sys.Stdio.eprintln("NOT CHECKED: there is no OpenGL 3.3"); return }
+        let m = Media.for_scene("${std.sys.temp_dir()}/bloodyframes-tests/none", "ffmpeg", compiling(Args {}, false))
+        defer m.close()
+        let clips = Clips.new()
+        defer clips.close()
+        let p = Painter.new(2, 2)?
+        // More than the card keeps.
+        for n in 0u64..70 { p.keep_picture("$n.png", Picture { width: 1, height: 1, pixels: [(n * 3).to_u8(), 7u8, 9u8, 255u8] }) }
+        let key = picture_key(mut p, 0)
+        assert SceneSys.made_known(key, 0i32) == 0i32 && SceneSys.made_known(0, 0i32) == 0i32
+        for n in [0u64, 0, 1, 0] { assert shader_layer(reads("$n.png", false), m, mut clips, mut p)?.pixels[0] == (n * 3).to_u8() }
+        // Skia wants it the other way round, so that is another one.
+        assert SceneSys.made_known(key, 0i32) == 1i32 && SceneSys.made_known(key, 1i32) == 0i32
+        assert shader_layer(reads("0.png", true), m, mut clips, mut p)?.pixels[1] == 7u8 && SceneSys.made_known(key, 1i32) == 1i32
+        // A message that only mentions a picture nobody has.
+        let out = std.bytes.Bytes.new()
+        out.push_u32_le(1u32)
+        push_picture(mut out, 1, 1, [], 12345)
+        out.push_bytes(plain_bytes(reads("0.png", false)))
+        assert shader_made(out.view_of(), "", 2, 2, m)?.is_none()
+        for n in 1u64..70 { assert shader_layer(reads("$n.png", false), m, mut clips, mut p)?.pixels[0] == (n * 3).to_u8() }
+        assert SceneSys.made_known(key, 0i32) == 0i32 && shader_layer(reads("0.png", false), m, mut clips, mut p)?.pixels[2] == 9u8
+    }
+}

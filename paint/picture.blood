@@ -10,6 +10,8 @@ pub struct Picture {
     priv smaller: Vec<Picture> = [],
     /// Set while `pixels` still are a video frame in 4:2:0. The card takes it like that.
     priv film: Option<YuvMatrix> = .None,
+    /// Its number in the frame being drawn, for a picture that only the card has.
+    priv number: i32 = -1,
     /// For the card: a number that stands for the pixels, and whether none of them lets anything through. 0: not looked at yet.
     priv key: u64 = 0,
     priv solid: bool = false,
@@ -87,7 +89,9 @@ pub fn Painter.keep_picture(mut p: Painter, name: str, move pic: Picture) {
 
 /// Adds a picture for this frame only, such as a frame of a video clip.
 pub fn Painter.lend_picture(mut p: Painter, name: str, move pic: Picture) {
+    let number = pic.number
     let at = p.album.add(move pic, true)
+    if number >= 0i32 { let _ = card_number(mut p.card.pictures, at); p.card.pictures[at] = number }
     p.album.names.insert(name.clone(), at)
 }
 

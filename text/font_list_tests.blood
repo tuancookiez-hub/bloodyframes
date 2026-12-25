@@ -1,0 +1,27 @@
+namespace bloodyframes
+
+/// The files under `at` that have a font of this name, each with its weight.
+priv fn found_in(at: str, name: str) -> Vec<str> needs { std.sys.Fs } {
+    let f = Fonts { list: [], folders: ["$at/fonts", "$at/missing"], kept: "$at/kept/fonts.json" }
+    search_system(mut f)
+    ["${f.files[i].path} ${f.files[i].facts.light}" for i in f.known.lookup(name) ?? []]
+}
+
+test "fonts are found from the list, and looked for again when a folder changes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let at = dir.path().clone()
+        std.sys.Fs.make_dir_all("$at/fonts/deep")?
+        std.sys.Fs.write("$at/fonts/deep/one.ttf", tiny_font("One", 700, "a", []))?
+        assert found_in(at, "one") == ["$at/fonts/deep/one.ttf 700"] && found_in(at, "two") == []
+        assert std.sys.Fs.exists("$at/kept/fonts.json")? && found_in(at, "one") == ["$at/fonts/deep/one.ttf 700"]
+        std.sys.Fs.write("$at/fonts/deep/two.ttf", tiny_font("Two", 400, "a", []))?
+        assert found_in(at, "two") == ["$at/fonts/deep/two.ttf 400"] && found_in(at, "one").len() == 1
+        std.sys.Fs.remove("$at/fonts/deep/one.ttf")?
+        assert found_in(at, "one") == []
+        // A broken list is no list.
+        std.sys.write_text("$at/kept/fonts.json", "{\"form\":1,")?
+        assert found_in(at, "two").len() == 1
+    }
+}

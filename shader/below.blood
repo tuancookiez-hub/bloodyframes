@@ -71,7 +71,7 @@ priv fn below_alone(mut p: Painter, from: u64, to: u64, all: Area, area: Area, m
 }
 
 /// Draws the shader that `run` shows, and makes an ordinary picture of it.
-priv fn below_draw(mut p: Painter, run: Run, under: Vec<BelowPart>, area: Area, m: Media, mut clips: Clips) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn below_draw(mut p: Painter, run: Run, under: Vec<BelowPart>, area: Area, m: Media, mut clips: Clips, bare: bool = true) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let sh = p.shades[run.at]
     let name = p.shaders[sh.from].clone()
     let numbers = below_numbers(name)
@@ -93,7 +93,7 @@ priv fn below_draw(mut p: Painter, run: Run, under: Vec<BelowPart>, area: Area, 
     let out = std.bytes.Bytes.with_capacity(far.width() * far.height() * 4 + bytes.len() + 1024)
     out.push_u32_le(inputs.len().to_u32())
     let others = [i.clone() for i in inputs if i.name != BACKDROP]
-    let sizes = push_inputs(mut out, others, m, mut clips, mut p)?
+    let sizes = push_inputs(mut out, others, m, mut clips, mut p, mode >= 2, bare)?
     // The code knows this picture by its size, so no other one may be just as large.
     let seen = far
     while (sizes.any { z => z.0 == seen.width() && z.1 == seen.height() }) { seen.x1 += 1 }
@@ -119,7 +119,7 @@ priv fn below_draw(mut p: Painter, run: Run, under: Vec<BelowPart>, area: Area, 
     let head = "$w $h $mode\nu bf_place ${below_matrix(place)}\nu bf_at ${below_matrix(at)}\nu bf_span ${numbers[0]} $high\nu bf_size ${seen.width()} ${seen.height()}"
     let whole = "$head${text[text.find("\n") ?? text.len()..text.len()]}"
     out.push_bytes(std.bytes.of_str(whole))
-    let pic = shader_made(out.view_of(), whole, w, h, m)?
+    let pic = shader_made(out.view_of(), whole, w, h, m)? ?? { below_draw(mut p, run, under, area, m, mut clips, false)?; return }
     let number = p.album.add(move pic, true)
     p.shades[run.at] = Shade { kind: .Picture, picture: number, inv: svg.Transform { a: 1.0 / kx, b: 0.0, c: 0.0, d: 1.0 / ky, e: -to.x0.to_f64() / kx, f: -to.y0.to_f64() / ky } }
 }

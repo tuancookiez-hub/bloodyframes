@@ -1,6 +1,7 @@
 /// What a font file says about itself, read from a few small tables so that big files need not be loaded to be found.
 namespace bloodyframes
 
+@derive(std.Json)
 priv struct FaceFacts {
     names: Vec<str>,
     /// The weights it can draw; both ends are equal unless it is a variable font.

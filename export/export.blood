@@ -210,7 +210,7 @@ priv fn encoder_settings(e: Export, r: Recipe) -> Vec<str> {
 priv linear struct Worker { film: Film, own: OwnFonts, clips: Clips, painter: Painter, last: str, card: u64, by_card: bool, ticket: u64 }
 
 /// Draws what is recorded, or with `fresh` false gives the frame before once more, in `out` as the encoder takes it.
-priv fn finish_frame(e: Export, r: Recipe, mut w: Worker, m: Media, fresh: bool, mut out: Vec<u8>) needs { GpuSys, MediaSys, std.sys.Process } fails { SceneError } {
+priv fn finish_frame(e: Export, r: Recipe, mut w: Worker, m: Media, fresh: bool, mut out: Vec<u8>) needs { std.sys.Fs, SceneSys, GpuSys, MediaSys, std.sys.Process } fails { SceneError } {
     let size = if planar(r) { yuv420_len(e.width, e.height) } else { e.width * e.height * 4 }
     if out.len() != size { out.clear(); out.resize_u8(size, 0u8) }
     if fresh { w.by_card = false }
@@ -231,8 +231,8 @@ priv fn finish_frame(e: Export, r: Recipe, mut w: Worker, m: Media, fresh: bool,
 }
 
 /// Lets the processor draw what is recorded.
-priv fn flush_worker(mut w: Worker, m: Media) needs { MediaSys, std.sys.Process } fails { SceneError } {
-    clips_to_memory(mut w.painter, mut w.clips, m)?
+priv fn flush_worker(mut w: Worker, m: Media) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    pictures_to_memory(mut w.painter, mut w.clips, m)?
     w.painter.flush()
 }
 
@@ -366,7 +366,7 @@ priv fn card_lane(e: Export, r: Recipe, encoder: u64, path: str, b: Belt, done: 
     try {
         let coded = match r.codec { "hevc_nvenc" => Coded.H265, "av1_nvenc" => Coded.Av1, _ => Coded.H264 }
         // AV1 hides frames that are shown later inside others, so that they leave in order.
-        let film = FilmFile.create(path, coded, if coded is .Av1 { 0 } else { GpuSys.encoder_delay(encoder).to_u64() })?
+        let film = FilmFile.create(path, coded, if coded is .Av1 { 0 } else { GpuSys.encoder_delay(encoder).to_u64() }, e.frames)?
         let good = card_frames(e, encoder, mut film, b, done) catch { std.sys.IoError { .. } => false }
         let about: Option<FilmHead> = .None
         if good {
@@ -416,7 +416,7 @@ priv fn card_frames(e: Export, encoder: u64, mut film: FilmFile, b: Belt, done: 
 
 /// Brings what is recorded into a buffer of the encoder and gives its ticket, 0 when that fails. A frame that the card
 /// cannot draw is drawn by the processor, in `yuv`.
-priv fn frame_on_card(e: Export, mut w: Worker, m: Media, encoder: u64, mut yuv: Vec<u8>) -> u64 needs { GpuSys, MediaSys, std.sys.Process } fails { SceneError } {
+priv fn frame_on_card(e: Export, mut w: Worker, m: Media, encoder: u64, mut yuv: Vec<u8>) -> u64 needs { std.sys.Fs, SceneSys, GpuSys, MediaSys, std.sys.Process } fails { SceneError } {
     if w.card != 0 {
         let ticket = gpu_to_encoder(w.card, mut w.painter, encoder) catch { _ => 0 }
         if ticket != 0 { return ticket }
@@ -683,7 +683,10 @@ priv fn export_with(e: Export, r: Recipe, scene: str, mut fonts: Fonts, dir: str
     for i in 1..problems.len() { if problems[i] != "" && problems[i] != CARD_LOST { fail SceneError { message: problems[i].clone() } } }
     if encoder != 0 { for p in problems { if p != "" { return false } } }
     if problems[0] != "" { fail SceneError { message: problems[0].clone() } }
-    if !r.whole { join_segments(Export { segment: e.frames, ..e.clone() }, r, [part], dir, out)? }
+    if r.whole { return true }
+    // Without sound the card's film is finished as it is. It may lie on another drive.
+    if encoder != 0 && e.sound == "" && " mp4 m4v ".contains(" ${ending_of(out)} ") { try { std.sys.Fs.rename(path, out)?; return true } catch { std.sys.IoError { .. } => {} } }
+    join_segments(Export { segment: e.frames, ..e.clone() }, r, [part], dir, out)?
     true
 }
 
@@ -724,7 +727,7 @@ priv fn open_worker(e: Export, scene: str, fonts: Fonts, m: Media, move clips: C
     // Without room on the card this worker draws on the processor.
     let card: u64 = if e.gpu { gpu_open(e.width, e.height) catch { _ => 0 } } else { 0 }
     painter.card.used = card != 0
-    painter.card.clips = card
+    painter.card.worker = card
     Worker { film: move film, own: move own, clips: move clips, painter: move painter, last: "", card, by_card: false, ticket: 0 }
 }
 

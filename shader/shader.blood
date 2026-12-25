@@ -2,7 +2,8 @@
 namespace bloodyframes
 
 /// A shader from its address without `bf-shader:`, with pictures from `media/`, clips and other shaders. Files stay in the album of `p`.
-priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> Picture needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+/// `bare` leaves out the pixels that the card has kept.
+priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter, worker: u64 = 0, bare: bool = true) -> Picture needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let bytes = plain_bytes(spec)
     let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
     let size = text[0..text.find("\n") ?? 0].clone().split(" ")
@@ -11,15 +12,18 @@ priv fn shader_layer(spec: str, m: Media, mut clips: Clips, mut p: Painter) -> P
     let inputs = shader_inputs(text)
     let out = std.bytes.Bytes.with_capacity(bytes.len() + 64)
     out.push_u32_le(inputs.len().to_u32())
-    let _ = push_inputs(mut out, inputs, m, mut clips, mut p)?
+    let _ = push_inputs(mut out, inputs, m, mut clips, mut p, size[2] == "2", bare)?
     out.push_bytes(bytes)
-    shader_made(out.view_of(), text, w, h, m)?
+    shader_made(out.view_of(), text, w, h, m, worker)? ?? shader_layer(spec, m, mut clips, mut p, worker, false)?
 }
 
-/// Draws the message described in shade_job.h. `text` is the last part of it.
-priv fn shader_made(spec: [u8], text: str, w: u64, h: u64, m: Media) -> Picture needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+/// Draws the message described in shade_job.h. `text` is the last part of it. Nothing when the card has just let go of a picture that the
+/// message only mentions.
+priv fn shader_made(spec: [u8], text: str, w: u64, h: u64, m: Media, worker: u64 = 0) -> Option<Picture> needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     try {
-        if gl_there() { made_by(0i32, spec, w, h)? } else { shader_soft(spec, w, h, m)? }
+        if !gl_there() { return .Some(shader_soft(spec, w, h, m)?) }
+        let (state, pic) = drawn_by(0i32, spec, w, h, worker)
+        if state == 2i32 { .None } else if state != 0i32 { fail made_wrong() } else { .Some(pic) }
     } catch { SceneError { message } => { fail SceneError { message: shader_told(message, text, folder_of(m.dir)) } } }
 }
 
@@ -41,21 +45,25 @@ priv fn shader_inputs(text: str) -> Vec<ShaderInput> {
     out
 }
 
-/// Adds the pictures of `inputs` to a message, and gives their sizes.
-priv fn push_inputs(mut out: std.bytes.Bytes, inputs: Vec<ShaderInput>, m: Media, mut clips: Clips, mut p: Painter) -> Vec<(u64, u64)> needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+/// Adds the pictures of `inputs` to a message, and gives their sizes. `skia` is whose rules the shader follows. `bare` leaves out what the
+/// card has.
+priv fn push_inputs(mut out: std.bytes.Bytes, inputs: Vec<ShaderInput>, m: Media, mut clips: Clips, mut p: Painter, skia: bool, bare: bool) -> Vec<(u64, u64)> needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let sizes: Vec<(u64, u64)> = []
     for i in inputs {
         let pic = shader_picture(i.name, m, mut clips, mut p)?
         // One without pixels is in the album.
         let at = if pic.width > 0 && pic.pixels.len() == 0 { p.album.names.lookup(i.name) ?? NOWHERE } else { NOWHERE }
         sizes.push((pic.width, pic.height))
+        // The card keeps what comes from a file, also blurred.
+        let key = if at == NOWHERE { 0 } else { let k = picture_key(mut p, at); if i.blur > 0.0 { std.hash.wyhash("$k ${i.blur}", 0) } else { k } }
+        if bare && key != 0 && SceneSys.made_known(key, if skia { 1i32 } else { 0i32 }) != 0i32 { push_picture(mut out, pic.width, pic.height, [], key); continue }
         if i.blur > 0.0 {
             let whole = Sheet { canvas: svg.Canvas { width: pic.width, height: pic.height, pixels: if at == NOWHERE { move pic.pixels } else { p.album.list[at].pixels.clone() } }, x: 0, y: 0 }
             let soft = softened(mut p, whole, whole.area(), i.blur)
-            push_picture(mut out, pic.width, pic.height, soft.canvas.pixels)
+            push_picture(mut out, pic.width, pic.height, soft.canvas.pixels, key)
             give_back(mut p, move soft)
         } else if at == NOWHERE { push_picture(mut out, pic.width, pic.height, pic.pixels); clips.reuse(move pic.pixels) }
-        else { push_picture(mut out, pic.width, pic.height, p.album.list[at].pixels) }
+        else { push_picture(mut out, pic.width, pic.height, p.album.list[at].pixels, key) }
     }
     sizes
 }
@@ -84,8 +92,11 @@ priv fn shader_picture(name: str, m: Media, mut clips: Clips, mut p: Painter) ->
     Picture { width: p.album.list[at].width, height: p.album.list[at].height, pixels: [] }
 }
 
-priv fn push_picture(mut out: std.bytes.Bytes, w: u64, h: u64, pixels: Vec<u8>) {
+/// Without pixels it only mentions the picture `key`, which the card has.
+priv fn push_picture(mut out: std.bytes.Bytes, w: u64, h: u64, pixels: Vec<u8>, key: u64 = 0) {
     out.push_u32_le(w.to_u32())
     out.push_u32_le(h.to_u32())
+    out.push_u64_le(key)
+    out.push_u32_le(if pixels.len() > 0 { 1u32 } else { 0u32 })
     out.push_bytes(pixels)
 }

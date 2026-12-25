@@ -21,6 +21,9 @@ pub struct Font {
     priv cff: Option<CffFont>,
     /// Set when its glyphs are pictures.
     priv stickers: Option<StickerBook> = .None,
+    /// Where the lookups that swap glyphs can begin, and those that place them.
+    priv swaps: Vec<GlyphSet> = [],
+    priv places: Vec<GlyphSet> = [],
 }
 
 /// Where each table starts, or 0 when the font lacks it.
@@ -102,7 +105,8 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { FontError } {
     let long_loca = u16_at(d, at.head + 50) == 1
     let glyphs = u16_at(d, maxp + 4)
     let face = whole_file_facts(d, start)
-    Font { data: move data, face, at, units, long_loca, metrics, glyphs, map, map_format, symbols, cff }
+    let (swaps, places) = (lookup_starts(d, at.gsub, true), lookup_starts(d, at.gpos, false))
+    Font { data: move data, face, at, units, long_loca, metrics, glyphs, map, map_format, symbols, cff, swaps, places }
 }
 
 /// The glyph for a character, or 0 when the font has none.

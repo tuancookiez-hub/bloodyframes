@@ -58,11 +58,16 @@ pub fn Tool.finish(move t: Tool) -> str needs { MediaSys } {
 
 pub fn Tool.abort(move t: Tool) needs { MediaSys } { let Tool { id } = move t; MediaSys.abort(id) }
 
+/// Shows a line to whoever is waiting, beside the answer of the command.
+priv fn say_line(words: str) needs { MediaSys } {
+    let b = std.bytes.of_str(words)
+    MediaSys.say(b.view_of())
+}
+
 /// With `-v`, shows what FFmpeg was told or said.
 priv fn say_loudly(words: str) needs { MediaSys } {
     if MediaSys.loud(-1i32) != 1i32 || words.trim() == "" { return }
-    let b = std.bytes.of_str(words.trim_end())
-    MediaSys.say(b.view_of())
+    say_line(words.trim_end())
 }
 
 /// The words for FFmpeg as they are. With `-v` they are shown, and it is asked to tell more than its mistakes.

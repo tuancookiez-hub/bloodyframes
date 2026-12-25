@@ -69,7 +69,7 @@ fn wide() -> Layout {
         },
         end: Ending {
             lines: ["BLOODYFRAMES"], high: 118.0, top: 250.0, leading: 0.0,
-            notes: [("videos from code.", 398.0, brand.TEXT), ("fframes, rewritten in Blood and improved.", 434.0, brand.TEXT), ("early work. Windows first. MIT licence.", 478.0, brand.QUIET)],
+            notes: [("videos from code.", 398.0, brand.TEXT), ("written in Blood, light on your computer.", 434.0, brand.TEXT), ("early work. Windows first. MIT licence.", 478.0, brand.QUIET)],
         },
     }
 }

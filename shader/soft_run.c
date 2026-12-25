@@ -221,6 +221,7 @@ static int ready(Tex *t, const Input *in, int mode, uint8_t **room) {
     uint32_t w = in->w, h = in->h;
     size_t all = (size_t)w * h;
     if (w > 65536 || h > 65536 || all > 1u << 30) return made_fail("A picture of %ux%u is too large for a shader", w, h);
+    if (!in->pixels) return made_fail("The address of a shader is damaged");
     *t = (Tex){ .pixels = (const uint *)(const void *)in->pixels, .levels = 1, .nearest = in->nearest, .repeat = in->repeat, .w = { (int)w }, .h = { (int)h } };
     if (mode != SKIA && !(*room = upended(in))) return made_fail("There is not enough memory for a picture of a shader");
     if (in->mips) {

@@ -14,10 +14,6 @@ priv const REEL_RESTS: u64 = 90
 /// What a decoder says when it has passed a frame. Anything lower: the card cannot give the frames of this file.
 priv const REEL_PASSED: i32 = -1
 
-/// A picture on the card, by its number in the frame being drawn.
-@derive(Copy)
-priv struct CardPicture { number: i32, width: u64, height: u64 }
-
 /// Which second of a clip a frame of the film shows, and how many seconds later the next one is. `sure` when that was seen, and not
 /// only assumed.
 @derive(Copy)
@@ -236,7 +232,7 @@ pub fn Clips.lose_card(mut c: Clips, file: u64) needs { MediaSys } {
 
 /// The clip `name` for frame `index` of the film, which worker `gpu` draws on the card. Nothing for other pictures, when FFmpeg has to
 /// read the clip, and past its end.
-pub fn Clips.on_card(c: Clips, m: Media, name: str, gpu: u64, index: u64) -> Option<CardPicture> needs { MediaSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+pub fn Clips.on_card(c: Clips, m: Media, name: str, gpu: u64, index: u64) -> Option<Picture> needs { MediaSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     if gpu == 0 || !(c.mode is .Asks) { return .None }
     let .Some(want) = clip_name(name) else { return .None }
     while true {
@@ -249,7 +245,7 @@ pub fn Clips.on_card(c: Clips, m: Media, name: str, gpu: u64, index: u64) -> Opt
                 m.pool.with { mut all => all.card_done(a, number == REEL_PASSED); if number < REEL_PASSED { all.lose_card(a.file) } }
                 if number >= 0i32 {
                     if m.card_seen.load(.Relaxed) < index + 1 { m.card_seen.store(index + 1, .Relaxed) }
-                    return .Some(CardPicture { number, width: a.width, height: a.height })
+                    return .Some(Picture { width: a.width, height: a.height, pixels: [], solid: true, number })
                 }
                 // When it was passed there is another decoder to ask, in the end one that begins just there.
             }
@@ -283,14 +279,6 @@ priv fn card_reads(m: Media, want: ClipName) -> bool {
     }
 }
 
-/// Adds a picture for this frame that only the card has.
-priv fn lend_card_picture(mut p: Painter, name: str, c: CardPicture) {
-    p.lend_picture(name, Picture { width: c.width, height: c.height, pixels: [], solid: true })
-    let at = p.album.list.len() - 1
-    let _ = card_number(mut p.card.pictures, at)
-    p.card.pictures[at] = c.number
-}
-
 priv fn only_on_card(pic: Picture) -> bool { pic.pixels.len() == 0 && pic.width > 0 }
 
 /// Brings what only the card has into memory, for a layer that the processor draws.
@@ -305,11 +293,12 @@ priv fn card_to_memory(id: u64, mut p: Painter) needs { GpuSys } fails { GpuErro
     }
 }
 
-/// Reads what only the card had with FFmpeg, because the processor has to draw this frame after all.
-priv fn clips_to_memory(mut p: Painter, mut clips: Clips, m: Media) needs { MediaSys, std.sys.Process } fails { SceneError } {
+/// Makes in memory what only the card had, because the processor has to draw this frame after all.
+priv fn pictures_to_memory(mut p: Painter, mut clips: Clips, m: Media) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let missing: Vec<(str, u64)> = []
     p.album.names.for_each { k, v => if only_on_card(p.album.list[v]) { missing.push((k.clone(), v)) } }
     for (name, at) in missing {
+        if made_picture(name, m, mut clips, mut p)? is .Some(pic) { p.album.list[at].pixels = move pic.pixels; continue }
         if clips.picture(m, name, true)? is .Some(f) {
             p.album.list[at].film = f.film
             p.album.list[at].pixels = move f.pixels

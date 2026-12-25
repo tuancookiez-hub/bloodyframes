@@ -37,7 +37,7 @@ priv fn preview(a: Args) needs { MediaSys, std.sys.Fs, std.sys.Env, std.sys.Stdi
         _ => { fail SceneError { message: "The preview window did not open" } }
     }
     let start = if a.words.len() > 1 { a.words[1].clone() } else { a.get("at", "") }
-    let home = Home { path: path.clone(), ffmpeg: reading_ffmpeg(a), folders: font_folders(), voice: review_voice(a, std.sys.Stdio.is_tty(1i32) || PreviewSys.terminal() == 1i32) }
+    let home = Home { path: path.clone(), ffmpeg: reading_ffmpeg(a), folders: font_folders(), kept: font_list_file(), voice: review_voice(a, std.sys.Stdio.is_tty(1i32) || PreviewSys.terminal() == 1i32) }
     let wanted = std.sync.Channel.unbounded<Mix>()
     // One for all workers, so every file is examined once.
     let media = Media.for_scene(media_of(path), home.ffmpeg, compiling(a, true))
@@ -95,7 +95,7 @@ priv const REST_MS: u32 = 120
 priv const LOOK_SHARE: f64 = 25.0
 
 /// What does not change while the window is open.
-priv struct Home { path: str, ffmpeg: str, folders: Vec<str>, voice: Voice = Voice { json: true, color: false, folder: "" } }
+priv struct Home { path: str, ffmpeg: str, folders: Vec<str>, kept: str, voice: Voice = Voice { json: true, color: false, folder: "" } }
 
 /// What one worker draws with besides the scene: the fonts and clips of its folder.
 priv linear struct Kit { fonts: Fonts, clips: Clips, seen: Vec<Stamp>, trouble: str }
@@ -105,7 +105,7 @@ priv fn open_kit(h: Home) -> Kit needs { std.sys.Fs } {
     let seen: Vec<Stamp> = []
     stamps_in(dir, mut seen)
     let trouble = ""
-    let fonts = load_fonts(dir, h.folders) catch { _ => { trouble = "A font in $dir cannot be read"; Fonts { list: [], folders: h.folders.clone() } } }
+    let fonts = load_fonts(dir, h.folders, h.kept) catch { _ => { trouble = "A font in $dir cannot be read"; Fonts { list: [], folders: h.folders.clone(), kept: h.kept.clone() } } }
     Kit { fonts, clips: Clips.shared(), seen, trouble }
 }
 
@@ -430,7 +430,7 @@ priv fn new_painter(w: u64, h: u64) -> Painter fails { SceneError } {
 }
 
 /// Loads the scene for a drawing worker. Its mistakes come as the engine tells them.
-priv fn load_again(path: str, mut k: Kit, m: Media) -> Reel needs { SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn load_again(path: str, mut k: Kit, m: Media) -> Reel needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let id = scene_open()?
     load_reel(id, path, mut k.fonts, m) catch { SceneError { message } => { scene_close(id); fail SceneError { message } } }
 }

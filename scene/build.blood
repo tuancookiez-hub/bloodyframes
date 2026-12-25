@@ -53,7 +53,7 @@ priv const SCENE_PACKAGE: str = """
 
 /// What to load for the scene at `path`: its library and then the files that is made from, one per line. `path` can be such an
 /// answer already.
-priv fn loadable(path: str, m: Media) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn loadable(path: str, m: Media) -> str needs { MediaSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     if path.contains("\n") { return path.clone() }
     // Workers that come at the same time wait for the first one, and then find its library.
     m.building.with { mut _ => build_scene(path, m.compiling)? }
@@ -146,7 +146,7 @@ priv fn library_of(p: SceneParts, quick: bool) -> str needs { std.sys.Fs } {
     ""
 }
 
-priv fn build_scene(path: str, how: Compiling) -> str needs { std.sys.Fs, std.sys.Process } fails { SceneError } {
+priv fn build_scene(path: str, how: Compiling) -> str needs { MediaSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     let p = scene_parts(path)?
     // While a scene is being written, what it asks for comes and goes.
     let wrong = if how.preview { "" } else { unasked(how.with, option_names(p.parts)) }
@@ -208,6 +208,8 @@ pub struct Compiling {
     fps: u64 = 0,
     /// Whether somebody watches the film while it is drawn.
     preview: bool = false,
+    /// Whether to say that the scene is being compiled. The preview shows it in its window, and whoever reads JSON wants nothing else.
+    aloud: bool = false,
 }
 
 /// What a scene gets for the option `name`: `=` and its value, or nothing when it was not given. The last one counts.
@@ -222,7 +224,7 @@ pub fn Compiling.option(c: Compiling, name: str) -> str {
 priv fn compiling(a: Args, quick: bool) -> Compiling needs { std.sys.Env } {
     let with: Vec<Attr> = []
     for w in a.all("with") { with.push(attr_of(w)) }
-    let c = Compiling { quick, clang: std.sys.Env.var("BLOOD_CC") ?? "", with, fps: std.num.parse_u64(a.get("fps", "")) ?? 0, preview: a.command == "preview" }
+    let c = Compiling { quick, clang: std.sys.Env.var("BLOOD_CC") ?? "", with, fps: std.num.parse_u64(a.get("fps", "")) ?? 0, preview: a.command == "preview", aloud: a.command != "preview" && !a.has("json") }
     if !(std.os.target() is .Windows) || std.sys.Env.var("LIB").is_none() { return c }
     Compiling { env: .Some(["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != "LIB" && v.0 != "Lib" && v.0 != "lib"]), ..c }
 }
@@ -243,7 +245,7 @@ priv fn has_mistake(said: str) -> bool {
     false
 }
 
-priv fn compile_scene(p: SceneParts, how: Compiling) -> () needs { std.sys.Fs, std.sys.Process } fails { SceneError, std.sys.IoError } {
+priv fn compile_scene(p: SceneParts, how: Compiling) -> () needs { MediaSys, std.sys.Fs, std.sys.Process } fails { SceneError, std.sys.IoError } {
     if library_of(p, how.quick) != "" { return }
     lay_out(p.dir, p.parts)?
     // Under another name until it is whole, so that nobody opens half a library.
@@ -253,6 +255,7 @@ priv fn compile_scene(p: SceneParts, how: Compiling) -> () needs { std.sys.Fs, s
     if how.quick { c.args.push("--dev") }
     c.cwd = p.dir.clone()
     std.sys.timeout(mut c, 300000000000)
+    if how.aloud { say_line("Compiling the scene. The first time takes longest.") }
     let ran = run_compiler(move c, how) catch { _ => { fail SceneError { message: if p.dir.len() > 220 { "The path of the film's folder is too long to compile a scene there" } else { "A scene in Blood is compiled when it changes, and `blood` could not be run. It has to be on the PATH: https://github.com/anomalyco/blood" } } } }
     if !(ran.status is .Code { code: 0u8 }) || !(std.sys.Fs.exists("${p.dir}/$fresh") ?? false) {
         if fresh.ends_with(".dll") && p.dir.len() > 220 { fail SceneError { message: "The path of the film's folder is too long to compile a scene there" } }

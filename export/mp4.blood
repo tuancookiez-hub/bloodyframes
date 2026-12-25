@@ -1,14 +1,17 @@
-/// Encoded frames to an MP4 file without FFmpeg, which then only has to copy them. Raw H.264 and H.265 do not say when a
-/// frame is shown, and with B-frames they come in another order; here every frame has its exact time.
+/// Encoded frames to an MP4 file without FFmpeg. Raw H.264 and H.265 do not say when a frame is shown, and with B-frames they
+/// come in another order; here every frame has its exact time.
 namespace bloodyframes
 
 @derive(Copy, Eq)
 pub enum Coded { H264, H265, Av1 }
 
-/// A film being written. The frames follow each other in one block, and the tables that find them come at the end.
+/// A film being written. The frames follow each other in one block. The tables that find them stand before it, so that a browser can
+/// begin before it has all of the film. They are written last, into room that was kept for them.
 pub linear struct FilmFile {
     priv fd: std.os.Fd,
     priv coded: Coded,
+    /// Where the block with the frames begins.
+    priv block: u64,
     /// What is not in the file yet, and how much is.
     priv waiting: std.bytes.Bytes,
     priv written: u64,
@@ -23,24 +26,29 @@ pub linear struct FilmFile {
 /// What the file says about the whole film. `head` are the parameter sets as the encoder gives them.
 pub struct FilmHead { pub width: u64, pub height: u64, pub fps: u64, pub matrix: YuvMatrix, pub head: Vec<u8> }
 
-/// Where the block with the frames begins, and where its first frame.
-priv const FILM_BLOCK: u64 = 32
-priv const FILM_FRAMES: u64 = 48
+/// Where the tables begin, and what the head of a block takes that may be larger than 4 GB.
+priv const FILM_TABLES: u64 = 32
+priv const BLOCK_HEAD: u64 = 16
+/// The most that the tables take: for the whole film, and for each frame.
+priv const TABLES_ROOM: u64 = 4096
+priv const FRAME_ROOM: u64 = 24
 
-/// `delay` is how many frames later than shown a frame may come out of the encoder.
-pub fn FilmFile.create(path: str, coded: Coded, delay: u64) -> FilmFile needs { std.sys.Fs } fails { std.sys.IoError } {
+/// `delay` is how many frames later than shown a frame may come out of the encoder. `frames` is how many there will be at most.
+pub fn FilmFile.create(path: str, coded: Coded, delay: u64, frames: u64) -> FilmFile needs { std.sys.Fs } fails { std.sys.IoError } {
     let b = std.bytes.Bytes.with_capacity(1 << 20)
     let at = box_open(mut b, "ftyp")
     b.push_str("isom")
     b.push_u32_be(512u32)
     b.push_str("isomiso2avc1mp41")
     box_close(mut b, at)
+    let room = TABLES_ROOM + frames * FRAME_ROOM
+    push_room(mut b, room)
     // The length of the block follows when it is known.
     b.push_u32_be(1u32)
     b.push_str("mdat")
     b.push_u64_be(0)
     let fd = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
-    FilmFile { fd: move fd, coded, waiting: move b, written: 0, sizes: [], shifts: [], keys: [], delay }
+    FilmFile { fd: move fd, coded, block: FILM_TABLES + room, waiting: move b, written: 0, sizes: [], shifts: [], keys: [], delay }
 }
 
 /// Appends the next frame as it left the encoder. `shown` is its place in the film.
@@ -77,15 +85,18 @@ pub fn FilmFile.finish(move f: FilmFile, about: Option<FilmHead>) needs { std.sy
     let wrong: Option<std.sys.IoError> = .None
     if about is .Some(h) {
         try {
-            let end = f.written + f.waiting.len()
-            film_index(mut f, h)
             film_flush(mut f)?
+            film_index(mut f, h)
+            let room = f.block - FILM_TABLES
+            if f.waiting.len() + 8 > room { fail std.sys.io(.Invalid, "The tables of the film") }
+            push_room(mut f.waiting, room - f.waiting.len())
+            let _ = std.sys.Fs.write_at(f.fd, FILM_TABLES, f.waiting.view_of())?
             let size = std.bytes.Bytes.new()
-            size.push_u64_be(end - FILM_BLOCK)
-            let _ = std.sys.Fs.write_at(f.fd, FILM_BLOCK + 8, size.view_of())?
+            size.push_u64_be(f.written - f.block)
+            let _ = std.sys.Fs.write_at(f.fd, f.block + 8, size.view_of())?
         } catch { std.sys.IoError { path, kind } => { wrong = .Some(std.sys.io(kind, path)) } }
     }
-    let FilmFile { fd, coded: _, waiting: _, written: _, sizes: _, shifts: _, keys: _, delay: _ } = move f
+    let FilmFile { fd, coded: _, block: _, waiting: _, written: _, sizes: _, shifts: _, keys: _, delay: _ } = move f
     std.sys.Fs.close_quiet(move fd)
     if wrong is .Some(x) { fail std.sys.io(x.kind, x.path) }
 }
@@ -95,6 +106,8 @@ priv fn box_open(mut b: std.bytes.Bytes, name: str) -> u64 { let at = b.len(); b
 /// One that begins with a version and flags.
 priv fn box_full(mut b: std.bytes.Bytes, name: str, flags: u32) -> u64 { let at = box_open(mut b, name); b.push_u32_be(flags); at }
 priv fn box_close(mut b: std.bytes.Bytes, at: u64) { b.put_u32_be(at, (b.len() - at).to_u32()) }
+/// `size` bytes that nobody reads.
+priv fn push_room(mut b: std.bytes.Bytes, size: u64) { b.push_u32_be(size.to_u32()); b.push_str("free"); for _ in 8..size { b.push_byte(0u8) } }
 priv fn push_words(mut b: std.bytes.Bytes, words: Vec<u32>) { for x in words { b.push_u32_be(x) } }
 
 priv fn film_index(mut f: FilmFile, h: FilmHead) {
@@ -138,14 +151,14 @@ priv fn film_index(mut f: FilmFile, h: FilmHead) {
     at = box_full(mut f.waiting, "vmhd", 1u32)
     push_words(mut f.waiting, [0u32, 0u32])
     box_close(mut f.waiting, at)
-    let place = box_open(mut f.waiting, "dinf")
+    let data = box_open(mut f.waiting, "dinf")
     at = box_full(mut f.waiting, "dref", 0u32)
     f.waiting.push_u32_be(1u32)
     // The frames are in this file.
     let here = box_full(mut f.waiting, "url ", 1u32)
     box_close(mut f.waiting, here)
     box_close(mut f.waiting, at)
-    box_close(mut f.waiting, place)
+    box_close(mut f.waiting, data)
     let tables = box_open(mut f.waiting, "stbl")
     at = box_full(mut f.waiting, "stsd", 0u32)
     f.waiting.push_u32_be(1u32)
@@ -164,15 +177,24 @@ priv fn film_index(mut f: FilmFile, h: FilmHead) {
         for s in f.shifts { f.waiting.push_u32_be(1u32); f.waiting.push_u32_be(s * step) }
         box_close(mut f.waiting, at)
     }
+    // In pieces of a second: some players read one piece at a time.
+    let piece = std.num.min<u64>(h.fps, count)
+    let (pieces, rest) = ((count + piece - 1) / piece, count % piece)
     at = box_full(mut f.waiting, "stsc", 0u32)
-    push_words(mut f.waiting, [1u32, 1u32, count.to_u32(), 1u32])
+    push_words(mut f.waiting, if rest == 0 { [1u32, 1u32, piece.to_u32(), 1u32] } else { [2u32, 1u32, piece.to_u32(), 1u32, pieces.to_u32(), rest.to_u32(), 1u32] })
     box_close(mut f.waiting, at)
     at = box_full(mut f.waiting, "stsz", 0u32)
     push_words(mut f.waiting, [0u32, count.to_u32()])
     push_words(mut f.waiting, f.sizes)
     box_close(mut f.waiting, at)
-    at = box_full(mut f.waiting, "stco", 0u32)
-    push_words(mut f.waiting, [1u32, FILM_FRAMES.to_u32()])
+    let large = f.written > 0xFFFF_FFFF
+    at = box_full(mut f.waiting, if large { "co64" } else { "stco" }, 0u32)
+    f.waiting.push_u32_be(pieces.to_u32())
+    let place = f.block + BLOCK_HEAD
+    for i in 0..count {
+        if i % piece == 0 { if large { f.waiting.push_u64_be(place) } else { f.waiting.push_u32_be(place.to_u32()) } }
+        place += f.sizes[i].to_u64()
+    }
     box_close(mut f.waiting, at)
     for open in [tables, info, media, track, whole] { box_close(mut f.waiting, open) }
 }

@@ -73,13 +73,13 @@ priv fn record_markup(markup: str, info: SceneInfo, index: u64, fonts: Fonts, mu
 priv fn lend_pictures(tree: Tree, mut clips: Clips, m: Media, mut p: Painter, index: u64 = 0) needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
     while p.album.spare.len() > 0 { clips.reuse(p.album.spare.try_pop() ?? []) }
     let names = tree.pictures()
-    // The processor paints what is below such a shader, so there it needs the clips in its own memory.
-    let below = names.any { n => n.starts_with(BELOW) }
+    // The processor paints what is below such a shader, so there it needs all pictures in its own memory.
+    let worker = if names.any({ n => n.starts_with(BELOW) }) { 0 } else { p.card.worker }
     for name in names {
-        if made_picture(name, m, mut clips, mut p)? is .Some(pic) { p.lend_picture(name, move pic); continue }
-        if !below { if clips.on_card(m, name, p.card.clips, index)? is .Some(c) { lend_card_picture(mut p, name, c); continue } }
+        if made_picture(name, m, mut clips, mut p, worker)? is .Some(pic) { p.lend_picture(name, move pic); continue }
+        if clips.on_card(m, name, worker, index)? is .Some(pic) { p.lend_picture(name, move pic); continue }
         if clips.picture(m, name, p.card.used)? is .Some(f) { p.lend_picture(name, Picture { width: f.width, height: f.height, pixels: move f.pixels, film: f.film }) }
     }
-    if p.card.clips != 0 { rest_card(m, index) }
+    if p.card.worker != 0 { rest_card(m, index) }
     load_pictures(tree, m.dir, mut p)?
 }

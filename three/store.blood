@@ -38,15 +38,9 @@ priv fn get_str(mut p: Unpack) -> str {
 @overflow(wrap)
 priv fn key_of(s: str) -> u64 { std.hash.wyhash(s, 0x3D3D_3D3Du64) }
 
-priv fn three_words() -> str needs { SceneSys } {
-    let words = Vec.filled<u8>(4096, 0u8)
-    let n = SceneSys.made_text(mut words.slice_mut(0, 4096))
-    std.text.from_utf8_slice(words.view_of()[0..std.num.min<u64>(n, 4096)]) ?? ""
-}
-
 priv fn keep_packet(p: Packet) needs { SceneSys } fails { SceneError } {
     let none = Vec.filled<u8>(4, 0u8)
-    if SceneSys.made(1i32, p.b.view_of(), mut none.slice_mut(0, 4), 1u32, 1u32) != 0i32 { fail SceneError { message: three_words() } }
+    if SceneSys.made(1i32, p.b.view_of(), mut none.slice_mut(0, 4), 1u32, 1u32) != 0i32 { fail SceneError { message: made_words() } }
 }
 
 priv fn start_keep(key: u64, kind: u32) -> Packet {

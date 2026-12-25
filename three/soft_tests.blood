@@ -4,7 +4,7 @@ namespace bloodyframes
 /// Draws moments of a scene of the kit without tone mapping.
 priv fn soft_shown(moments: Vec<(bf3.Scene, bf3.Camera)>, w: u64, h: u64, view: bf3.View) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let address = provide { Unasked } { bf3.motion_href(bf.begin(bf.Film { width: w, height: h }, 0), moments, bf3.View { tone_mapping: .Linear, ..view }) }
-    three_drawn(address[6..address.len()].clone(), "", false, { _ => .Ok(.None) })?
+    three_drawn(address[6..address.len()].clone(), "", false, 0, { _ => .Ok(.None) })?
 }
 /// Two metres from top to bottom, seen from the front.
 priv fn soft_front() -> bf3.Camera { bf3.Camera.orthographic(2.0).at(0.0, 0.0, 5.0).look_at(bf3.ZERO) }

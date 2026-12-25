@@ -1,6 +1,7 @@
 // Draws one shader into a picture. kit/shader.blood writes the GLSL and says what every value is, shader.blood adds the
 // pictures it reads. shade_job.h describes the message with all of it.
 #include "shader/shade_job.h"
+#include "gpu/gpu.h"
 
 enum { PROGRAMS = 32 };
 
@@ -96,20 +97,77 @@ static Program *program_for(const Job *j) {
     return p;
 }
 
-static int hang(Job *j, const Slot *s, int unit, GLuint *texture) {
-    const Input *in = input_of(j, s);
-    if (!in) return 1;
+// Pictures of files stay on the card, so that a film sends each of them once. `skia` ones are as they came, the others upended. Only the
+// thread that draws changes them. Workers ask under the lock whether one is there.
+enum { PICTURES = 64, LACKS = 2 };
+static const uint64_t MOST = 512u << 20;
+typedef struct { uint64_t key, size, used, drawing; GLuint id; int skia, mips; } Kept;
+static Kept pictures[PICTURES];
+static uint64_t uses, drawings;
+
+static Kept *known(uint64_t key, int skia) {
+    for (int i = 0; key && i < PICTURES; i++) {
+        Kept *k = &pictures[i];
+        if (k->id && k->key == key && k->skia == skia) { k->used = ++uses; return k; }
+    }
+    return NULL;
+}
+int32_t bf_made_known(uint64_t key, int32_t skia) {
+    gpu_lock();
+    int there = known(key, skia) != NULL;
+    gpu_unlock();
+    return there;
+}
+// Lets go of old pictures until there is a place, but not of those that this shader reads. There are always fewer.
+static Kept *place_for(uint64_t size) {
+    for (;;) {
+        Kept *empty = NULL, *old = NULL;
+        uint64_t all = size;
+        for (int i = 0; i < PICTURES; i++) {
+            Kept *k = &pictures[i];
+            if (!k->id) { empty = k; continue; }
+            all += k->size;
+            if (k->drawing != drawings && (!old || k->used < old->used)) old = k;
+        }
+        if (empty && (all <= MOST || !old)) return empty;
+        gl.DeleteTextures(1, &old->id);
+        old->id = 0;
+    }
+}
+static int send(Job *j, const Slot *s, const Input *in, GLuint *texture) {
     GLint most = 0;
     gl.GetIntegerv(GL_MAX_TEXTURE_SIZE, &most);
     if (in->w > (uint32_t)most || in->h > (uint32_t)most) return wrong(j, j->first, "%s is %ux%u. This graphics card takes pictures up to %d", s->name, in->w, in->h, most);
     uint8_t *turned = j->mode == SKIA ? NULL : upended(in);
     if (j->mode != SKIA && !turned) return made_fail("There is not enough memory for a picture of a shader");
     gl.GenTextures(1, texture);
-    gl.ActiveTexture(GL_TEXTURE0 + (GLenum)unit);
     gl.BindTexture(GL_TEXTURE_2D, *texture);
     gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)in->w, (GLsizei)in->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, turned ? turned : in->pixels);
     free(turned);
-    if (in->mips) gl.GenerateMipmap(GL_TEXTURE_2D);
+    return in->key && gl.GetError() ? wrong(j, j->first, "the graphics card has no room for %s, which is %ux%u", s->name, in->w, in->h) : 0;
+}
+// Gives the shader the picture `s`. What is in `texture` afterwards has to be deleted. LACKS: the card does not have it any more.
+static int hang(Job *j, const Slot *s, int unit, GLuint *texture) {
+    const Input *in = input_of(j, s);
+    if (!in) return 1;
+    gl.ActiveTexture(GL_TEXTURE0 + (GLenum)unit);
+    gpu_lock();
+    Kept *k = known(in->key, j->mode == SKIA);
+    if (k) k->drawing = drawings;
+    gpu_unlock();
+    if (k) gl.BindTexture(GL_TEXTURE_2D, k->id);
+    else if (!in->pixels) return LACKS;
+    else if (send(j, s, in, texture)) return 1;
+    else if (in->key) {
+        uint64_t size = (uint64_t)in->w * in->h * 4;
+        gpu_lock();
+        k = place_for(size);
+        *k = (Kept){.key = in->key, .size = size, .used = ++uses, .drawing = drawings, .id = *texture, .skia = j->mode == SKIA};
+        gpu_unlock();
+        *texture = 0;
+    }
+    if (in->mips && !(k && k->mips)) gl.GenerateMipmap(GL_TEXTURE_2D);
+    if (k) k->mips |= in->mips;
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, in->mips ? GL_LINEAR_MIPMAP_LINEAR : in->nearest ? GL_NEAREST : GL_LINEAR);
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, in->nearest ? GL_NEAREST : GL_LINEAR);
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, in->repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
@@ -119,7 +177,8 @@ static int hang(Job *j, const Slot *s, int unit, GLuint *texture) {
     return 0;
 }
 
-static int paint(Job *j, uint8_t *out, uint32_t w, uint32_t h) {
+static int paint(Job *j, Canvas *to) {
+    uint32_t w = to->w, h = to->h;
     GLint most = 0;
     gl.GetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &most);
     if (w > (uint32_t)most || h > (uint32_t)most) return wrong(j, j->first, "a picture of %ux%u is too large. This graphics card draws up to %d", w, h, most);
@@ -140,6 +199,7 @@ static int paint(Job *j, uint8_t *out, uint32_t w, uint32_t h) {
     gl.BindVertexArray(corners);
     GLuint textures[INPUTS] = {0};
     int units = 0, bad = 0;
+    drawings++;
     for (int i = 0; i < p->n && !bad; i++) {
         const Slot *s = &p->slots[i];
         if (s->parts && s->type != GL_SAMPLER_2D) { bad = fill(j, s); if (!bad) put(s); }
@@ -157,7 +217,7 @@ static int paint(Job *j, uint8_t *out, uint32_t w, uint32_t h) {
             gl.DrawArrays(GL_TRIANGLES, 0, 3);
             gl.Flush();
         }
-        gl.ReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, out);
+        bad = gl_deliver(to, 1);
         GLenum e = gl.GetError();
         if (e) { wide = 0; bad = wrong(j, j->first, "the graphics card gave up (error %x). It may be out of memory, or the shader too slow", e); }
     }
@@ -165,20 +225,13 @@ static int paint(Job *j, uint8_t *out, uint32_t w, uint32_t h) {
     return bad;
 }
 
-int shade_draw(const uint8_t *spec, size_t n, uint8_t *out, uint32_t w, uint32_t h) {
+typedef struct { Job *job; Canvas *to; int bad; } Paint;
+static void paint_here(void *at) { Paint *p = at; p->bad = paint(p->job, p->to); }
+
+int shade_draw(const uint8_t *spec, size_t n, Canvas *to) {
     Job j = {0};
-    int bad = job_open(&j, spec, n) || !gl_begin();
-    if (!bad) { bad = paint(&j, out, w, h); gl_end(); }
+    Paint p = {&j, to, 1};
+    if (!job_open(&j, spec, n)) gl_run(paint_here, &p);
     job_close(&j);
-    if (bad) return 1;
-    // The card's first row is the lowest.
-    size_t row = (size_t)w * 4;
-    uint8_t *spare = malloc(row);
-    if (!spare) return made_fail("There is not enough memory for a shader");
-    for (uint32_t y = 0; y < h / 2; y++) {
-        uint8_t *a = out + y * row, *b = out + (h - 1 - y) * row;
-        memcpy(spare, a, row); memcpy(a, b, row); memcpy(b, spare, row);
-    }
-    free(spare);
-    return 0;
+    return p.bad;
 }

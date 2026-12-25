@@ -45,7 +45,7 @@ test "AV1 is written so that it can be read" {
         let at = dir.path().clone()
         if have_ffmpeg() && make_numbered("$at/n.ivf", "30", 40, ["-c:v", "libaom-av1", "-cpu-used", "8", "-g", "15", "-crf", "20"]) {
             let s: Vec<u8> = std.sys.Fs.read("$at/n.ivf")?
-            let film = FilmFile.create("$at/n.mp4", .Av1, 0)?
+            let film = FilmFile.create("$at/n.mp4", .Av1, 0, 40)?
             let head: Vec<u8> = []
             let from: u64 = 32
             let n: u64 = 0

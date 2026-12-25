@@ -2,12 +2,12 @@
 /// `bf-shader:`, `bf-below:`, `bf-3d:` or `bf-pixels:`; the rest of the address says what to draw.
 namespace bloodyframes
 
-/// The picture `name` stands for, or nothing when it is an ordinary file.
-priv fn made_picture(name: str, m: Media, mut clips: Clips, mut p: Painter) -> Option<Picture> needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
-    if name.starts_with("bf-shader:") { return .Some(shader_layer(name[10..name.len()].clone(), m, mut clips, mut p)?) }
+/// The picture `name` stands for, or nothing when it is an ordinary file. For `worker` it stays on the card if it can.
+priv fn made_picture(name: str, m: Media, mut clips: Clips, mut p: Painter, worker: u64 = 0) -> Option<Picture> needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
+    if name.starts_with("bf-shader:") { return .Some(shader_layer(name[10..name.len()].clone(), m, mut clips, mut p, worker)?) }
     // It is drawn when all that lies below it is known.
     if name.starts_with(BELOW) { return .Some(Picture { width: 0, height: 0, pixels: [] }) }
-    if name.starts_with("bf-3d:") { return .Some(three_film(name[6..name.len()].clone(), m, mut clips)?) }
+    if name.starts_with("bf-3d:") { return .Some(three_film(name[6..name.len()].clone(), m, mut clips, worker)?) }
     if name.starts_with("bf-pixels:") { return .Some(pixels_picture(name)?) }
     .None
 }
@@ -16,12 +16,31 @@ priv fn made_picture(name: str, m: Media, mut clips: Clips, mut p: Painter) -> O
 priv fn gl_there() -> bool needs { SceneSys } { SceneSys.made_there() != 0i32 }
 
 /// Runs the C side and gives the finished picture. `kind` is 0 for a shader and 1 for a 3D scene.
-priv fn made_by(kind: i32, spec: [u8], w: u64, h: u64) -> Picture needs { SceneSys } fails { SceneError } {
-    let pixels = Vec.filled<u8>(w * h * 4, 0u8)
-    if SceneSys.made(kind, spec, mut pixels.slice_mut(0, pixels.len()), w.to_u32(), h.to_u32()) != 0i32 {
-        let words = Vec.filled<u8>(4096, 0u8)
-        let n = SceneSys.made_text(mut words.slice_mut(0, 4096))
-        fail SceneError { message: std.text.from_utf8_slice(words.view_of()[0..std.num.min<u64>(n, 4096)]) ?? "The picture could not be drawn" }
+priv fn made_by(kind: i32, spec: [u8], w: u64, h: u64, worker: u64 = 0) -> Picture needs { SceneSys } fails { SceneError } {
+    let (state, pic) = drawn_by(kind, spec, w, h, worker)
+    if state != 0i32 { fail made_wrong() }
+    pic
+}
+
+priv fn made_wrong() -> SceneError needs { SceneSys } { let said = made_words(); SceneError { message: if said == "" { "The picture could not be drawn" } else { said } } }
+
+/// 0 and the picture. With 2 something is missing that `spec` only mentions. For anything else `made_words` tell what is wrong.
+priv fn drawn_by(kind: i32, spec: [u8], w: u64, h: u64, worker: u64) -> (i32, Picture) needs { SceneSys } {
+    let out = Picture { width: w, height: h, pixels: [] }
+    if worker != 0 {
+        let said = SceneSys.made_show(kind, spec, worker, w.to_u32(), h.to_u32())
+        if said >= 0i32 { out.number = said; return (0i32, out) }
+        // OpenGL may draw on another card than the film.
+        if said < -1i32 { return (-1i32 - said, out) }
     }
-    Picture { width: w, height: h, pixels }
+    out.pixels.resize_u8(w * h * 4, 0u8)
+    let state = SceneSys.made(kind, spec, mut out.pixels.slice_mut(0, w * h * 4), w.to_u32(), h.to_u32())
+    (state, out)
+}
+
+/// What the C side has to say.
+priv fn made_words() -> str needs { SceneSys } {
+    let words = Vec.filled<u8>(4096, 0u8)
+    let n = SceneSys.made_text(mut words.slice_mut(0, 4096))
+    std.text.from_utf8_slice(words.view_of()[0..std.num.min<u64>(n, 4096)]) ?? ""
 }

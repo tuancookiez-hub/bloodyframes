@@ -38,8 +38,8 @@ priv fn glsl_text_of(spec: [u8]) -> GlslText fails { SceneError } {
     let at: u64 = 4
     if spec.len < 4 { fail damaged }
     for _i in 0..glsl_number_at(spec, 0) {
-        if at + 8 > spec.len { fail damaged }
-        at += 8 + glsl_number_at(spec, at) * glsl_number_at(spec, at + 4) * 4
+        if at + 20 > spec.len { fail damaged }
+        at += 20 + (if glsl_number_at(spec, at + 16) == 0 { 0 } else { glsl_number_at(spec, at) * glsl_number_at(spec, at + 4) * 4 })
         if at > spec.len { fail damaged }
     }
     let text = std.text.from_utf8_slice(spec[at..spec.len]) ?? ""
