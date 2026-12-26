@@ -120,7 +120,7 @@ priv fn io_told(kind: std.sys.IoKind, path: str) -> str {
     let odd = std.os.target() is .Windows && ["<", ">", "|", "?", "*", "\""].any { c => path.contains(c) }
     let why = match kind {
         .NotFound => if odd { "a file cannot have this name here" } else { "there is no such file or folder" },
-        .Denied => "it may not be changed, or another program has it open",
+        .Denied | .NotPermitted => "it may not be changed, or another program has it open",
         .Exists => "something else is there already",
         .NotDir => "a part of that path is a file and not a folder",
         .IsDir => "that is a folder",
