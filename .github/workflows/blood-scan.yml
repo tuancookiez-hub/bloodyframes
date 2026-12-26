@@ -1,0 +1,21 @@
+# Looks for unsafe code, secrets and dependencies that can change. It only reads the files.
+name: Blood scan
+on:
+  push:
+    branches: [main, macos]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: hashgraph-online/blood-scanner@872c4889d8c635a76a62d405a00218dc2bce4620 # action-v0.6.1
+        with:
+          min_score: 75
+          fail_on_severity: high
+          agent_check: "off"

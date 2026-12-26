@@ -978,6 +978,17 @@ int three_draw(const uint8_t *spec, size_t n, Canvas *to) {
         const ThreeThing *t = three_take(key_at(key));
         if (!t) bad = 2;
         else { memcpy(to->out, t->words, 4 + (n >= 16 && t->words[0] <= words[3] ? t->words[0] : 0)); three_give(t); }
+    } else if (what == 4) {
+        // The same for all that was kept under a key.
+        const uint32_t *key = take(&in, 2);
+        const ThreeThing *t = three_take(key_at(key));
+        if (!t) bad = 2;
+        else {
+            uint32_t size = (uint32_t)(t->n * 4);
+            memcpy(to->out, &size, 4);
+            if (n >= 16 && size <= words[3]) memcpy(to->out + 4, t->words, size);
+            three_give(t);
+        }
     } else {
         Paint p = {&in, to, 1};
         gl_run(paint, &p);

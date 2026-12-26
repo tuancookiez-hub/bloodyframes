@@ -3,12 +3,12 @@
 namespace bloodyframes
 
 priv fn three_picture(spec: str, m: Media) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
-    three_drawn(spec, m.dir, gl_there(), 0, { name => .Err("A film cannot be on a 3D surface here: $name") })?
+    three_drawn(spec, m.dir, gl_there(), 0, m.solids, { name => .Err("A film cannot be on a 3D surface here: $name") })?
 }
 
 /// The same for scenes whose surfaces show films too.
 priv fn three_film(spec: str, m: Media, mut clips: Clips, worker: u64) -> Picture needs { MediaSys, SceneSys, std.sys.Fs, std.sys.Process } fails { SceneError } {
-    three_drawn(spec, m.dir, gl_there(), worker, { name => try { .Ok(clips.picture(m, name)?) } catch { SceneError { message } => .Err(message) } })?
+    three_drawn(spec, m.dir, gl_there(), worker, m.solids, { name => try { .Ok(clips.picture(m, name)?) } catch { SceneError { message } => .Err(message) } })?
 }
 
 /// Where the texture places of three.c end: models add theirs behind those of the scene.
@@ -17,6 +17,8 @@ priv struct ThreeLists {
     shapes: Vec<u64>, shape_texts: Vec<str>,
     textures: Vec<u64>, texture_texts: Vec<str>,
     looks: Vec<Vec<f64>>,
+    /// The studio of each moment that has one, in the order of `SoftMoment.studio`.
+    studios: Vec<Vec<f32>>,
     /// Models by the key of their file, and where their shapes and textures begin.
     models: Vec<(u64, u64, u64)>, model_files: Vec<str>,
 }
@@ -27,7 +29,7 @@ priv fn three_message(spec: str, dir: str, bare: bool) -> (Packet, u64, u64, Thr
     let (width, height) = (next_count(mut w)?, next_count(mut w)?)
     if width == 0 || height == 0 || width > 8192 || height > 8192 { fail SceneError { message: "A 3D picture cannot be $width x $height pixels" } }
     let out = Packet { b: [] }
-    let lists = ThreeLists { dir: dir.clone(), shapes: [], shape_texts: [], textures: [], texture_texts: [], looks: [], models: [], model_files: [] }
+    let lists = ThreeLists { dir: dir.clone(), shapes: [], shape_texts: [], textures: [], texture_texts: [], looks: [], studios: [], models: [], model_files: [] }
     put_u(mut out, 3)
     for _i in 0..3 { put_f(mut out, next_num(mut w)?) }
     if next_flag(mut w)? { for _i in 0..3 { put_f(mut out, next_num(mut w)?) } } else { for _i in 0..3 { put_f(mut out, 0.0) } }
@@ -79,9 +81,9 @@ priv fn three_message(spec: str, dir: str, bare: bool) -> (Packet, u64, u64, Thr
 }
 
 /// `lend` gives the frame of a film that a texture names. Without a `card`, the processor draws.
-priv fn three_drawn(spec: str, dir: str, card: bool, worker: u64, lend: str -> Result<Option<Footage>, str>) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
+priv fn three_drawn(spec: str, dir: str, card: bool, worker: u64, store: SoftStore, lend: str -> Result<Option<Footage>, str>) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
     let (out, width, height, lists) = three_message(spec, dir, false)?
-    if !card { return three_soft(out.b.view_of(), width, height, lists, lend)? }
+    if !card { return three_soft(out.b.view_of(), width, height, lists, store, lend)? }
     // What is missing is made and kept, and then it is tried again. More than once only when others filled the memory meanwhile.
     for _i in 0..8 {
         let (state, pic) = drawn_by(1i32, out.b.view_of(), width, height, worker)
@@ -181,10 +183,16 @@ priv fn put_moment(mut out: Packet, mut w: Words, mut lists: ThreeLists) needs {
     put_u(mut out, kind)
     if kind == 0 { for _i in 0..2 { put_f(mut out, 0.0) } } else { for _i in 0..2 { put_f(mut out, next_num(mut w)?) } }
     if kind == 1 {
-        for _i in 0..9 { put_f(mut out, next_num(mut w)?) }
+        let look: Vec<f32> = []
+        for _i in 0..9 { let v = next_num(mut w)?; put_f(mut out, v); look.push(v.to_f32()) }
         let boxes = next_count(mut w)?
         put_u(mut out, boxes)
-        for _i in 0..boxes * 8 { put_f(mut out, next_num(mut w)?) }
+        for _i in 0..boxes {
+            let b: [f32; 8] = [0.0f32; 8]
+            for k in 0u64..8 { let v = next_num(mut w)?; put_f(mut out, v); b[k] = v.to_f32() }
+            for k in [0u64, 1, 2, 3, 5, 6, 7, 4] { look.push(b[k]) }
+        }
+        lists.studios.push(look)
     }
     if kind == 2 { put_u(mut out, next_count(mut w)?) }
     let ground = next_count(mut w)?

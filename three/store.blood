@@ -1,5 +1,5 @@
 /// What three.c remembers for all workers, so that a file is read and a shape built once, and the messages it takes. A message is a
-/// list of 32-bit numbers. Its first says what to do: 1 keep something, 2 give it back, 3 draw.
+/// list of 32-bit numbers. Its first says what to do: 1 keep something, 2 give words back, 3 draw, 4 give back all of a thing.
 namespace bloodyframes
 
 priv const KEEP_MESH: u32 = 1
@@ -87,12 +87,17 @@ priv fn keep_words(key: u64, words: [u8]) needs { SceneSys } fails { SceneError 
     keep_packet(p)?
 }
 
+/// What a message asks for: the words of `keep_words`, or all bytes that were kept.
+priv const KEPT_WORDS: u64 = 2
+priv const KEPT_WHOLE: u64 = 4
+
 /// What `keep_words` was given, or nothing when nobody has kept it yet.
-priv fn kept_words(key: u64) -> Option<Vec<u8>> needs { SceneSys } {
+priv fn kept_words(key: u64) -> Option<Vec<u8>> needs { SceneSys } { kept_bytes(key, KEPT_WORDS) }
+priv fn kept_bytes(key: u64, what: u64) -> Option<Vec<u8>> needs { SceneSys } {
     let size: u64 = 1 << 16
     while true {
         let p = Packet { b: [] }
-        put_u(mut p, 2)
+        put_u(mut p, what)
         put_key(mut p, key)
         put_u(mut p, size - 4)
         let out = Vec.filled<u8>(size, 0u8)

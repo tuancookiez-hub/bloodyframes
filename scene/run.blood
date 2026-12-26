@@ -16,9 +16,8 @@ pub shareable extern service SceneSys {
     priv fn made_start() = "bf_made_start";
     priv fn made_known(key: u64, skia: i32) -> i32 = "bf_made_known";
     priv fn made_limit(threads: u32) = "bf_made_limit";
-    priv fn made_take(key: u64) -> u64 = "bf_made_take";
-    priv fn made_give(at: u64) = "bf_made_give";
-    priv fn made_soft(spec: [u8], mut out: [u8], mut words: [u8], w: u32, h: u32) -> u32 = "bf_made_soft";
+    priv fn made_most() -> u32 = "bf_made_most";
+    priv fn made_soft(spec: [u8], shapes: [u8], sheets: [u8], parts: [u64], mut out: [u8], mut words: [u8], w: u32, h: u32, hands: u32) -> u32 = "bf_made_soft";
 }
 
 /// A mistake in a scene file, in words, with the file and line it happened at.

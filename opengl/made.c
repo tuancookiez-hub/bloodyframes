@@ -17,6 +17,7 @@ int made_fail(const char *format, ...) {
 }
 uint32_t made_most;
 void bf_made_limit(uint32_t threads) { made_most = threads; }
+uint32_t bf_made_most(void) { return made_most; }
 int32_t bf_made_draw(int32_t kind, const uint8_t *spec, size_t n, uint8_t *out, size_t size, uint32_t w, uint32_t h) {
     made_words(NULL)[0] = 0;
     if (!w || !h || size / 4 / w < h) return made_fail("A picture needs a width and a height");

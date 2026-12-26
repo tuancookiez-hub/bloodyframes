@@ -1,0 +1,69 @@
+/// Textures, panoramas and studios as soft_sheet.blood makes them, kept for all workers that draw 3D without a graphics card. All that one
+/// picture needs is one set. Most films need the same set in every frame, and then all workers read the same memory.
+namespace bloodyframes
+
+/// The sheets lie one after the other: number `i` begins at `from[i]` and ends where the next one begins.
+priv struct SoftSet { keys: Vec<u64>, from: Vec<u64>, bytes: Vec<u8> }
+priv linear struct SoftKept { used: u64, size: u64, set: Shared<SoftSet> }
+/// `drawing` counts the pictures in work.
+priv linear struct SoftStore { kept: std.sync.Mutex<Vec<SoftKept>>, drawing: std.sync.Atomic<u64> }
+
+/// So many bytes are kept. After that the sets used longest ago go.
+priv const SOFT_ROOM: u64 = 1 << 26
+
+priv fn soft_store() -> SoftStore { SoftStore { kept: std.sync.Mutex.new<Vec<SoftKept>>(Vec.new_linear<SoftKept>()), drawing: std.sync.Atomic.new(0u64) } }
+priv fn soft_let_go(move k: SoftKept) { let SoftKept { used: _, size: _, set } = move k; Shared.release(move set) }
+priv fn soft_close(move s: SoftStore) {
+    let SoftStore { kept, drawing: _ } = move s
+    std.sync.Mutex.into_inner<Vec<SoftKept>>(move kept).drain_with { move k => soft_let_go(move k) }
+}
+/// Lets go of all. A worker that is drawing with a set keeps it until it is done.
+priv fn soft_forget(s: SoftStore) { s.kept.with { mut all => std.mem.replace(mut all, Vec.new_linear<SoftKept>()).drain_with { move k => soft_let_go(move k) } } }
+
+priv fn soft_place_of(keys: Vec<u64>, key: u64) -> u64 { for i in 0..keys.len() { if keys[i] == key { return i } }; NOWHERE }
+
+/// Marks number `i` as the one used last.
+priv fn soft_touch(mut all: Vec<SoftKept>, i: u64) {
+    let now: u64 = 0
+    for k in 0..all.len() { now = std.num.max<u64>(now, all[k].used) }
+    all[i].used = now + 1
+}
+/// A set with all that is wanted.
+priv fn soft_find(s: SoftStore, wanted: Vec<u64>) -> Option<Shared<SoftSet>> {
+    s.kept.with { mut all =>
+        for i in 0..all.len() {
+            let whole = all[i].set.with { set => wanted.all { key => soft_place_of(set.keys, key) != NOWHERE } }
+            if whole { soft_touch(mut all, i); return .Some(all[i].set.share()) }
+        }
+        .None
+    }
+}
+/// One sheet out of any set, for a new one.
+priv fn soft_copy(s: SoftStore, key: u64) -> Option<Vec<u8>> {
+    s.kept.with { mut all =>
+        for i in 0..all.len() {
+            let found: Option<Vec<u8>> = all[i].set.with { set => let at = soft_place_of(set.keys, key); if at == NOWHERE { .None } else { .Some(set.bytes.view_of()[set.from[at]..set.from[at + 1]].to_vec()) } }
+            if found.is_some() { return found }
+        }
+        .None
+    }
+}
+/// Keeps a set and gives it back.
+priv fn soft_keep(s: SoftStore, move set: SoftSet) -> Shared<SoftSet> {
+    let size = set.bytes.len()
+    let fresh = Shared.new<SoftSet>(move set)
+    s.kept.with { mut all =>
+        let sum = size
+        for i in 0..all.len() { sum += all[i].size }
+        while sum > SOFT_ROOM && all.len() > 0 {
+            let oldest: u64 = 0
+            for i in 1..all.len() { if all[i].used < all[oldest].used { oldest = i } }
+            let k = all.swap_remove(oldest) catch { _ => { break } }
+            sum -= k.size
+            soft_let_go(move k)
+        }
+        all.push_linear(move SoftKept { used: 0, size, set: fresh.share() })
+        soft_touch(mut all, all.len() - 1)
+    }
+    fresh
+}

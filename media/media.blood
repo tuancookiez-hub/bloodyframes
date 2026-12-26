@@ -4,16 +4,17 @@ namespace bloodyframes
 /// What has been read so far, by file name.
 priv struct Shelf { sounds: Vec<(str, Sound)>, facts: Vec<(str, str)>, rhythms: Vec<(str, Rhythm)> }
 
-pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips>, priv card_seen: std.sync.Atomic<u64>, priv building: std.sync.Mutex<u64>, priv compiling: Compiling, priv captions: std.sync.Mutex<CaptionShelf>, priv lotties: std.sync.Mutex<Vec<LottieKept>> }
+pub linear struct Media { pub dir: str, pub ffmpeg: str, priv shelf: std.sync.Mutex<Shelf>, priv films: std.sync.Mutex<Vec<(str, ClipIndex)>>, priv pool: std.sync.Mutex<Clips>, priv card_seen: std.sync.Atomic<u64>, priv building: std.sync.Mutex<u64>, priv compiling: Compiling, priv captions: std.sync.Mutex<CaptionShelf>, priv lotties: std.sync.Mutex<Vec<LottieKept>>, priv solids: SoftStore }
 
 /// `dir` is the folder the scene's files are in, `ffmpeg` the program to read them with.
 pub fn Media.open(dir: str, ffmpeg: str) -> Media { Media.for_scene(dir, ffmpeg, Compiling {}) }
 
 /// For a command that opens a scene, which is compiled as `compiling` says.
-pub fn Media.for_scene(dir: str, ffmpeg: str, compiling: Compiling) -> Media { Media { compiling: compiling.clone(), dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [], rhythms: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), card_seen: std.sync.Atomic.new(0u64), building: std.sync.Mutex.new(0u64), captions: std.sync.Mutex.new(CaptionShelf { tracks: [], places: [] }), lotties: lottie_shelf() } }
+pub fn Media.for_scene(dir: str, ffmpeg: str, compiling: Compiling) -> Media { Media { compiling: compiling.clone(), dir: dir.clone(), ffmpeg: ffmpeg.clone(), shelf: std.sync.Mutex.new(Shelf { sounds: [], facts: [], rhythms: [] }), films: std.sync.Mutex.new<Vec<(str, ClipIndex)>>([]), pool: std.sync.Mutex.new<Clips>(clip_pool()), card_seen: std.sync.Atomic.new(0u64), building: std.sync.Mutex.new(0u64), captions: std.sync.Mutex.new(CaptionShelf { tracks: [], places: [] }), lotties: lottie_shelf(), solids: soft_store() } }
 
 pub fn Media.close(move m: Media) needs { MediaSys, std.sys.Process } {
-    let Media { dir: _, ffmpeg: _, shelf, films, pool, card_seen: _, building, compiling: _, captions, lotties } = move m
+    let Media { dir: _, ffmpeg: _, shelf, films, pool, card_seen: _, building, compiling: _, captions, lotties, solids } = move m
+    soft_close(move solids)
     let _ = std.sync.Mutex.into_inner(move captions)
     std.sync.Mutex.into_inner<Vec<LottieKept>>(move lotties).drain_with { move k => lottie_let_go(move k) }
     let _ = std.sync.Mutex.into_inner(move building)
@@ -28,6 +29,7 @@ pub fn Media.forget(m: Media) needs { MediaSys, std.sys.Process } {
     m.films.with { mut f => f.clear() }
     m.captions.with { mut c => c.tracks.clear(); c.places.clear() }
     lottie_forget(m)
+    soft_forget(m.solids)
     m.pool.with { mut all => std.mem.replace(mut all, clip_pool()).close() }
 }
 

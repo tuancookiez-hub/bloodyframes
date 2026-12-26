@@ -33,7 +33,7 @@ test "every word a 3D scene can write is read again" {
         w.at += 2 * 26
         assert next_count(mut w)? == 1
         let out = Packet { b: [] }
-        let lists = ThreeLists { dir: "", shapes: [], shape_texts: [], textures: [], texture_texts: [], looks: [], models: [], model_files: [] }
+        let lists = ThreeLists { dir: "", shapes: [], shape_texts: [], textures: [], texture_texts: [], looks: [], studios: [], models: [], model_files: [] }
         put_moment(mut out, mut w, mut lists)?
         assert w.at == w.parts.len()
     }

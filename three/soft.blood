@@ -3,34 +3,50 @@
 /// pixel shows, soft_light.blood lights it with the help of soft_shadow.blood and soft_sheet.blood, and soft_after.blood finishes the picture.
 namespace bloodyframes
 
-/// A texture, panorama or studio with its smaller copies, kept under a key of its own.
-priv const KEEP_SHEET: u32 = 5
-
 /// Draws what three.c would. `spec` is the message described in store.blood. `make_missing` makes what is not kept yet.
-priv fn three_soft(spec: [u8], width: u64, height: u64, lists: ThreeLists, lend: str -> Result<Option<Footage>, str>) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
-    // What this picture uses stays in memory until it is done.
-    let held: Vec<u64> = []
-    defer soft_give(held)
-    for i in 0..lists.shapes.len() { soft_hold(mut held, lists.shapes[i], i, lists, lend)? }
-    for i in 0..lists.textures.len() {
-        let at = SceneSys.made_take(soft_sheet_key(lists.textures[i]))
-        if at != 0 { held.push(at) } else { soft_hold(mut held, lists.textures[i], lists.shapes.len() + i, lists, lend)? }
+priv fn three_soft(spec: [u8], width: u64, height: u64, lists: ThreeLists, store: SoftStore, lend: str -> Result<Option<Footage>, str>) -> Picture needs { SceneSys, std.sys.Fs } fails { SceneError } {
+    let (shapes, parts) = soft_shapes(lists, lend)?
+    let wanted = [soft_sheet_key(k) for k in lists.textures]
+    for look in lists.studios {
+        let key = key_of("studio")
+        for v in look { key = soft_sheet_key(key ^ v.to_bits().to_u64()) }
+        wanted.push(key)
+    }
+    let set = soft_find(store, wanted) ?? {
+        let fresh = SoftSet { keys: [], from: [0], bytes: [] }
+        for i in 0..wanted.len() {
+            if fresh.keys.contains(wanted[i]) { continue }
+            let sheet = soft_copy(store, wanted[i]) ?? {
+                if i < lists.textures.len() { soft_sheet_from(soft_thing(lists.textures[i], lists.shapes.len() + i, lists, lend)?.view_of()) } else { sheet_of_studio(lists.studios[i - lists.textures.len()].view_of()) }
+            }
+            fresh.keys.push(wanted[i])
+            fresh.bytes.push_bytes(sheet.view_of())
+            fresh.from.push(fresh.bytes.len())
+        }
+        soft_keep(store, move fresh)
     }
     let (pixels, words) = (Vec.filled<u8>(width * height * 4, 0u8), Vec.filled<u8>(400, 0u8))
-    let n = SceneSys.made_soft(spec, mut pixels.slice_mut(0, width * height * 4), mut words.slice_mut(0, 400), width.to_u32(), height.to_u32()).to_u64()
+    // A film has a worker for every thread. One picture alone gets half of them, so that everything else stays quick.
+    let others = store.drawing.fetch_add(1u64, .AcqRel)
+    let hands = if others > 0 { 1u32 } else { SceneSys.made_most() }
+    let n = set.with { all =>
+        for key in wanted { let at = soft_place_of(all.keys, key); parts.push(all.from[at]); parts.push(all.from[at + 1]) }
+        SceneSys.made_soft(spec, shapes.view_of(), all.bytes.view_of(), parts.view_of(), mut pixels.slice_mut(0, width * height * 4), mut words.slice_mut(0, 400), width.to_u32(), height.to_u32(), hands).to_u64()
+    }
+    let _ = store.drawing.fetch_sub(1u64, .AcqRel)
+    Shared.release(move set)
     if n > 0 { fail SceneError { message: std.text.from_utf8_slice(words.view_of()[0..n]) ?? "" } }
     Picture { width, height, pixels: move pixels }
 }
 
 /// The box around all that the message would draw, whose textures were left out.
 priv fn three_around(spec: [u8], lists: ThreeLists) -> SoftBox needs { SceneSys, std.sys.Fs } fails { SceneError } {
-    let held: Vec<u64> = []
-    defer soft_give(held)
-    for i in 0..lists.shapes.len() { soft_hold(mut held, lists.shapes[i], i, lists, { _ => .Ok(.None) })? }
-    let (box, words) = (Vec.filled<u8>(24, 0u8), Vec.filled<u8>(400, 0u8))
-    // A picture without a size is the question for the box.
-    let n = SceneSys.made_soft(spec, mut box.slice_mut(0, 24), mut words.slice_mut(0, 400), 0u32, 0u32).to_u64()
-    if n > 0 { fail SceneError { message: std.text.from_utf8_slice(words.view_of()[0..n]) ?? "" } }
+    let (shapes, parts) = soft_shapes(lists, { _ => .Ok(.None) })?
+    let p = SoftIn { b: spec, at: 4 }
+    let s = soft_read(mut p, shapes.view_of(), shapes.view_of(), parts.view_of())?
+    if soft_count(mut p)? == 0 { fail soft_damaged() }
+    let box = Vec.filled<u8>(24, 0u8)
+    soft_measure(s, soft_moment(mut p, s)?, spec, mut box.slice_mut(0, 24))
     SoftBox { low: v3(f_at(box, 0), f_at(box, 4), f_at(box, 8)), high: v3(f_at(box, 12), f_at(box, 16), f_at(box, 20)) }
 }
 /// Writes it as six numbers.
@@ -50,51 +66,65 @@ priv fn soft_measure(s: SoftScene, now: SoftMoment, spec: [u8], mut out: [u8]) {
     for i in 0u64..6 { std.bytes.store_u32_le_slice(mut out, i * 4, six[i].to_f32().to_bits()) }
 }
 
-priv fn soft_give(held: Vec<u64>) needs { SceneSys } { for at in held { SceneSys.made_give(at) } }
-/// Keeps a thing in memory, made first when nobody has yet. `n` is its number for `make_missing`.
-priv fn soft_hold(mut held: Vec<u64>, key: u64, n: u64, lists: ThreeLists, lend: str -> Result<Option<Footage>, str>) needs { SceneSys, std.sys.Fs } fails { SceneError } {
+/// A thing that three_store.c keeps, made first when nobody has yet. `n` is its number for `make_missing`.
+priv fn soft_thing(key: u64, n: u64, lists: ThreeLists, lend: str -> Result<Option<Footage>, str>) -> Vec<u8> needs { SceneSys, std.sys.Fs } fails { SceneError } {
     for _i in 0..8 {
-        let at = SceneSys.made_take(key)
-        if at != 0 { held.push(at); return }
+        if kept_bytes(key, KEPT_WHOLE) is .Some(b) { return b }
         make_missing(lists, n, lend)?
     }
-    fail soft_full()
+    fail SceneError { message: "This 3D scene needs more memory than there is for shapes and textures" }
+}
+/// All shapes in one piece, and where each begins and ends.
+priv fn soft_shapes(lists: ThreeLists, lend: str -> Result<Option<Footage>, str>) -> (Vec<u8>, Vec<u64>) needs { SceneSys, std.sys.Fs } fails { SceneError } {
+    let (bytes, parts): (Vec<u8>, Vec<u64>) = ([], [])
+    for i in 0..lists.shapes.len() {
+        parts.push(bytes.len())
+        bytes.push_bytes(soft_thing(lists.shapes[i], i, lists, lend)?.view_of())
+        parts.push(bytes.len())
+    }
+    (move bytes, move parts)
 }
 
-/// The drawing itself, called through three_store.c: only a function that C calls may read memory that C keeps. All it needs is there already.
-/// Gives 0, or the length of what is wrong in `words`.
-@export("bf_made_soft_draw") pub fn bf_made_soft_draw(spec: [u8], mut out: [u8], mut words: [u8], width: u32, height: u32, hands: u32) -> u32 {
-    provide { std.Unsafe, SceneSys, std.tasks.PoolTasks } {
-        let held: Vec<u64> = []
-        defer soft_give(held)
-        // A film has a worker for every thread. One picture alone gets half of them, so that everything else stays quick.
+/// The drawing itself, called through three_store.c, as a program of its own with its own threads. `parts` says where each shape and then
+/// each sheet begins and ends. Gives 0, or the length of what is wrong in `words`.
+@export("bf_made_soft_draw") pub fn bf_made_soft_draw(spec: [u8], shapes: [u8], sheets: [u8], parts: [u64], mut out: [u8], mut words: [u8], width: u32, height: u32, hands: u32) -> u32 {
+    provide { std.tasks.PoolTasks } {
         let half = std.num.max<u64>(std.tasks.Tasks.width() / 2, 1)
-        try { soft_all(spec, mut out, mut held, width.to_u64(), height.to_u64(), if hands == 0u32 { half } else { std.num.min<u64>(half, hands.to_u64()) })?; 0u32 } catch {
+        try { soft_all(spec, shapes, sheets, parts, mut out, width.to_u64(), height.to_u64(), if hands == 0u32 { half } else { std.num.min<u64>(half, hands.to_u64()) })?; 0u32 } catch {
             SceneError { message } => { let b = std.bytes.of_str(message); let n = std.num.min<u64>(b.len(), words.len); for i in 0..n { words[i] = b[i] }; n.to_u32() }
         }
     }
 }
-priv fn soft_all(spec: [u8], mut out: [u8], mut held: Vec<u64>, width: u64, height: u64, hands: u64) needs { SceneSys, std.Unsafe, std.tasks.Tasks } fails { SceneError } {
-    let p = SoftIn { b: spec, at: 4 }
+/// Reads what all moments share. The keys of shapes and textures are skipped: the caller has found both.
+priv fn soft_read(mut p: SoftIn, shapes: [u8], sheets: [u8], parts: [u64]) -> SoftScene fails { SceneError } {
     let s = SoftScene { samples: soft_num(mut p)?.to_u64(), exposure: soft_num(mut p)?, tone: soft_num(mut p)?.to_u64(), bloom: soft_point(mut p)?, shapes: [], sheets: [], looks: [], copies: [] }
-    for _i in 0..soft_count(mut p)? { let key = soft_key(mut p)?; s.shapes.push(soft_shape(soft_kept(mut held, key) ?? { fail soft_full() })?) }
-    for _i in 0..soft_count(mut p)? {
-        let key = soft_key(mut p)?
-        let own = soft_sheet_key(key)
-        if soft_kept(mut held, own) is .None { soft_keep_sheet(own, soft_sheet_from(soft_kept(mut held, key) ?? { fail soft_full() }))? }
-        s.sheets.push(sheet_of(soft_kept(mut held, own) ?? { fail soft_full() }))
-    }
+    let n = soft_count(mut p)?
+    let _ = soft_skip(mut p, n * 2)?
+    let textures = soft_count(mut p)?
+    let _ = soft_skip(mut p, textures * 2)?
+    if parts.len < (n + textures) * 2 { fail soft_damaged() }
+    for i in 0..n { s.shapes.push(soft_shape(shapes[parts[i * 2]..parts[i * 2 + 1]])?) }
+    for i in n..n + textures { s.sheets.push(sheet_of(sheets[parts[i * 2]..parts[i * 2 + 1]])) }
     for _i in 0..soft_count(mut p)? { s.looks.push(soft_look(mut p, s.sheets.len())?) }
     for _i in 0..soft_count(mut p)? { let n = soft_count(mut p)?; let at = soft_skip(mut p, n * 15)?; s.copies.push((n, at)) }
+    s
+}
+/// The sheets are those of the textures, then one for each moment with a studio.
+priv fn soft_all(spec: [u8], shapes: [u8], sheets: [u8], parts: [u64], mut out: [u8], width: u64, height: u64, hands: u64) needs { std.tasks.Tasks } fails { SceneError } {
+    let p = SoftIn { b: spec, at: 4 }
+    let s = soft_read(mut p, shapes, sheets, parts)?
     let moments = soft_count(mut p)?
     if moments == 0 { fail soft_damaged() }
-    if width == 0 { soft_measure(s, soft_moment(mut p, s)?, spec, mut out); return }
+    let studio = s.shapes.len() + s.sheets.len()
 
     let (frame, keys, sum): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
     let n = width * height * 4
     for i in 0..moments {
         let now = soft_moment(mut p, s)?
-        let r = soft_ready(s, now, spec, mut held, width, height, moments, i, hands)?
+        if now.env == 1 && studio * 2 + 1 >= parts.len { fail soft_damaged() }
+        let around = if now.env == 1 { sheet_of(sheets[parts[studio * 2]..parts[studio * 2 + 1]]) } else if now.env == 2 { s.sheets[now.env_map] } else { sheet_none(spec) }
+        if now.env == 1 { studio += 1 }
+        let r = soft_ready(s, now, spec, around, width, height, moments, i, hands)?
         // Without anything that needs the whole picture, each row of tiles goes to its bytes right away.
         if hands == 1 && moments == 1 && s.bloom[0] <= 0.0f32 && !soft_blurred(now) { soft_straight(s, now, r, mut out); return }
         if i == 0 { frame = Vec.filled(n, 0.0f32) }
@@ -106,36 +136,12 @@ priv fn soft_all(spec: [u8], mut out: [u8], mut held: Vec<u64>, width: u64, heig
     }
     if moments > 1 { soft_finished(s, mut sum.slice_mut(0, n), width, height, mut out) } else { soft_finished(s, mut frame.slice_mut(0, n), width, height, mut out) }
 }
-priv fn soft_key(mut p: SoftIn) -> u64 fails { SceneError } { let at = soft_skip(mut p, 2)?; std.bytes.load_u64_le(p.b, at) }
-
-priv fn soft_full() -> SceneError { SceneError { message: "This 3D scene needs more memory than there is for shapes and textures" } }
-
-/// What is kept under `key`, without a copy.
-priv fn soft_kept(mut held: Vec<u64>, key: u64) -> Option<[u8]> needs { SceneSys, std.Unsafe } {
-    let at = SceneSys.made_take(key)
-    if at == 0 { return .None }
-    held.push(at)
-    .Some(std.ffi.Ptr.from_raw<[u8]>(at).read())
-}
 @overflow(wrap) priv fn soft_sheet_key(key: u64) -> u64 { key * 0x9E37_79B9_7F4A_7C15 + 0x5EE7 }
-priv fn soft_keep_sheet(key: u64, move sheet: Vec<u8>) needs { SceneSys } fails { SceneError } {
-    let p = start_keep(key, KEEP_SHEET)
-    p.b.push_bytes(sheet.view_of())
-    keep_packet(p)?
-}
 /// A panorama has three floats for each point, a texture four bytes.
 priv fn soft_sheet_from(b: [u8]) -> Vec<u8> {
     let points = std.bytes.load_u32_le(b, 0).to_u64() * std.bytes.load_u32_le(b, 4).to_u64()
     if b.len == 8 + points * 12 { sheet_of_panorama(b) } else { sheet_of_texture(b) }
 }
-/// The studio of a moment, the same for all pictures that use it.
-priv fn soft_studio(mut held: Vec<u64>, look: Vec<f32>) -> SoftSheet needs { SceneSys, std.Unsafe } fails { SceneError } {
-    let key = key_of("studio")
-    for v in look { key = soft_sheet_key(key ^ v.to_bits().to_u64()) }
-    if soft_kept(mut held, key) is .None { soft_keep_sheet(key, sheet_of_studio(look.view_of()))? }
-    sheet_of(soft_kept(mut held, key) ?? { fail soft_full() })
-}
-
 priv fn soft_blurred(m: SoftMoment) -> bool { !m.flat && m.blur > 0.0f32 && m.focus > 0.0f32 }
 
 /// Where cards have the samples of a pixel, in sixteenths of it.
@@ -190,7 +196,7 @@ priv fn soft_aim(mut l: SoftLight, m: SoftMoment, eye: SoftEye) {
     l.shift = soft_of(v3_sub(eye.camera, m.camera))
     for i in 0..m.lamps.len() { l.lamps[i].at = soft_of(v3_sub(soft_v3(m.lamps[i].at), eye.camera)) }
 }
-priv fn soft_ready(s: SoftScene, m: SoftMoment, spec: [u8], mut held: Vec<u64>, w: u64, h: u64, moments: u64, which: u64, hands: u64) -> SoftReady needs { SceneSys, std.Unsafe, std.tasks.Tasks } fails { SceneError } {
+priv fn soft_ready(s: SoftScene, m: SoftMoment, spec: [u8], map: SoftSheet, w: u64, h: u64, moments: u64, which: u64, hands: u64) -> SoftReady needs { std.tasks.Tasks } fails { SceneError } {
     // Each point takes 64 bytes, and their places are 32 bit numbers.
     let points: u64 = 0
     for mesh in m.meshes { points += s.shapes[mesh.shape].points * (if mesh.copies >= 0 { s.copies[mesh.copies.to_u64()].0 } else { 1 }) }
@@ -205,7 +211,6 @@ priv fn soft_ready(s: SoftScene, m: SoftMoment, spec: [u8], mut held: Vec<u64>, 
             boxes.push([m.studio[at], m.studio[at + 1], m.studio[at + 2], m.studio[at + 4] * k, m.studio[at + 5] * k, m.studio[at + 6] * k])
         }
     }
-    let map = if m.env == 1 { soft_studio(mut held, m.studio)? } else if m.env == 2 { s.sheets[m.env_map] } else { sheet_none(spec) }
     let moved = [soft_moved(s.shapes[mesh.shape], mesh, spec, m) for mesh in m.meshes]
     let shadows = [soft_shadow(s, m, spec, moved, c) for c in m.casters]
     let light = SoftLight {
