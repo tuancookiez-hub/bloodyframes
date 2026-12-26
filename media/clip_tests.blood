@@ -147,6 +147,18 @@ test "colours and transparency arrive as they were" {
             assert run_ffmpeg(["-f", "lavfi", "-i", "color=0xC04020:s=1280x720:r=30,format=rgb24", "-frames:v", "2", "-vf", "scale=out_color_matrix=bt709,format=yuv444p", "-c:v", "libx264", "-qp", "0", "$at/hd.mp4"])
             let .Some(hd) = clips.picture(m, "hd.mp4#t=0&w=16")? else { assert false; return }
             assert near(hd.pixels[0].to_f64(), 192.0, 2.0) && near(hd.pixels[1].to_f64(), 64.0, 2.0) && near(hd.pixels[2].to_f64(), 32.0, 2.0)
+            // Large and small ones, with and without a name for their matrix, at another size and at their own.
+            for (size, matrix, tag) in [("1280x720", "bt709", "bt709"), ("1280x720", "bt709", ""), ("640x360", "smpte170m", ""), ("640x360", "bt709", "bt709")] {
+                let args: Vec<str> = ["-f", "lavfi", "-i", "color=0xC04020:s=$size:r=30,format=rgb24", "-frames:v", "2", "-vf", "scale=out_color_matrix=$matrix,format=yuv420p${if tag == "" { ",setparams=colorspace=unknown" } else { "" }}", "-c:v", "libx264", "-qp", "0"]
+                if tag != "" { args.push("-colorspace"); args.push(tag.clone()) }
+                let name = "$size$matrix$tag.mp4"
+                args.push("$at/$name")
+                assert run_ffmpeg(args)
+                for ask in ["#t=0&w=16", "#t=0&w=1920", "#t=0"] {
+                    let .Some(c) = clips.picture(m, "$name$ask")? else { assert false; return }
+                    assert near(c.pixels[0].to_f64(), 192.0, 2.0) && near(c.pixels[1].to_f64(), 64.0, 2.0) && near(c.pixels[2].to_f64(), 32.0, 2.0)
+                }
+            }
             assert run_ffmpeg(["-f", "lavfi", "-i", "color=white:s=64x64:r=30,format=yuva420p,geq=lum=235:cb=128:cr=128:a=128", "-frames:v", "2", "-c:v", "libvpx-vp9", "-lossless", "1", "$at/glass.webm"])
             let .Some(glass) = clips.picture(m, "glass.webm#t=0")? else { assert false; return }
             for c in 0u64..4 { assert near(glass.pixels[c].to_f64(), 128.0, 1.0) }

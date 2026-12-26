@@ -209,7 +209,10 @@ priv fn start_reader(m: Media, i: ClipIndex, file: u64, width: u64, height: u64,
     args.push("-i")
     args.push(i.path.clone())
     let plain = if width == i.width && height == i.height { i.plain } else { Option<YuvMatrix>.None }
-    let filter = if plain is .Some(_) { "format=yuv420p" } else { "scale=$width:$height:flags=bicubic+accurate_rnd+full_chroma_int${i.matrix},format=rgba" }
+    let flags = "flags=bicubic+accurate_rnd+full_chroma_int"
+    // Two steps, because FFmpeg 6 forgets the matrix when it changes the size and the colours at once.
+    let resized = if i.yuv && (width != i.width || height != i.height) { "scale=$width:$height:$flags,format=${if i.opaque { "yuv444p" } else { "yuva444p" }},scale=$flags" } else { "scale=$width:$height:$flags" }
+    let filter = if plain is .Some(_) { "format=yuv420p" } else { "$resized${i.matrix},format=rgba" }
     if step > 1 { filter = "select=not(mod(n\\,$step)),$filter" }
     if !seek && frame > 0 { filter = "trim=start_frame=$frame,$filter" }
     for a in ["-map", "0:V:0", "-vf", filter, "-fps_mode", "passthrough", "-f", "rawvideo", "-"] { args.push(a.clone()) }

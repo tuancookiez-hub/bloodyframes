@@ -21,6 +21,8 @@ pub struct ClipIndex {
     priv matrix: str,
     priv decoder: str,
     priv opaque: bool,
+    /// Stored as brightness and two colour differences, and not as red, green and blue.
+    priv yuv: bool = false,
     /// Ordinary 8-bit 4:2:0 with this matrix, which is cheaper to fetch as it is and colour here.
     priv plain: Option<YuvMatrix>,
     priv seekable: bool,
@@ -116,10 +118,11 @@ pub fn ClipIndex.read(ffmpeg: str, path: str) -> ClipIndex needs { std.sys.Proce
         if a > 0.0 && b > 0.0 { c.width = std.num.max<u64>(std.f64.round(c.width.to_f64() * a / b).to_u64(), 1) }
     }
     let format = text_between(shown, "fmt:", " ")
+    c.yuv = format.starts_with("yuv")
     let stored = text_between(o.stdout, "#dimensions 0:", "\n").split("x")
     let (w, h) = if stored.len() == 2 { (std.num.parse_u64(stored[0].trim()) ?? 0, std.num.parse_u64(stored[1].trim()) ?? 0) } else { (c.width, c.height) }
     // Untagged HD is BT.709 and everything smaller BT.601, as players and fframes take it.
-    if format.starts_with("yuv") && text_between(o.stderr, "color_space:", " ") == "unknown" { c.matrix = if w >= 1280 || h > 576 { ":in_color_matrix=bt709" } else { ":in_color_matrix=bt601" } }
+    if c.yuv && text_between(o.stderr, "color_space:", " ") == "unknown" { c.matrix = if w >= 1280 || h > 576 { ":in_color_matrix=bt709" } else { ":in_color_matrix=bt601" } }
     let (space, range) = (text_between(o.stderr, "color_space:", " "), text_between(o.stderr, "color_range:", " "))
     let square = sar.len() != 2 || sar[0] == sar[1] || sar[0] == "0"
     if format == "yuv420p" && square && range != "pc" && c.width % 2 == 0 && c.height % 2 == 0 {
