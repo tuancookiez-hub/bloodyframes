@@ -377,7 +377,7 @@ editor is HTML, CSS and JavaScript, 5%, and the kernels for graphics cards are G
 - [Anton](https://github.com/googlefonts/AntonFont) and [OpenMono](https://github.com/anomalyco/openmono) (SIL Open Font License 1.1) are the
   letters in the pictures.
 
-Copyright (C) 2026 tuancookiez-hub. bloodyframes is free software under the GPL 3.0, see [LICENSE](LICENSE). What comes from others keeps its own licence: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+bloodyframes is MIT licensed. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Support
 
