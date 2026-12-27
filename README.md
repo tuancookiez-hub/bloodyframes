@@ -17,7 +17,7 @@ sound and saves an MP4.
 The engine and the scenes are written in [Blood](https://blood-lang.org). A preview follows every save within a second or two, there is an editor in the
 browser, and with its commands a coding agent can see and check a film. [The comparison](#how-light-it-is) also says where the others are ahead.
 
-Early work, made and tested on Windows. An independent project, not affiliated with the Blood, fframes or HyperFrames teams.
+**Version 0.1.0** is the first release: [download it, or read what is in it](https://github.com/tuancookiez-hub/bloodyframes/releases/latest). Made and tested on Windows. An independent project, not affiliated with the Blood, fframes or HyperFrames teams.
 
 [The idea](#the-idea-in-30-seconds) · [How light it is](#how-light-it-is) · [Install](#install) · [First film](#your-first-film) · [A scene](#a-scene) · [What works](#what-works) · [Check a film](#check-a-film) · [For your agent](#for-your-coding-agent) · [How it works](#how-it-works) · [Limits](#limits) · [Credits](#credits)
 
@@ -103,6 +103,9 @@ missing, builds the program in `bloodyframes` in your user folder, and puts it o
 
 You need the compilers afterwards too: your scenes are programs, and `bf` compiles them.
 
+Have you got Blood 0.0.24, Clang, the C++ tools and FFmpeg already? Then take
+[bloodyframes-windows-x64.zip](https://github.com/tuancookiez-hub/bloodyframes/releases/latest/download/bloodyframes-windows-x64.zip): the program is in it, built.
+
 <details>
 <summary><b>Step by step instead</b></summary>
 
@@ -134,8 +137,8 @@ A graphics card is optional. Without one, the processor does the work.
 **Linux, x86-64:** get Blood 0.0.24 from its [releases](https://github.com/anomalyco/blood/releases), Clang and FFmpeg, then step 4 with `-o bf`.
 `preview` opens in the browser there. Only tried in Ubuntu under WSL2.
 
-**macOS, with Apple's processor:** the same, with FFmpeg from Homebrew. GitHub's Mac builds it, runs all tests and makes films with every
-change. `preview` opens in the browser there.
+**macOS, with Apple's processor:** the same, with FFmpeg from Homebrew. GitHub's Mac builds it, runs all tests and makes films
+once a week. `preview` opens in the browser there.
 
 Linux and macOS are not a priority here. If something does not work there, a pull request is welcome.
 
