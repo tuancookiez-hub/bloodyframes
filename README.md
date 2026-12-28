@@ -103,7 +103,7 @@ missing, builds the program in `bloodyframes` in your user folder, and puts it o
 
 You need the compilers afterwards too: your scenes are programs, and `bf` compiles them.
 
-Have you got Blood 0.0.25, Clang, the C++ tools and FFmpeg already? Then take
+Have you got Blood 0.0.26, Clang, the C++ tools and FFmpeg already? Then take
 [bloodyframes-windows-x64.zip](https://github.com/tuancookiez-hub/bloodyframes/releases/latest/download/bloodyframes-windows-x64.zip): the program is in it, built.
 
 <details>
@@ -111,11 +111,11 @@ Have you got Blood 0.0.25, Clang, the C++ tools and FFmpeg already? Then take
 
 1. Install Clang 16 or newer with `lld-link`, for example [LLVM](https://github.com/llvm/llvm-project/releases), and the
    [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with the C++ workload and a Windows SDK.
-2. Install Blood 0.0.25, in PowerShell. It has to be this version, because Blood changes quickly:
+2. Install Blood 0.0.26, in PowerShell. It has to be this version, because Blood changes quickly:
 
 ```powershell
 curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1
-powershell -ExecutionPolicy Bypass -File install.ps1 -Version 0.0.25
+powershell -ExecutionPolicy Bypass -File install.ps1 -Version 0.0.26
 ```
 
 3. Get [FFmpeg](https://ffmpeg.org/download.html). It does the encoding.
@@ -134,7 +134,7 @@ blood build -o bf.exe
 
 A graphics card is optional. Without one, the processor does the work.
 
-**Linux, x86-64:** get Blood 0.0.25 from its [releases](https://github.com/anomalyco/blood/releases), Clang and FFmpeg, then step 4 with `-o bf`.
+**Linux, x86-64:** get Blood 0.0.26 from its [releases](https://github.com/anomalyco/blood/releases), Clang and FFmpeg, then step 4 with `-o bf`.
 `preview` opens in the browser there. Only tried in Ubuntu under WSL2.
 
 **macOS, with Apple's processor:** the same, with FFmpeg from Homebrew. GitHub's Mac builds it, runs all tests and makes films
