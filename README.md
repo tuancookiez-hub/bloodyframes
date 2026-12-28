@@ -377,7 +377,17 @@ editor is HTML, CSS and JavaScript, 5%, and the kernels for graphics cards are G
 - [Anton](https://github.com/googlefonts/AntonFont) and [OpenMono](https://github.com/anomalyco/openmono) (SIL Open Font License 1.1) are the
   letters in the pictures.
 
-bloodyframes is MIT licensed. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how to build it and what to look out for. Found a security hole? Please tell it
+[in private](SECURITY.md).
+
+## Licence
+
+Copyright (c) 2026 [tuancookiez-hub](https://github.com/tuancookiez-hub). bloodyframes is open source under the [MIT License](LICENSE): use it, change it and sell it, also in closed programs. Your films are yours. What comes from others keeps its own licence: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+**Say where it comes from.** The licence asks you to keep the copyright notice in every copy, also when you take only a larger part of the code. A link to
+[bloodyframes](https://github.com/tuancookiez-hub/bloodyframes) where your users can see it is not required, but very welcome.
 
 ## Support
 

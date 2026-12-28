@@ -1,0 +1,41 @@
+name: Something is wrong
+description: bloodyframes does something it should not, or stops
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling. Take passwords, keys and private things out of texts and pictures first.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "What `bf version` says"
+      placeholder: "bloodyframes 0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: "System and graphics card"
+      placeholder: "Windows 11, NVIDIA RTX 3070"
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: "The command you ran"
+      placeholder: "bf render my-film film.mp4"
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: "The smallest scene that shows it, and all that the command said"
+      render: text

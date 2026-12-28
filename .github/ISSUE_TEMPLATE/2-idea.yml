@@ -1,0 +1,16 @@
+name: An idea
+description: Something bloodyframes could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: What for, and how you do it today.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How could it work?
+      description: If you have a picture of it already. A sketch helps.
