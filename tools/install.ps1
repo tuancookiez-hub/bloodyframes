@@ -13,7 +13,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 # The versions that bloodyframes is made and tested with.
-$bloodVersion = '0.0.26'
+$bloodVersion = '0.0.28'
 $clangVersion = '21.1.8'
 $bloodSetup = "https://raw.githubusercontent.com/anomalyco/blood/v$bloodVersion/tools/install/install.ps1"
 

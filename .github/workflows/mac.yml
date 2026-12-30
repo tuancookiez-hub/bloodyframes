@@ -10,7 +10,7 @@ concurrency:
   group: mac-${{ github.ref }}
   cancel-in-progress: true
 env:
-  BLOOD: 0.0.26
+  BLOOD: 0.0.28
 jobs:
   macos:
     runs-on: macos-15
