@@ -7,6 +7,15 @@
 </picture>
 </h1>
 
+<p align="center">
+  <a href="https://github.com/tuancookiez-hub/bloodyframes/blob/main/LICENSE"><img src="https://img.shields.io/github/license/tuancookiez-hub/bloodyframes?style=flat-square&color=dc1f3a" alt="MIT License"></a>
+  <a href="https://blood-lang.org"><img src="https://img.shields.io/badge/written%20in-Blood-dc1f3a?style=flat-square" alt="Written in Blood"></a>
+  <a href="https://github.com/tuancookiez-hub/bloodyframes/releases/latest"><img src="https://img.shields.io/github/v/release/tuancookiez-hub/bloodyframes?style=flat-square&color=dc1f3a" alt="Release"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2d2d2d?style=flat-square" alt="Platforms"></a>
+  <a href="https://github.com/tuancookiez-hub/bloodyframes/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/tuancookiez-hub/bloodyframes/check.yml?branch=main&style=flat-square&label=check" alt="CI check"></a>
+  <a href="https://github.com/tuancookiez-hub/bloodyframes/commits/main"><img src="https://img.shields.io/github/last-commit/tuancookiez-hub/bloodyframes/main?style=flat-square&color=dc1f3a" alt="Last commit"></a>
+</p>
+
 **bloodyframes makes videos from code.** You write a function that returns the picture for a frame number. It draws every frame, adds the
 sound and saves an MP4.
 
